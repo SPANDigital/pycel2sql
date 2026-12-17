@@ -172,3 +172,113 @@
     BigQuery: TIMESTAMP_ADD(birthday, INTERVAL 1 MONTH) > DATE('2000-01-01') is emitted where
     the suite expects birthday + INTERVAL 1 MONTH > DATE('2000-01-01'): the operand is treated
     as a timestamp although it is a date. Not executed.
+
+- id: casts/cast_string_bool_column
+  dialects: [mysql, sqlite]
+  reason: >-
+    string() of a boolean column is emitted as CASE WHEN adult THEN 'true' ELSE 'false' END =
+    'false'; the suite expects CASE WHEN adult THEN 'true' WHEN NOT adult THEN 'false' END =
+    'false'. The emitted form turns a NULL adult into 'false': on MySQL 8.4.8 and SQLite 3.53.1
+    it selects ids 2, 12, 13 and 24 where the case lists 2, 12 and 13 (row 24 has a NULL adult).
+
+- id: timestamps/timestamp_getSeconds
+  dialects: [postgresql]
+  reason: >-
+    getSeconds() is emitted as EXTRACT(SECOND FROM created_at); the suite expects
+    FLOOR(EXTRACT(SECOND FROM created_at)). On PostgreSQL EXTRACT(SECOND ...) keeps the fraction
+    of a second, which CEL drops. Text only; the case is not a condition and is not executed.
+    See timestamps/timestamp_getSeconds_fraction for a row on which the two differ.
+
+- id: timestamps/timestamp_getSeconds_comparison
+  dialects: [postgresql]
+  reason: >-
+    EXTRACT(SECOND FROM created_at) = 45 is emitted where the suite expects FLOOR(EXTRACT(SECOND
+    FROM created_at)) = 45. Text only: rows pass on PostgreSQL 16.12, because no row has 45
+    seconds and a fraction. See timestamps/timestamp_getSeconds_fraction.
+
+- id: timestamps/timestamp_getSeconds_fraction
+  dialects: [postgresql]
+  reason: >-
+    EXTRACT(SECOND FROM created_at) = 7 is emitted where the suite expects FLOOR(EXTRACT(SECOND
+    FROM created_at)) = 7. On PostgreSQL 16.12 the emitted SQL selects no row where the case
+    lists id 23: its created_at is 15:25:07.123, for which EXTRACT gives 7.123.
+
+- id: timestamps/timestamp_getSeconds_withTimezone_comparison
+  dialects: [postgresql]
+  reason: >-
+    EXTRACT(SECOND FROM created_at AT TIME ZONE 'Asia/Tokyo') = 7 is emitted (parameterized:
+    EXTRACT(SECOND FROM created_at AT TIME ZONE $1) = $2) where the suite expects the EXTRACT
+    inside FLOOR(...). On PostgreSQL 16.12 both select no row where the case lists id 23, as in
+    timestamps/timestamp_getSeconds_fraction.
+
+- id: timestamps/timestamp_getDayOfWeek_comparison
+  dialects: [mysql, bigquery]
+  reason: >-
+    MySQL: getDayOfWeek() is emitted as (DAYOFWEEK(created_at) + 5) % 7 = 5, which numbers
+    Monday 0; CEL numbers Sunday 0, and the suite expects DAYOFWEEK(created_at) - 1 = 5. On
+    MySQL 8.4.8 the emitted SQL selects ids 4-13, 15-22, 24 and 25 (the Saturdays) where the
+    case lists id 23 (a Friday). BigQuery: EXTRACT(DAYOFWEEK FROM created_at) = 5 is emitted,
+    without the - 1 that turns BigQuery's 1-7 into CEL's 0-6; the suite expects
+    (EXTRACT(DAYOFWEEK FROM created_at) - 1) = 5. Not executed.
+
+- id: timestamps/timestamp_getDayOfWeek_withTimezone_comparison
+  dialects: [mysql, bigquery]
+  reason: >-
+    Same defect as timestamps/timestamp_getDayOfWeek_comparison. MySQL:
+    (DAYOFWEEK(CONVERT_TZ(created_at, '+00:00', 'Asia/Tokyo')) + 5) % 7 = 1 is emitted
+    (parameterized: ... '+00:00', ?)) + 5) % 7 = ?) where the suite expects
+    DAYOFWEEK(CONVERT_TZ(created_at, '+00:00', 'Asia/Tokyo')) - 1 = 1; on MySQL 8.4.8 both
+    select no row where the case lists ids 1, 2 and 3. BigQuery: EXTRACT(DAYOFWEEK FROM
+    created_at AT TIME ZONE 'Asia/Tokyo') = 1 is emitted where the suite expects
+    (EXTRACT(DAYOFWEEK FROM created_at AT TIME ZONE 'Asia/Tokyo') - 1) = 1. Not executed.
+
+- id: timestamps/timestamp_getDayOfYear_comparison
+  dialects: [mysql, bigquery]
+  reason: >-
+    MySQL: getDayOfYear() is emitted as EXTRACT(DOY FROM created_at) - 1 = 67; the suite expects
+    DAYOFYEAR(created_at) - 1 = 67. The emitted SQL does not run: MySQL 8.4.8 answers error 1064
+    "You have an error in your SQL syntax ... near 'DOY FROM created_at) - 1 = 67'"; EXTRACT has
+    no DOY unit there. BigQuery: EXTRACT(DOY FROM created_at) - 1 = 67 is emitted where the
+    suite expects EXTRACT(DAYOFYEAR FROM created_at) - 1 = 67. Not executed.
+
+- id: timestamps/timestamp_getDayOfYear_withTimezone_comparison
+  dialects: [mysql, bigquery]
+  reason: >-
+    Same defect as timestamps/timestamp_getDayOfYear_comparison. MySQL: EXTRACT(DOY FROM
+    CONVERT_TZ(created_at, '+00:00', 'Asia/Tokyo')) - 1 = 0 is emitted (parameterized: ...
+    '+00:00', ?)) - 1 = ?) where the suite expects DAYOFYEAR(CONVERT_TZ(created_at, '+00:00',
+    'Asia/Tokyo')) - 1 = 0; on MySQL 8.4.8 both fail with error 1064 near 'DOY FROM
+    CONVERT_TZ(...'. BigQuery: EXTRACT(DOY FROM created_at AT TIME ZONE 'Asia/Tokyo') - 1 = 0 is
+    emitted where the suite expects EXTRACT(DAYOFYEAR FROM ...) - 1 = 0. Not executed.
+
+- id: timestamps/timestamp_getMilliseconds_comparison
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: >-
+    getMilliseconds() is emitted as the dialect's seconds-with-fraction field, not the
+    milliseconds within the second. The case lists id 23 (15:25:07.123). PostgreSQL:
+    EXTRACT(MILLISECONDS FROM created_at) = 123 is emitted where the suite expects
+    FLOOR(EXTRACT(MILLISECONDS FROM created_at)) % 1000 = 123; on PostgreSQL 16.12 it selects no
+    row, because the field is 7123 there. DuckDB: the same text is emitted where the suite
+    expects EXTRACT(MILLISECONDS FROM created_at) % 1000 = 123; on DuckDB 1.4.4 it selects no
+    row. SQLite: CAST(strftime('%f', created_at) AS INTEGER) = 123 is emitted where the suite
+    expects CAST(substr(strftime('%f', created_at), 4) AS INTEGER) = 123; on SQLite 3.53.1 it
+    selects no row, because %f is '07.123'. MySQL: EXTRACT(MILLISECONDS FROM created_at) = 123
+    is emitted where the suite expects EXTRACT(MICROSECOND FROM created_at) DIV 1000 = 123;
+    MySQL 8.4.8 answers error 1064 near 'MILLISECONDS FROM created_at) = 123'. BigQuery:
+    EXTRACT(MILLISECONDS FROM created_at) = 123 is emitted where the suite expects
+    EXTRACT(MILLISECOND FROM created_at) = 123. Not executed.
+
+- id: timestamps/timestamp_getMilliseconds_withTimezone_comparison
+  dialects: [postgresql, mysql, duckdb, bigquery]
+  reason: >-
+    Same defect as timestamps/timestamp_getMilliseconds_comparison, inline and parameterized.
+    PostgreSQL: EXTRACT(MILLISECONDS FROM created_at AT TIME ZONE 'Asia/Tokyo') = 123 is emitted
+    where the suite expects FLOOR(EXTRACT(MILLISECONDS FROM created_at AT TIME ZONE
+    'Asia/Tokyo')) % 1000 = 123; on PostgreSQL 16.12 it selects no row where the case lists id
+    23. DuckDB: the same text is emitted where the suite expects EXTRACT(...) % 1000 = 123; on
+    DuckDB 1.4.4 it selects no row. MySQL: EXTRACT(MILLISECONDS FROM CONVERT_TZ(created_at,
+    '+00:00', 'Asia/Tokyo')) = 123 is emitted where the suite expects EXTRACT(MICROSECOND FROM
+    CONVERT_TZ(created_at, '+00:00', 'Asia/Tokyo')) DIV 1000 = 123; MySQL 8.4.8 answers error
+    1064 near 'MILLISECONDS FROM CONVERT_TZ(...'. BigQuery: EXTRACT(MILLISECONDS FROM created_at
+    AT TIME ZONE 'Asia/Tokyo') = 123 is emitted where the suite expects EXTRACT(MILLISECOND FROM
+    ...) = 123. Not executed.

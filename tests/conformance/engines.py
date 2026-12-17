@@ -147,6 +147,10 @@ def open_mysql(container: Any) -> _Session:
         charset="utf8mb4",
         collation="utf8mb4_0900_ai_ci",
         use_unicode=True,
+        # The C extension reports a statement that fails to prepare as "2006
+        # MySQL server has gone away"; the pure-Python client gives the
+        # server's own error, which is what a gap's reason should quote.
+        use_pure=True,
     )
     for statement in (
         f"DROP DATABASE IF EXISTS {DATABASE}",
