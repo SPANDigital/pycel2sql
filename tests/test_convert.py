@@ -164,7 +164,9 @@ class TestTypeCasting:
         assert convert('bytes("test")') == "CAST('test' AS BYTEA)"
 
     def test_cast_int(self):
-        assert convert("int(true) == 1") == "CAST(TRUE AS BIGINT) = 1"
+        # PostgreSQL cannot cast boolean to bigint; see tests/test_type_inference.py.
+        assert convert("int(true) == 1") == "CAST(TRUE AS INTEGER) = 1"
+        assert convert("int(age) == 1") == "CAST(age AS BIGINT) = 1"
 
     def test_cast_string(self):
         assert convert('string(true) == "true"') == "CAST(TRUE AS TEXT) = 'true'"

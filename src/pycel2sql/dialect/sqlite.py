@@ -102,6 +102,13 @@ class SQLiteDialect(Dialect):
 
     # --- Type Casting ---
 
+    def write_bool_to_string_cast(self, w: StringIO, write_expr: WriteFunc) -> None:
+        # SQLite has no boolean type: TRUE is the integer 1, and a cast to a string
+        # gives '1', where CEL's string(true) is "true".
+        w.write("CASE WHEN ")
+        write_expr()
+        w.write(" THEN 'true' ELSE 'false' END")
+
     def write_cast_to_numeric(self, w: StringIO, write_expr: WriteFunc) -> None:
         write_expr()
         w.write(" + 0")
@@ -236,6 +243,13 @@ class SQLiteDialect(Dialect):
         write_expr: WriteFunc,
         write_tz: WriteFunc | None,
     ) -> None:
+        if write_tz is not None:
+            # SQLite has no time zone database. Dropping the argument would
+            # silently return the UTC value, so refuse instead.
+            raise UnsupportedDialectFeatureError(
+                "time zone conversion is not supported by SQLite dialect",
+                f"timestamp accessor ({part}) with a time zone argument is not supported by SQLite",
+            )
         fmt = _STRFTIME_MAP.get(part)
         if fmt is None:
             w.write(f"EXTRACT({part} FROM ")

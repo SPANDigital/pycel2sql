@@ -121,6 +121,19 @@ class MySQLDialect(Dialect):
 
     # --- Type Casting ---
 
+    def write_bool_to_string_cast(self, w: StringIO, write_expr: WriteFunc) -> None:
+        # MySQL has no boolean type: TRUE is the integer 1, and a cast to a string
+        # gives '1', where CEL's string(true) is "true".
+        w.write("CASE WHEN ")
+        write_expr()
+        w.write(" THEN 'true' ELSE 'false' END")
+
+    def write_string_length(self, w: StringIO, write_expr: WriteFunc) -> None:
+        # LENGTH counts bytes on MySQL; CEL's size() counts characters.
+        w.write("CHAR_LENGTH(")
+        write_expr()
+        w.write(")")
+
     def write_cast_to_numeric(self, w: StringIO, write_expr: WriteFunc) -> None:
         write_expr()
         w.write(" + 0")
@@ -229,14 +242,27 @@ class MySQLDialect(Dialect):
         write_expr: WriteFunc,
         write_tz: WriteFunc | None,
     ) -> None:
+        def write_local() -> None:
+            # MySQL has no AT TIME ZONE. CONVERT_TZ converts from UTC, which is
+            # what a DATETIME column is taken to hold. A zone name needs the
+            # server's time zone tables; without them CONVERT_TZ returns NULL.
+            if write_tz is None:
+                write_expr()
+                return
+            w.write("CONVERT_TZ(")
+            write_expr()
+            w.write(", '+00:00', ")
+            write_tz()
+            w.write(")")
+
         if part == "DOW":
             # MySQL DAYOFWEEK: 1=Sunday; convert to CEL ISO: 0=Monday
             w.write("(DAYOFWEEK(")
-            write_expr()
+            write_local()
             w.write(") + 5) % 7")
             return
         w.write(f"EXTRACT({part} FROM ")
-        write_expr()
+        write_local()
         w.write(")")
 
     # write_timestamp_arithmetic: inherits the base infix `<ts> <op> <dur>` default.

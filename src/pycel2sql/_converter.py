@@ -1186,9 +1186,16 @@ class Converter(Interpreter[Token, None]):
                 self._w, 1, lambda: self._visit_child(obj)
             )
             return
-        self._w.write("LENGTH(")
-        self._visit_child(obj)
-        self._w.write(")")
+        self._write_length(obj)
+
+    def _write_length(self, tree: Branch) -> None:
+        """Length of a string in characters, or of a bytes value in bytes."""
+        if self._is_bytes_expression(tree):
+            self._w.write("LENGTH(")
+            self._visit_child(tree)
+            self._w.write(")")
+            return
+        self._dialect.write_string_length(self._w, lambda: self._visit_child(tree))
 
     def _visit_size_func(self, arg: Branch) -> None:
         """size(x) function call."""
@@ -1197,9 +1204,7 @@ class Converter(Interpreter[Token, None]):
                 self._w, 1, lambda: self._visit_child(arg)
             )
             return
-        self._w.write("LENGTH(")
-        self._visit_child(arg)
-        self._w.write(")")
+        self._write_length(arg)
 
     def _visit_char_at(self, obj: Branch, args: list[Branch]) -> None:
         if len(args) != 1:
@@ -1274,15 +1279,15 @@ class Converter(Interpreter[Token, None]):
         self._visit_child(args[0])
         self._w.write(") IN REVERSE(")
         self._visit_child(obj)
-        self._w.write(")) > 0 THEN LENGTH(")
-        self._visit_child(obj)
-        self._w.write(") - POSITION(REVERSE(")
+        self._w.write(")) > 0 THEN ")
+        self._write_length(obj)
+        self._w.write(" - POSITION(REVERSE(")
         self._visit_child(args[0])
         self._w.write(") IN REVERSE(")
         self._visit_child(obj)
-        self._w.write(")) - LENGTH(")
-        self._visit_child(args[0])
-        self._w.write(") + 1 ELSE -1 END")
+        self._w.write(")) - ")
+        self._write_length(args[0])
+        self._w.write(" + 1 ELSE -1 END")
 
     def _visit_substring(self, obj: Branch, args: list[Branch]) -> None:
         if len(args) < 1 or len(args) > 2:
@@ -1520,11 +1525,108 @@ class Converter(Interpreter[Token, None]):
                 )
                 return
 
+        # A boolean operand needs its own form on some dialects: PostgreSQL
+        # cannot cast boolean to bigint, and where there is no boolean type
+        # (MySQL, SQLite) a cast to a string gives '1', not 'true'.
+        if type_name in ("int", "uint", "string") and self._is_bool_expression(args[0]):
+            def write_operand() -> None:
+                self._visit_child(args[0])
+
+            if type_name == "string":
+                self._dialect.write_bool_to_string_cast(self._w, write_operand)
+            else:
+                self._dialect.write_bool_to_int_cast(self._w, type_name, write_operand)
+            return
+
         self._w.write("CAST(")
         self._visit_child(args[0])
         self._w.write(" AS ")
         self._dialect.write_type_name(self._w, type_name)
         self._w.write(")")
+
+    # ---- Static type inference ----
+    #
+    # There is no type checker: an expression's type is known only from its
+    # shape (a literal, an operator or function whose result type is fixed) or
+    # from a schema that declares the field's type. Anything else - a bare
+    # identifier with no schema, a JSON value, a ternary over unknowns - is not
+    # recognised, and gets the ordinary form.
+
+    _BOOL_METHODS = frozenset(
+        {"startsWith", "endsWith", "contains", "matches", "exists", "all", "exists_one"}
+    )
+    _BOOL_FUNCTIONS = frozenset({"bool", "has", "matches"})
+    _BOOL_TYPE_NAMES = frozenset({"bool", "boolean"})
+    _BYTES_TYPE_NAMES = frozenset({"bytes", "bytea", "blob", "binary", "varbinary"})
+
+    @staticmethod
+    def _unwrap(tree: Branch) -> Branch:
+        """Strip single-child precedence wrappers and parentheses."""
+        node = tree
+        while isinstance(node, Tree) and len(node.children) == 1 and node.data in (
+            "expr", "conditionalor", "conditionaland", "relation", "addition",
+            "multiplication", "unary", "member", "primary", "paren_expr",
+        ):
+            node = node.children[0]
+        return node
+
+    def _declared_type(self, node: Branch) -> str | None:
+        """The schema-declared type of ``ident`` or ``table.field``, lower-cased."""
+        if not isinstance(node, Tree):
+            return None
+        if node.data == "ident":
+            name = str(node.children[0])
+            if self._is_comprehension_var(name):
+                return None
+            for schema in self._schemas.values():
+                found = schema.find_field(name)
+                if found is not None:
+                    return found.type.strip().lower()
+            return None
+        if node.data == "member_dot" and self._obj_is_bare_root(node.children[0]):
+            table = self._get_root_ident(node.children[0])
+            if table and not self._is_comprehension_var(table):
+                table_schema = self._schemas.get(table)
+                found = (
+                    table_schema.find_field(str(node.children[1])) if table_schema else None
+                )
+                if found is not None and not found.repeated:
+                    return found.type.strip().lower()
+        return None
+
+    def _is_bool_expression(self, tree: Branch) -> bool:
+        """True if the expression is known to be boolean."""
+        node = self._unwrap(tree)
+        if not isinstance(node, Tree):
+            return False
+        data, children = node.data, node.children
+        if data == "literal":
+            token = children[0] if children else None
+            return isinstance(token, Token) and _is_bool_token(token)
+        if data in ("conditionalor", "conditionaland", "relation"):
+            return len(children) == 2  # ||, &&, a comparison or `in`
+        if data == "expr":  # ternary: cond ? a : b
+            return len(children) == 3 and all(self._is_bool_expression(c) for c in children[1:])
+        if data == "unary":
+            head = children[0] if children else None
+            return isinstance(head, Tree) and head.data == "unary_not"
+        if data == "member_dot_arg":
+            return len(children) > 1 and str(children[1]) in self._BOOL_METHODS
+        if data == "ident_arg":
+            return bool(children) and str(children[0]) in self._BOOL_FUNCTIONS
+        return self._declared_type(node) in self._BOOL_TYPE_NAMES
+
+    def _is_bytes_expression(self, tree: Branch) -> bool:
+        """True if the expression is known to be a bytes value."""
+        node = self._unwrap(tree)
+        if not isinstance(node, Tree):
+            return False
+        if node.data == "literal":
+            token = node.children[0] if node.children else None
+            return isinstance(token, Token) and _is_bytes_token(token)
+        if node.data == "ident_arg":
+            return bool(node.children) and str(node.children[0]) == "bytes"
+        return self._declared_type(node) in self._BYTES_TYPE_NAMES
 
     # ---- Timestamp functions ----
 

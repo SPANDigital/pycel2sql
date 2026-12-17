@@ -279,6 +279,19 @@ All five JDBC-style dialects are supported: `introspect_postgres`, `introspect_d
 - **Regex**: `matches()` with RE2 syntax
 - **Structs**: struct construction
 
+### Where the dialect or the operand's type changes the SQL
+
+pycel2sql parses CEL but does not type-check it. It knows an operand's type only from the expression itself (a literal, a comparison, `&&` / `||` / `!`, `in`, a function such as `startsWith()` or `has()` whose result is boolean) or from a schema field whose `type` says so (`FieldSchema("adult", type="boolean")`). A bare identifier with no schema is not recognised and gets the plain form.
+
+| CEL | Dialect | SQL |
+|---|---|---|
+| `int(true)`, `int(age > 18)`, `int(adult)` with a boolean schema field | PostgreSQL | `CAST(TRUE AS INTEGER)`: PostgreSQL cannot cast boolean to `BIGINT`. Other operands keep `CAST(x AS BIGINT)`. |
+| `string(true)`, `string(age > 18)` | MySQL, SQLite | `CASE WHEN TRUE THEN 'true' ELSE 'false' END`: there is no boolean type, and a cast gives `'1'`. |
+| `size(name)`, `"abc".size()` | MySQL | `CHAR_LENGTH(name)`: `LENGTH` counts bytes there. A bytes value (`b"..."`, `bytes(x)`, a schema field typed `bytes`/`blob`/`binary`) keeps `LENGTH`. |
+| `ts.getHours("Asia/Tokyo")` and every other accessor given a time zone | MySQL | `EXTRACT(HOUR FROM CONVERT_TZ(ts, '+00:00', 'Asia/Tokyo'))`. The column is taken to hold UTC. A zone name needs the server's time zone tables; without them `CONVERT_TZ` returns `NULL`. |
+| the same | SQLite | Raises `UnsupportedDialectFeatureError`: SQLite has no time zone data. Without the argument the accessor converts as before. |
+| the same | PostgreSQL, DuckDB, BigQuery, Spark | `EXTRACT(HOUR FROM ts AT TIME ZONE 'Asia/Tokyo')` |
+
 ## Index Analysis
 
 Analyze expressions for PostgreSQL index recommendations:

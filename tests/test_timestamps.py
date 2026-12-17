@@ -1,6 +1,11 @@
 """Timestamp and duration tests - ported from cel2sql_test.go."""
 
-from pycel2sql import convert
+import pytest
+
+from pycel2sql import convert, convert_parameterized
+from pycel2sql._errors import UnsupportedDialectFeatureError
+from pycel2sql.dialect.mysql import MySQLDialect
+from pycel2sql.dialect.sqlite import SQLiteDialect
 
 
 class TestDuration:
@@ -35,6 +40,49 @@ class TestTimestampExtract:
     def test_get_hours_with_timezone(self):
         result = convert('created_at.getHours("Asia/Tokyo")')
         assert result == "EXTRACT(HOUR FROM created_at AT TIME ZONE 'Asia/Tokyo')"
+
+    @pytest.mark.parametrize(
+        ("method", "sql"),
+        [
+            ("getFullYear", "EXTRACT(YEAR FROM {0})"),
+            ("getMonth", "EXTRACT(MONTH FROM {0}) - 1"),
+            ("getDate", "EXTRACT(DAY FROM {0})"),
+            ("getDayOfMonth", "EXTRACT(DAY FROM {0}) - 1"),
+            ("getHours", "EXTRACT(HOUR FROM {0})"),
+            ("getMinutes", "EXTRACT(MINUTE FROM {0})"),
+            ("getSeconds", "EXTRACT(SECOND FROM {0})"),
+            ("getDayOfWeek", "(DAYOFWEEK({0}) + 5) % 7"),
+        ],
+    )
+    def test_mysql_time_zone_uses_convert_tz(self, method, sql):
+        """MySQL has no AT TIME ZONE; every accessor converts with CONVERT_TZ."""
+        local = "CONVERT_TZ(created_at, '+00:00', 'Asia/Tokyo')"
+        got = convert(f'created_at.{method}("Asia/Tokyo")', dialect=MySQLDialect())
+        assert got == sql.format(local)
+        assert convert(f"created_at.{method}()", dialect=MySQLDialect()) == sql.format(
+            "created_at"
+        )
+
+    def test_mysql_time_zone_literal_is_escaped(self):
+        got = convert("created_at.getHours(\"a'b\\\\\")", dialect=MySQLDialect())
+        assert got == "EXTRACT(HOUR FROM CONVERT_TZ(created_at, '+00:00', 'a''b\\\\'))"
+
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "getFullYear", "getMonth", "getDate", "getDayOfMonth", "getHours", "getMinutes",
+            "getSeconds", "getMilliseconds", "getDayOfYear", "getDayOfWeek",
+        ],
+    )
+    def test_sqlite_rejects_a_time_zone(self, method):
+        """SQLite has no time zone data: the argument must not be dropped."""
+        cel = f'created_at.{method}("Asia/Tokyo")'
+        with pytest.raises(UnsupportedDialectFeatureError):
+            convert(cel, dialect=SQLiteDialect())
+        with pytest.raises(UnsupportedDialectFeatureError):
+            convert_parameterized(cel, dialect=SQLiteDialect())
+        # Without the argument the accessor still converts.
+        assert "strftime" in convert(f"created_at.{method}()", dialect=SQLiteDialect())
 
     def test_get_full_year(self):
         assert convert("birthday.getFullYear()") == "EXTRACT(YEAR FROM birthday)"

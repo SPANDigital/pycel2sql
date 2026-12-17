@@ -49,21 +49,6 @@
     expects JSON_OVERLAPS(JSON_ARRAY(name), JSON_ARRAY('a', 'b', 'c')). Text only: rows pass on
     MySQL 8.4.8.
 
-- id: casts/cast_int
-  dialects: [postgresql]
-  reason: >-
-    int(true) is emitted as CAST(TRUE AS BIGINT) = 1; the suite expects CAST(TRUE AS INTEGER) =
-    1. The emitted SQL does not run: PostgreSQL 16.12 answers "cannot cast type boolean to
-    bigint".
-
-- id: casts/cast_string
-  dialects: [mysql, sqlite]
-  reason: >-
-    string(true) is emitted as a plain cast, CAST(TRUE AS CHAR) = 'true' on MySQL and CAST(TRUE
-    AS TEXT) = 'true' on SQLite; the suite expects CASE WHEN TRUE THEN 'true' ELSE 'false' END =
-    'true'. On both engines the cast gives '1', not 'true', so the emitted SQL selects no row
-    where the case lists all 22.
-
 - id: comprehensions/all
   dialects: [mysql, sqlite]
   reason: >-
@@ -170,40 +155,6 @@
     50000.50 is emitted as salary = 50000.50 on every dialect, where the suite expects the
     shortest form, salary = 50000.5. The parameterized conversion matches (salary = $1 with the
     double 50000.5). Text only: rows pass on all four engines, inline and parameterized.
-
-- id: strings/size_string
-  dialects: [mysql]
-  reason: >-
-    size() of a string is emitted as LENGTH('test'); the suite expects CHAR_LENGTH('test'). On
-    MySQL LENGTH counts bytes and CHAR_LENGTH characters; see strings/size_string_comparison
-    for a row on which they differ.
-
-- id: strings/size_string_comparison
-  dialects: [mysql]
-  reason: >-
-    LENGTH(name) = 3 is emitted where the suite expects CHAR_LENGTH(name) = 3. On MySQL 8.4.8
-    the emitted SQL selects ids 2, 5, 6 and 10 where the case lists 2, 5, 6, 10 and 22: row 22
-    is "zoë", three characters but four bytes in utf8mb4, and LENGTH counts bytes.
-
-- id: timestamps/timestamp_getHours_withTimezone
-  dialects: [mysql, sqlite]
-  reason: >-
-    The time zone argument is dropped without an error. MySQL: EXTRACT(HOUR FROM created_at) is
-    emitted where the suite expects EXTRACT(HOUR FROM CONVERT_TZ(created_at, '+00:00',
-    'Asia/Tokyo')). SQLite: CAST(strftime('%H', created_at) AS INTEGER) is emitted, and both
-    convert() and convert_parameterized() succeed, where the suite expects conversion to fail
-    with kind unsupported-dialect-feature. Both give the UTC hour; see
-    timestamps/timestamp_getHours_withTimezone_comparison.
-
-- id: timestamps/timestamp_getHours_withTimezone_comparison
-  dialects: [mysql, sqlite]
-  reason: >-
-    Same defect as timestamps/timestamp_getHours_withTimezone. MySQL: EXTRACT(HOUR FROM
-    created_at) = 19 is emitted where the suite expects EXTRACT(HOUR FROM CONVERT_TZ(created_at,
-    '+00:00', 'Asia/Tokyo')) = 19; on MySQL 8.4.8 it selects id 14 (19:00 UTC) where the case
-    lists id 1 (10:00 UTC, 19:00 in Tokyo). SQLite: CAST(strftime('%H', created_at) AS INTEGER)
-    = 19 is emitted, and both conversions succeed, where the suite expects them to fail with
-    kind unsupported-dialect-feature.
 
 - id: timestamps/interval_month
   dialects: [sqlite, duckdb]

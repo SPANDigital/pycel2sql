@@ -95,6 +95,42 @@ class Dialect(ABC):
         """Default: look up ``TYPE_MAP``, falling back to the upper-cased CEL name."""
         w.write(self.TYPE_MAP.get(cel_type_name, cel_type_name.upper()))
 
+    def write_bool_to_int_cast(
+        self, w: StringIO, cel_type_name: str, write_expr: WriteFunc
+    ) -> None:
+        """``int(x)`` / ``uint(x)`` where ``x`` is known to be boolean.
+
+        Default: the ordinary cast. Override where the dialect's integer type
+        cannot be cast from a boolean (PostgreSQL's ``BIGINT``).
+        """
+        w.write("CAST(")
+        write_expr()
+        w.write(" AS ")
+        self.write_type_name(w, cel_type_name)
+        w.write(")")
+
+    def write_bool_to_string_cast(self, w: StringIO, write_expr: WriteFunc) -> None:
+        """``string(x)`` where ``x`` is known to be boolean; CEL gives ``"true"`` / ``"false"``.
+
+        Default: the ordinary cast. Override where the dialect has no boolean
+        type and the cast would give ``'1'`` / ``'0'`` (MySQL, SQLite).
+        """
+        w.write("CAST(")
+        write_expr()
+        w.write(" AS ")
+        self.write_type_name(w, "string")
+        w.write(")")
+
+    def write_string_length(self, w: StringIO, write_expr: WriteFunc) -> None:
+        """Length of a string in characters, which is what CEL's ``size()`` counts.
+
+        Default: ``LENGTH(expr)``. Override where ``LENGTH`` counts bytes (MySQL).
+        Not used for bytes values, whose length is a byte count.
+        """
+        w.write("LENGTH(")
+        write_expr()
+        w.write(")")
+
     @abstractmethod
     def write_epoch_extract(self, w: StringIO, write_expr: WriteFunc) -> None: ...
 
