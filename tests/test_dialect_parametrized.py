@@ -140,7 +140,7 @@ class TestJSONArrayMembership:
 
     @pytest.mark.parametrize("dialect, expected", _expected_params({
         "postgres": "'x' = ANY(ARRAY(SELECT jsonb_array_elements_text(t.tags)))",
-        "duckdb": "EXISTS (SELECT 1 FROM json_each(t.tags) WHERE value = 'x')",
+        "duckdb": "EXISTS (SELECT 1 FROM json_each(t.tags) WHERE json_extract_string(value, '$') = 'x')",
         "bigquery": "'x' IN UNNEST(JSON_VALUE_ARRAY(t.tags))",
         "mysql": "JSON_OVERLAPS(JSON_ARRAY('x'), t.tags)",
         "spark": "array_contains(from_json(t.tags, 'ARRAY<STRING>'), 'x')",
@@ -158,7 +158,7 @@ class TestJSONArrayMembership:
 
     @pytest.mark.parametrize("dialect, expected", _expected_params({
         "postgres": "'x' = ANY(ARRAY(SELECT jsonb_array_elements_text(t.metadata->>'tags')))",
-        "duckdb": "EXISTS (SELECT 1 FROM json_each(t.metadata->>'tags') WHERE value = 'x')",
+        "duckdb": "EXISTS (SELECT 1 FROM json_each(t.metadata->>'tags') WHERE json_extract_string(value, '$') = 'x')",
         "bigquery": "'x' IN UNNEST(JSON_VALUE_ARRAY(JSON_VALUE(t.metadata, '$.tags')))",
         "mysql": "JSON_OVERLAPS(JSON_ARRAY('x'), t.metadata->>'$.tags')",
         "spark": "array_contains(from_json(get_json_object(t.metadata, '$.tags'), 'ARRAY<STRING>'), 'x')",

@@ -577,17 +577,9 @@ class Converter(Interpreter[Token, None]):
             if self._is_timestamp_or_duration_context(lhs, rhs):
                 # Normalize order: timestamp/date first, duration/interval second
                 if self._is_duration_expression(lhs) and not self._is_duration_expression(rhs):
-                    self._dialect.write_timestamp_arithmetic(
-                        self._w, "+",
-                        lambda: self._visit_child(rhs),
-                        lambda: self._visit_child(lhs),
-                    )
+                    self._write_temporal_arithmetic("+", rhs, lhs)
                 else:
-                    self._dialect.write_timestamp_arithmetic(
-                        self._w, "+",
-                        lambda: self._visit_child(lhs),
-                        lambda: self._visit_child(rhs),
-                    )
+                    self._write_temporal_arithmetic("+", lhs, rhs)
                 return
             # Check for string concatenation (only pure string contexts)
             if _tree_contains_string_literal(lhs) or _tree_contains_string_literal(rhs):
@@ -611,11 +603,7 @@ class Converter(Interpreter[Token, None]):
         elif op_name == "addition_sub":
             # Check for timestamp arithmetic
             if self._is_timestamp_or_duration_context(lhs, rhs):
-                self._dialect.write_timestamp_arithmetic(
-                    self._w, "-",
-                    lambda: self._visit_child(lhs),
-                    lambda: self._visit_child(rhs),
-                )
+                self._write_temporal_arithmetic("-", lhs, rhs)
                 return
             self._visit_arithmetic_operand(lhs)
             self._w.write(" - ")
@@ -851,7 +839,8 @@ class Converter(Interpreter[Token, None]):
             # variable, emit JSON-path extraction instead of plain dot access.
             root = self._get_root_ident(obj)
             if self._is_json_variable_root(root):
-                self._emit_json_path(obj, [raw_key], root_is_column=True)
+                root_node, keys = self._collect_json_chain(tree)
+                self._emit_json_path(root_node, keys, root_is_column=True)
                 return
             self._visit_child(obj)
             self._w.write(f".{raw_key}")
@@ -872,7 +861,7 @@ class Converter(Interpreter[Token, None]):
                 )
             self._dialect.write_list_index_const(
                 self._w,
-                lambda: self._visit_child(obj),
+                lambda: self._visit_subscript_operand(obj),
                 idx,
             )
             return
@@ -880,9 +869,40 @@ class Converter(Interpreter[Token, None]):
         # Dynamic index
         self._dialect.write_list_index(
             self._w,
-            lambda: self._visit_child(obj),
+            lambda: self._visit_subscript_operand(obj),
             lambda: self._visit_child(index_expr),
         )
+
+    def _visit_subscript_operand(self, obj: Branch) -> None:
+        """Write the list being subscripted, parenthesized where the dialect
+        subscripts only a column reference without parentheses (PostgreSQL)."""
+        if self._dialect.subscript_needs_parentheses() and not self._is_column_reference(obj):
+            self._w.write("(")
+            self._visit_child(obj)
+            self._w.write(")")
+        else:
+            self._visit_child(obj)
+
+    def _is_column_reference(self, tree: Branch) -> bool:
+        """True for a plain ``name`` or ``table.field`` (as written, not JSON),
+        an already parenthesized expression, or a subscript of one of those."""
+        node = self._unwrap_precedence(tree)
+        if not isinstance(node, Tree):
+            return False
+        if node.data in ("ident", "paren_expr"):
+            return True
+        if node.data == "member_index":
+            return self._is_column_reference(node.children[0])
+        if node.data == "member_dot":
+            root = self._get_root_ident(node.children[0])
+            if root is None or self._is_json_variable_root(root):
+                return False
+            if not self._is_comprehension_var(root) and self._is_field_json(
+                root, self._get_first_field(node.children[0], str(node.children[1]))
+            ):
+                return False
+            return self._is_column_reference(node.children[0])
+        return False
 
     def member_object(self, tree: TreeT) -> None:
         raise UnsupportedExpressionError("object construction not supported in SQL conversion")
@@ -2098,21 +2118,38 @@ class Converter(Interpreter[Token, None]):
 
     def _build_json_path(self, tree: TreeT) -> None:
         """Build a JSON path expression from a member_dot chain."""
-        # Collect the chain: table.json_field.path1.path2...
+        root_node, parts = self._collect_json_chain(tree)
+        root_is_json_column = self._is_json_variable_root(self._get_root_ident(root_node))
+        self._emit_json_path(root_node, parts, root_is_column=root_is_json_column)
+
+    @staticmethod
+    def _collect_json_chain(tree: TreeT) -> tuple[TreeT | Token, list[str]]:
+        """Split ``root.a["b"].c`` into its root and the keys ``[a, b, c]``.
+
+        Both a field (``member_dot``) and an index by a string literal
+        (``member_index``) are one key, so a mixed or bracketed chain is one
+        path, as a dotted one is.
+        """
         parts: list[str] = []
-        node: Branch = tree
-        while isinstance(node, Tree) and node.data == "member_dot":
-            parts.append(str(node.children[1]))
+        node: TreeT | Token = tree
+        while isinstance(node, Tree):
+            if node.data == "member_dot":
+                parts.append(str(node.children[1]))
+            elif node.data == "member_index":
+                key = _get_literal_token(node.children[1])
+                if key is None or not _is_string_token(key):
+                    break
+                raw_key = _strip_quotes(str(key))
+                validate_field_name(raw_key)
+                parts.append(raw_key)
+            else:
+                break
             node = node.children[0]
             # Unwrap single-child wrappers
             while isinstance(node, Tree) and node.data in ("member", "primary") and len(node.children) == 1:
                 node = node.children[0]
-
         parts.reverse()
-
-        root_node = node
-        root_is_json_column = self._is_json_variable_root(self._get_root_ident(root_node))
-        self._emit_json_path(root_node, parts, root_is_column=root_is_json_column)
+        return node, parts
 
     def _emit_json_path(
         self,
@@ -2156,24 +2193,7 @@ class Converter(Interpreter[Token, None]):
                 write_base()
                 return
 
-        # Chain through key segments with real callbacks
-        current_base = write_base
-        for i, part in enumerate(key_parts):
-            is_final = i == len(key_parts) - 1
-
-            if is_final:
-                self._dialect.write_json_field_access(
-                    self._w, current_base, part, True,
-                )
-            else:
-                # Build intermediate callback for nested access
-                def make_base(pb: Any = current_base, cp: str = part) -> Any:
-                    def intermediate() -> None:
-                        self._dialect.write_json_field_access(
-                            self._w, pb, cp, False,
-                        )
-                    return intermediate
-                current_base = make_base()
+        self._dialect.write_json_path(self._w, write_base, key_parts)
 
     def _is_json_text_extraction(self, tree: Branch) -> bool:
         """Check if a tree represents a JSON text extraction (->>)."""
@@ -2378,6 +2398,44 @@ class Converter(Interpreter[Token, None]):
             if isinstance(child, (Tree, Token))
             and not (isinstance(child, Tree) and child.data == "exprlist")
         )
+
+    def _write_temporal_arithmetic(self, op: str, value: Branch, duration: Branch) -> None:
+        """``value <op> duration``, where ``value`` is a timestamp, date or datetime."""
+        write = (
+            self._dialect.write_date_arithmetic
+            if self._is_date_or_datetime_expression(value)
+            else self._dialect.write_timestamp_arithmetic
+        )
+        write(
+            self._w, op,
+            lambda: self._visit_child(value),
+            lambda: self._visit_child(duration),
+        )
+
+    _DATE_TYPE_NAMES = frozenset({"date", "datetime"})
+
+    def _is_date_or_datetime_expression(self, tree: Branch) -> bool:
+        """True if the expression is known to be a SQL DATE or DATETIME, not a
+        TIMESTAMP: ``date(...)``, ``datetime(...)``, ``current_date()``,
+        ``current_datetime()``, a column declared ``date`` or ``datetime``, or
+        such a value plus or minus a duration."""
+        node = self._unwrap(tree)
+        if not isinstance(node, Tree):
+            return False
+        if node.data == "ident_arg":
+            return bool(node.children) and str(node.children[0]) in (
+                "date", "datetime", "current_date", "current_datetime",
+            )
+        if node.data == "addition" and len(node.children) == 2:
+            op_node, rhs = node.children
+            if isinstance(op_node, Tree) and op_node.children:
+                lhs = op_node.children[0]
+                if self._is_duration_expression(rhs):
+                    return self._is_date_or_datetime_expression(lhs)
+                if op_node.data == "addition_add" and self._is_duration_expression(lhs):
+                    return self._is_date_or_datetime_expression(rhs)
+            return False
+        return self._declared_type(node) in self._DATE_TYPE_NAMES
 
     def _is_timestamp_or_duration_context(self, lhs: Branch, rhs: Branch) -> bool:
         """Detect if this is a timestamp/duration arithmetic context.

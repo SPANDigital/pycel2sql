@@ -195,6 +195,18 @@ class Dialect(ABC):
         self, w: StringIO, write_array: WriteFunc, index: int
     ) -> None: ...
 
+    def subscript_needs_parentheses(self) -> bool:
+        """Whether a subscripted list must be parenthesized unless it is a column.
+
+        PostgreSQL subscripts a column reference directly (``col[1]``) but any
+        other expression, such as ``ARRAY[1, 2]``, ``ARRAY(SELECT ...)`` or a
+        function call, only in parentheses: ``(ARRAY[1, 2])[1]``. When this is
+        True the converter wraps every subscripted operand that is not a column
+        reference before passing it to ``write_list_index`` /
+        ``write_list_index_const``. Default: False.
+        """
+        return False
+
     @abstractmethod
     def write_empty_typed_array(self, w: StringIO, type_name: str) -> None: ...
 
@@ -204,6 +216,24 @@ class Dialect(ABC):
     def write_json_field_access(
         self, w: StringIO, write_base: WriteFunc, field_name: str, is_final: bool
     ) -> None: ...
+
+    def write_json_path(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str]
+    ) -> None:
+        """Access ``keys`` (at least one) in turn inside the JSON value ``write_base``.
+
+        The result is the last value as text. Default: one
+        ``write_json_field_access`` per key, the last with ``is_final=True``.
+        Override where a chain of single steps is not valid SQL: MySQL allows
+        ``->``/``->>`` only after a column, and DuckDB 2.0 parses
+        ``a->'k'->>'j' = 'v'`` as ``a->('k'->>('j' = 'v'))``.
+        """
+        base = write_base
+        for key in keys[:-1]:
+            def step(prev: WriteFunc = base, k: str = key) -> None:
+                self.write_json_field_access(w, prev, k, False)
+            base = step
+        self.write_json_field_access(w, base, keys[-1], True)
 
     @abstractmethod
     def write_json_existence(
@@ -271,6 +301,22 @@ class Dialect(ABC):
         write_ts()
         w.write(f" {op} ")
         write_dur()
+
+    def write_date_arithmetic(
+        self,
+        w: StringIO,
+        op: str,
+        write_date: WriteFunc,
+        write_dur: WriteFunc,
+    ) -> None:
+        """``<date> <op> <duration or interval>`` where the left operand is a
+        DATE or DATETIME, not a TIMESTAMP.
+
+        Default: ``write_timestamp_arithmetic``. Override where the timestamp
+        form does not take a date (BigQuery's ``TIMESTAMP_ADD`` takes only a
+        TIMESTAMP, and units up to DAY).
+        """
+        self.write_timestamp_arithmetic(w, op, write_date, write_dur)
 
     # --- String Functions ---
 

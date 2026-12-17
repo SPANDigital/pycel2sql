@@ -129,6 +129,8 @@ sql = convert('context["host"] == "a"', json_variables={"context"})
 # Nested paths: intermediate keys use ->, final key uses ->>
 sql = convert("tags.corpus.section == 'x'", json_variables={"tags"})
 # => tags->'corpus'->>'section' = 'x'
+# MySQL:  tags->>'$.corpus.section' = 'x'
+# DuckDB: (tags->'corpus'->>'section') = 'x'
 ```
 
 `json_variables` takes precedence over schema-declared JSON. Comprehension iter vars shadow `json_variables` (collisions are not treated as JSON inside the comprehension body).
