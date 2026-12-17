@@ -212,12 +212,21 @@ class PostgresDialect(Dialect):
         write_expr: WriteFunc,
         write_tz: WriteFunc | None,
     ) -> None:
+        # EXTRACT(SECOND ...) and EXTRACT(MILLISECONDS ...) keep the fraction
+        # (7.123 and 7123.0 for 15:25:07.123). CEL's getSeconds() is the whole
+        # second and getMilliseconds() the milliseconds within the second.
+        if part in ("SECOND", "MILLISECONDS"):
+            w.write("FLOOR(")
         w.write(f"EXTRACT({part} FROM ")
         write_expr()
         if write_tz is not None:
             w.write(" AT TIME ZONE ")
             write_tz()
         w.write(")")
+        if part == "SECOND":
+            w.write(")")
+        elif part == "MILLISECONDS":
+            w.write(") % 1000")
 
     # write_timestamp_arithmetic: inherits the base infix `<ts> <op> <dur>` default.
 

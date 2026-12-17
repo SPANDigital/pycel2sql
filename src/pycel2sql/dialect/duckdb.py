@@ -204,6 +204,9 @@ class DuckDBDialect(Dialect):
             w.write(" AT TIME ZONE ")
             write_tz()
         w.write(")")
+        if part == "MILLISECONDS":
+            # DuckDB's field includes the seconds (7123 for 15:25:07.123).
+            w.write(" % 1000")
 
     # write_timestamp_arithmetic: inherits the base infix `<ts> <op> <dur>` default.
 

@@ -120,9 +120,8 @@ class TestMySQLTimestamps:
 
     def test_extract_dow(self, d):
         result = convert("created_at.getDayOfWeek()", dialect=d)
-        assert "DAYOFWEEK(" in result
-        assert "+ 5" in result
-        assert "% 7" in result
+        # CEL: 0 = Sunday. MySQL's DAYOFWEEK is 1 = Sunday.
+        assert result == "DAYOFWEEK(created_at) - 1"
 
 
 class TestMySQLJSON:

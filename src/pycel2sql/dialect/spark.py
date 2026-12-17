@@ -466,6 +466,14 @@ class SparkDialect(Dialect):
                 write_tz()
             w.write(") - 1)")
             return
+        if part == "MILLISECONDS":
+            # Spark's EXTRACT has no millisecond field (its fields end at
+            # SECOND), and no other form has been run on Spark. Refuse rather
+            # than emit SQL that is not known to work.
+            raise UnsupportedDialectFeatureError(
+                "getMilliseconds() is not supported by Spark dialect",
+                "Spark EXTRACT has no millisecond field",
+            )
         w.write(f"EXTRACT({part} FROM ")
         write_expr()
         if write_tz is not None:
