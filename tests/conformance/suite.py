@@ -316,9 +316,11 @@ def build_options(suite: Suite, env_name: str) -> dict[str, Any]:
     - ``is_json`` in the schema is not: JSON detection is
       ``schemas[<root identifier>]``, so a bare ``page.title`` reads as table
       ``page``, which no schema declares. Only ``json_variables`` reaches it.
-    - Scalar types are ignored: ``FieldSchema.type`` is never read. A timestamp
-      is recognised by its name (``created_at``, ``updated_at``, ``timestamp``,
-      ``ts``), not by a declaration.
+    - Scalar types are passed through as the suite's neutral type names, and
+      ``FieldSchema.type`` is read for two of them: ``bool`` and ``bytes``. So
+      ``data: bytes`` is what makes ``size(data)`` count bytes. A timestamp is
+      still recognised by its name (``created_at``, ``updated_at``,
+      ``timestamp``, ``ts``), not by a declaration.
     """
     env = suite.environments[env_name]
     options: dict[str, Any] = {}
