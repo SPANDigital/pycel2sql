@@ -151,6 +151,13 @@ def convert_parameterized(
 ) -> Result:
     """Convert a CEL expression to a parameterized SQL WHERE clause.
 
+    String, number and bytes literals are bound as parameters. Arguments that
+    must be literals in the SQL text are still inlined: the pattern of
+    ``matches()``, the prefix or suffix of ``startsWith()`` / ``endsWith()``,
+    the format string of ``format()``, ``duration()`` values, and
+    ``true`` / ``false`` / ``null``. Inlined strings are escaped by the
+    dialect's ``write_string_literal``.
+
     Args:
         cel_expr: The CEL expression to convert.
         dialect: SQL dialect to use. Defaults to PostgreSQL.

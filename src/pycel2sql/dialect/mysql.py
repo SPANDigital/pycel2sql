@@ -73,7 +73,14 @@ class MySQLDialect(Dialect):
     TYPE_MAP = _TYPE_MAP
 
     # --- Literals ---
-    # write_string_literal: inherits the base default (single-quote escaping).
+
+    def write_string_literal(self, w: StringIO, value: str) -> None:
+        # MySQL treats a backslash inside a quoted string as an escape character
+        # unless the NO_BACKSLASH_ESCAPES SQL mode is on, which it is not by
+        # default. Backslashes are doubled before the quote is, so a value
+        # ending in a backslash cannot swallow the closing quote.
+        escaped = value.replace("\\", "\\\\").replace("'", "''")
+        w.write(f"'{escaped}'")
 
     def write_bytes_literal(self, w: StringIO, value: bytes) -> None:
         hex_str = value.hex().upper()
@@ -98,8 +105,7 @@ class MySQLDialect(Dialect):
     ) -> None:
         write_target()
         w.write(" REGEXP ")
-        escaped = pattern.replace("'", "''")
-        w.write(f"'{escaped}'")
+        self.write_string_literal(w, pattern)
 
     def write_like_escape(self, w: StringIO) -> None:
         w.write(" ESCAPE '\\\\'")

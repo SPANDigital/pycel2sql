@@ -94,11 +94,15 @@ def validate_sql_field_name(
 
 
 def escape_like_pattern(pattern: str) -> str:
-    """Escape special characters in a SQL LIKE pattern."""
+    """Escape the characters that are special inside a LIKE pattern: ``\\ % _``.
+
+    Returns the pattern's value, not SQL text. Quoting it as a string literal
+    is the dialect's job (``Dialect.write_string_literal``), because the rules
+    for quotes and backslashes inside a literal differ between databases.
+    """
     result = pattern.replace("\\", "\\\\")
     result = result.replace("%", "\\%")
     result = result.replace("_", "\\_")
-    result = result.replace("'", "''")
     return result
 
 

@@ -89,6 +89,27 @@ Placeholder styles per dialect:
 | SQLite        | `?` (positional)   |
 | Apache Spark  | `?` (positional)   |
 
+### What is bound and what is inlined
+
+`convert_parameterized()` binds the string, number and bytes literals of the CEL expression. A few arguments must be literals in the generated SQL and are always inlined, by `convert()` and `convert_parameterized()` alike:
+
+- the pattern of `matches()`
+- the prefix or suffix of `startsWith()` / `endsWith()` (written as a `LIKE` pattern)
+- the format string of `format()`
+- the value of `duration()` and the unit of `interval()`
+- `true`, `false` and `null`
+
+Everything that is inlined is written through the dialect's string-literal writer, which escapes it for that database:
+
+| Dialect                    | `'`  | `\`  | Notes                                             |
+|----------------------------|------|------|---------------------------------------------------|
+| PostgreSQL, SQLite, DuckDB | `''` | `\`  | backslash is an ordinary character                |
+| MySQL                      | `''` | `\\` | assumes `NO_BACKSLASH_ESCAPES` is off (default)   |
+| BigQuery                   | `\'` | `\\` | newline and carriage return become `\n` and `\r`  |
+| Apache Spark               | `\'` | `\\` | assumes `spark.sql.parser.escapedStringLiterals` is off (default) |
+
+PostgreSQL output assumes `standard_conforming_strings` is on (the default since 9.1). If your MySQL or Spark session changes the settings named above, a backslash in an inlined literal is read differently, so prefer `convert_parameterized()` and keep patterns and format strings free of backslashes.
+
 ## Conversion Options
 
 ### `json_variables`

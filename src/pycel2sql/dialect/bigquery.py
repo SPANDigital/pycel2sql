@@ -64,7 +64,16 @@ class BigQueryDialect(Dialect):
     # --- Literals ---
 
     def write_string_literal(self, w: StringIO, value: str) -> None:
-        escaped = value.replace("\\", "\\\\").replace("'", "\\'")
+        # BigQuery treats a backslash inside a quoted string as an escape
+        # character, and rejects a quoted string that contains a raw newline.
+        # Backslashes are doubled first, so a value ending in a backslash
+        # cannot swallow the closing quote.
+        escaped = (
+            value.replace("\\", "\\\\")
+            .replace("'", "\\'")
+            .replace("\n", "\\n")
+            .replace("\r", "\\r")
+        )
         w.write(f"'{escaped}'")
 
     def write_bytes_literal(self, w: StringIO, value: bytes) -> None:
@@ -86,12 +95,7 @@ class BigQueryDialect(Dialect):
         w.write("REGEXP_CONTAINS(")
         write_target()
         w.write(", ")
-        if case_insensitive:
-            escaped = pattern.replace("\\", "\\\\").replace("'", "\\'")
-            w.write(f"'(?i){escaped}'")
-        else:
-            escaped = pattern.replace("\\", "\\\\").replace("'", "\\'")
-            w.write(f"'{escaped}'")
+        self.write_string_literal(w, f"(?i){pattern}" if case_insensitive else pattern)
         w.write(")")
 
     def write_like_escape(self, w: StringIO) -> None:
