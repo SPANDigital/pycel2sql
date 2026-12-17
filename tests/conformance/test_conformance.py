@@ -14,6 +14,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
+import yaml
 
 from pycel2sql import convert
 from tests.conformance import suite as cs
@@ -51,6 +52,7 @@ def test_version_is_pinned() -> None:
 
 PROBES = {
     "regex": ("default", 'name.matches("a+")', "~"),
+    "matches-function": ("default", 'matches(name, "a+")', "name ~ 'a+'"),
     "format": ("default", '"%s!".format([name]) == "a!"', "FORMAT("),
     "strings-ext": (
         "default",
@@ -105,13 +107,21 @@ def test_bare_list_variable_is_typed_by_the_schema() -> None:
     assert convert("size(string_list)") == "LENGTH(string_list)"
 
 
-def test_bare_map_variable_is_not_typed_by_the_schema() -> None:
-    """is_json on a column does nothing for a bare variable; only
-    ``<table>.<column>`` or the ``json_variables`` option reaches it."""
+def test_bare_map_variable_needs_json_variables() -> None:
+    """is_json on a column does nothing for a bare variable; SPEC.md has the
+    runner name every map<K,V> variable to ``json_variables`` instead."""
     options = cs.build_options(SUITE, "default")
-    assert convert('page.title == "x"', **options) == "page.title = 'x'"
-    assert convert('people.page.title == "x"', **options) == "people.page->>'title' = 'x'"
-    assert convert('page.title == "x"', json_variables={"page"}) == "page->>'title' = 'x'"
+    assert options["json_variables"] == {"page", "string_int_map"}
+    assert convert('page.title == "x"', **options) == "page->>'title' = 'x'"
+    schema_only = {"schemas": options["schemas"]}
+    assert convert('page.title == "x"', **schema_only) == "page.title = 'x'"
+    assert convert('people.page.title == "x"', **schema_only) == "people.page->>'title' = 'x'"
+
+
+def test_environment_options() -> None:
+    assert set(cs.build_options(SUITE, "sql-datetime")) == {"schemas", "json_variables"}
+    product = cs.build_options(SUITE, "product")
+    assert set(product) == {"schemas"} and set(product["schemas"]) == {"product"}
 
 
 # ---------------------------------------------------------------------------
@@ -168,6 +178,16 @@ CASES = """
       params:
         sql: {postgresql: "name = $1"}
         values: [{int: 1}]
+    - id: t/unexecuted
+      cel: name == "a"
+      env: default
+      sql: {postgresql: "name = 'a'", sqlite: "name = 'a'"}
+      unexecuted: not a condition
+    - id: t/except
+      cel: name == "a"
+      env: default
+      sql: {postgresql: "name = 'a'", sqlite: "name = 'WRONG'"}
+      rows: {dataset: people, ids: [1], except: {postgresql: differs, sqlite: differs}}
 """
 
 
@@ -211,6 +231,12 @@ def test_runner_unit_rules(tmp_path: Path) -> None:
     ]
     unit = run("t/eq", "postgresql", _FakeEngine([1, 2]))
     assert len(unit.failures) == 2 and "selected ids [1, 2], want [1]" in unit.failures[0]
+    # unexecuted: text is checked, nothing is run. rows.except: the same, per engine.
+    for case_id in ("t/unexecuted", "t/except"):
+        engine = _FakeEngine([99])
+        unit = run(case_id, "postgresql", engine)
+        assert (unit.failures, unit.rows_applies, engine.queries) == ([], False, [])
+    assert "text differs" in run("t/except", "sqlite", _FakeEngine([1])).failures[0]
     # The rows check uses the SQL the port generated even where the text differs.
     unit = run("t/eq", "mysql", good)
     assert len(unit.failures) == 1 and unit.rows_inline == 1
@@ -287,4 +313,13 @@ def test_fixture_statements(engine: str) -> None:
     """One statement per line; comments and blank lines are skipped."""
     statements = fixture_statements(engine)
     assert statements and not any(s.startswith("--") or not s.strip() for s in statements)
-    assert sum(s.startswith("INSERT INTO people") for s in statements) == 10
+    datasets = yaml.safe_load((cs.SUITE_DIR / "fixtures" / "datasets.yaml").read_text("utf-8"))
+    for table, spec in datasets.items():
+        inserts = sum(s.startswith(f"INSERT INTO {table} ") for s in statements)
+        assert inserts == len(spec["rows"]), table
+
+
+def test_every_dataset_a_case_runs_on_is_loaded() -> None:
+    for case in SUITE.cases:
+        if case.rows is not None:
+            assert case.rows.dataset in SUITE.datasets, case.id

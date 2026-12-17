@@ -63,8 +63,20 @@ DIALECTS: dict[str, Callable[[], Dialect]] = {
 # sql-date-types is claimed with a caveat: there is no environment to build and
 # nothing is typed. date(), time(), datetime(), interval(n, UNIT),
 # current_date() and the getters are recognised by name, on any operand.
+#
+# matches-function is claimed: the parser has no notion of declared functions,
+# so matches(name, "a+") converts exactly as name.matches("a+") does.
 CAPABILITIES = frozenset(
-    {"regex", "format", "strings-ext", "native-arrays", "json", "object-types", "sql-date-types"}
+    {
+        "regex",
+        "matches-function",
+        "format",
+        "strings-ext",
+        "native-arrays",
+        "json",
+        "object-types",
+        "sql-date-types",
+    }
 )
 
 # A suite error kind, and the exception classes of this library that satisfy
@@ -284,59 +296,63 @@ def build_options(suite: Suite, env_name: str) -> dict[str, Any]:
     """The keyword arguments that stand in for a CEL environment.
 
     pycel2sql has no type checker and takes no variable declarations, so
-    SPEC.md asks for a schema built from the environment's dataset columns: a
-    ``list<T>`` column is a repeated field and a ``map<K,V>`` column is a JSON
-    field.
+    SPEC.md asks for two things instead:
 
-    - An environment with a ``schemas`` block (``product``) passes that block,
-      keyed by table name, so ``product.metadata.brand`` resolves as
-      ``table.field``.
-    - Any other environment gets one schema, keyed by its dataset name, holding
-      the dataset's columns. Where the environment has no dataset
-      (``sql-datetime``) the declared variables are used instead.
+    - ``schemas``. An environment with a ``schemas`` block (``product``) passes
+      that block, keyed by table name, so ``product.metadata.brand`` resolves as
+      ``table.field``. Any other environment gets one schema, keyed by its
+      dataset name, built from the dataset's columns (or from ``variables``
+      when it has no dataset): a ``list<T>`` entry is a repeated field and a
+      ``map<K,V>`` entry is a JSON field.
+    - ``json_variables``: every ``map<K,V>`` variable of the environment. SPEC.md
+      makes this part of building the environment, not a departure from the
+      default options.
 
-    What that schema can and cannot say about a *bare* variable:
+    Why both are needed for a *bare* variable:
 
-    - ``repeated`` is honoured: the converter looks a bare identifier up by
-      field name in every schema, so ``size(string_list)`` and
+    - ``repeated`` in the schema is honoured: the converter looks a bare
+      identifier up by field name in every schema, so ``size(string_list)`` and
       ``x in string_list`` are typed as array operations.
-    - ``is_json`` is not: JSON detection is ``schemas[<root identifier>]``, so a
-      bare ``page.title`` reads as table ``page``, which no schema declares, and
-      is emitted as plain ``page.title``. The ``json_variables`` option would
-      turn it into JSON extraction, but it is deliberately not passed: it is
-      not a default option, and the suite's own expectation for a map-typed
-      variable (``basic/field_select``) is the plain form.
+    - ``is_json`` in the schema is not: JSON detection is
+      ``schemas[<root identifier>]``, so a bare ``page.title`` reads as table
+      ``page``, which no schema declares. Only ``json_variables`` reaches it.
     - Scalar types are ignored: ``FieldSchema.type`` is never read. A timestamp
       is recognised by its name (``created_at``, ``updated_at``, ``timestamp``,
       ``ts``), not by a declaration.
     """
     env = suite.environments[env_name]
+    options: dict[str, Any] = {}
+    json_variables = frozenset(
+        name for name, t in env.variables.items() if str(t).strip().startswith("map<")
+    )
+    if json_variables:
+        options["json_variables"] = json_variables
     if env.schemas:
-        return {
-            "schemas": {
-                table: Schema(
-                    [
-                        FieldSchema(
-                            name=str(f["name"]),
-                            type=str(f.get("type", "text")),
-                            repeated=bool(f.get("repeated", False)),
-                            is_json=bool(f.get("json", False)),
-                            is_jsonb=bool(f.get("jsonb", False)),
-                            element_type=str(f.get("element_type", "")),
-                        )
-                        for f in fields
-                    ]
-                )
-                for table, fields in env.schemas.items()
-            }
+        options["schemas"] = {
+            table: Schema(
+                [
+                    FieldSchema(
+                        name=str(f["name"]),
+                        type=str(f.get("type", "text")),
+                        repeated=bool(f.get("repeated", False)),
+                        is_json=bool(f.get("json", False)),
+                        is_jsonb=bool(f.get("jsonb", False)),
+                        element_type=str(f.get("element_type", "")),
+                    )
+                    for f in fields
+                ]
+            )
+            for table, fields in env.schemas.items()
         }
+        return options
     if env.dataset is not None:
         if env.dataset not in suite.datasets:
             raise SuiteError(f"environment {env_name}: no dataset {env.dataset!r}")
         table, columns = env.dataset, suite.datasets[env.dataset]
     else:
         table, columns = env_name, env.variables
-    return {"schemas": {table: Schema([_field(name, t) for name, t in columns.items()])}}
+    options["schemas"] = {table: Schema([_field(name, t) for name, t in columns.items()])}
+    return options
 
 
 def _field(name: str, neutral_type: str) -> FieldSchema:
@@ -610,6 +626,9 @@ class Tally:
 
 TALLIES: dict[str, Tally] = {}
 
+# engine -> version string, filled in by tests/conformance/engines.py.
+ENGINE_VERSIONS: dict[str, str] = {}
+
 
 def finish(suite: Suite, case: Case, dialect: str, unit: UnitResult, *, mode: str) -> None:
     """Apply the gaps rule to one unit, record it, and end the test accordingly.
@@ -724,5 +743,6 @@ def summary_lines() -> list[str]:
                     lines.append(
                         f"  {engine:<11} {tally.rows_inline.get(engine, 0)} / "
                         f"{tally.rows_params.get(engine, 0)}"
+                        f"   ({engine} {ENGINE_VERSIONS.get(engine, 'version unknown')})"
                     )
     return lines

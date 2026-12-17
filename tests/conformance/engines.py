@@ -16,14 +16,22 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from tests.conformance.suite import SUITE_DIR
+from tests.conformance.suite import ENGINE_VERSIONS, SUITE_DIR
 
 DATABASE = "conformance"
+
+_VERSION_QUERY = {
+    "postgresql": "SHOW server_version",
+    "mysql": "SELECT VERSION()",
+    "sqlite": "SELECT sqlite_version()",
+    "duckdb": "SELECT version()",
+}
 
 
 def fixture_statements(engine: str, suite_dir: Path = SUITE_DIR) -> list[str]:
     """``fixtures/ddl/<engine>.sql``, one statement per line, as SPEC.md reads it:
-    blank lines and lines that begin with ``--`` are skipped."""
+    blank lines and lines that begin with ``--`` are skipped. The file is UTF-8
+    and holds characters outside ASCII."""
     path = suite_dir / "fixtures" / "ddl" / f"{engine}.sql"
     # Split on "\n" only: str.splitlines() would also split on characters such
     # as U+2028 that may legitimately occur inside a statement.
@@ -43,6 +51,8 @@ class _Session:
                 self._run(conn, statement, None)
             except Exception as exc:
                 raise RuntimeError(f"fixtures/ddl/{name}.sql, statement {number}: {exc}") from exc
+        # Reported in the summary: results can depend on the engine's version.
+        ENGINE_VERSIONS[name] = str(self._run(conn, _VERSION_QUERY[name], None)[0][0])
 
     def query_ids(self, query: str, parameters: Sequence[Any] | None) -> list[int]:
         rows = self._run(self._conn, query, parameters)
@@ -63,6 +73,7 @@ def open_sqlite() -> _Session:
 
     # isolation_level=None is autocommit; a failed query leaves nothing open.
     return _Session("sqlite", sqlite3.connect(":memory:", isolation_level=None), _run_dbapi)
+
 
 
 def open_duckdb() -> _Session:
@@ -132,10 +143,14 @@ def open_mysql(container: Any) -> _Session:
         user="root",  # the container's test user may not create databases
         password=container.root_password,
         autocommit=True,
+        # The fixtures hold characters outside ASCII; SPEC.md requires utf8mb4.
+        charset="utf8mb4",
+        collation="utf8mb4_0900_ai_ci",
+        use_unicode=True,
     )
     for statement in (
         f"DROP DATABASE IF EXISTS {DATABASE}",
-        f"CREATE DATABASE {DATABASE}",
+        f"CREATE DATABASE {DATABASE} CHARACTER SET utf8mb4",
         f"USE {DATABASE}",
     ):
         _run_mysql(conn, statement, None)

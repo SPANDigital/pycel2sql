@@ -109,7 +109,8 @@ Unit tests (`tests/test_*.py`) cover each feature area per dialect. Integration 
 - When a change fixes a gap, remove its entry in the same change. When a change makes a case fail, fix the library; add a gap only for a known, evidenced difference, with the observed SQL or database error in `reason`.
 - Never change `conformance/cases/` to make a test pass. If the suite looks wrong, report it to the suite repository.
 - The capability list (`CAPABILITIES` in `suite.py`) has no `type-check`: pycel2sql only parses CEL. Each claimed capability has a probe in `test_conformance.py`.
-- A schema types a bare *list* variable (`repeated`) but not a bare *map* variable: JSON detection needs `table.field` or `json_variables`.
+- pycel2sql has no CEL environment, so the runner builds one from `environments.yaml`: a `schemas` entry for the dataset (a `list<T>` column is `repeated`, which types a bare list variable) and `json_variables` for every `map<K,V>` variable (a schema's `is_json` only reaches `table.field`, never a bare variable). SPEC.md requires both.
+- A case with `unexecuted` or an engine under `rows.except` is checked as text only.
 
 ## Important Conventions
 
