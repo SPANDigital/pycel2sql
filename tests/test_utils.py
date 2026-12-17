@@ -51,7 +51,8 @@ class TestEscapeLikePattern:
         assert escape_like_pattern("a\\b") == "a\\\\b"
 
     def test_single_quote(self):
-        assert escape_like_pattern("it's") == "it''s"
+        # LIKE-level escaping only: quoting is Dialect.write_string_literal's job.
+        assert escape_like_pattern("it's") == "it's"
 
 
 class TestEscapeStringLiteral:

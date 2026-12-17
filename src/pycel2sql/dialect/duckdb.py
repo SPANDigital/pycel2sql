@@ -55,15 +55,13 @@ class DuckDBDialect(Dialect):
     def write_regex_match(
         self, w: StringIO, write_target: WriteFunc, pattern: str, case_insensitive: bool
     ) -> None:
-        escaped = pattern.replace("'", "''")
+        w.write("regexp_matches(")
+        write_target()
+        w.write(", ")
+        self.write_string_literal(w, pattern)
         if case_insensitive:
-            w.write("regexp_matches(")
-            write_target()
-            w.write(f", '{escaped}', 'i')")
-        else:
-            w.write("regexp_matches(")
-            write_target()
-            w.write(f", '{escaped}')")
+            w.write(", 'i'")
+        w.write(")")
 
     def write_like_escape(self, w: StringIO) -> None:
         w.write(" ESCAPE '\\'" )
@@ -175,7 +173,23 @@ class DuckDBDialect(Dialect):
         w.write(")")
 
     # --- Timestamps ---
-    # write_duration / write_interval: inherit the base `INTERVAL <n> <unit>` defaults.
+
+    def write_duration(self, w: StringIO, value: int, unit: str) -> None:
+        # `INTERVAL -1 HOUR` is a syntax error in DuckDB; a signed quantity
+        # must be parenthesized.
+        if value < 0:
+            w.write(f"INTERVAL ({value}) {unit}")
+        else:
+            w.write(f"INTERVAL {value} {unit}")
+
+    def write_interval(
+        self, w: StringIO, write_value: WriteFunc, unit: str
+    ) -> None:
+        # DuckDB accepts an unparenthesized quantity only when it is a literal:
+        # `INTERVAL n HOUR` with a column or expression is a syntax error.
+        w.write("INTERVAL (")
+        write_value()
+        w.write(f") {unit}")
 
     def write_extract(
         self,

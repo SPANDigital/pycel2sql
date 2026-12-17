@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from fractions import Fraction
 from io import StringIO
 from typing import Any
 
@@ -42,6 +43,30 @@ from pycel2sql.schema import Schema, field_is_json
 # `Tree.children` element type: a child is either a sub-tree or a leaf Token.
 TreeT = Tree[Token]
 Branch = TreeT | Token
+
+
+# Go time.ParseDuration grammar: one or more <decimal><unit> terms.
+_DURATION_UNIT_NS = {
+    "ns": 1,
+    "us": 1_000,
+    "\u00b5s": 1_000,  # micro sign
+    "\u03bcs": 1_000,  # Greek small letter mu
+    "ms": 1_000_000,
+    "s": 1_000_000_000,
+    "m": 60_000_000_000,
+    "h": 3_600_000_000_000,
+}
+_DURATION_TERM_RE = re.compile(
+    r"([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(ns|us|\u00b5s|\u03bcs|ms|s|m|h)"
+)
+_DURATION_RE = re.compile(rf"(?:{_DURATION_TERM_RE.pattern})+")
+_DURATION_SQL_UNITS = (
+    (3_600_000_000_000, "HOUR"),
+    (60_000_000_000, "MINUTE"),
+    (1_000_000_000, "SECOND"),
+    (1_000_000, "MILLISECOND"),
+    (1_000, "MICROSECOND"),
+)
 
 
 def _strip_quotes(s: str) -> str:
@@ -1102,9 +1127,9 @@ class Converter(Interpreter[Token, None]):
         if not str(token).startswith(("r'", 'r"', "R'", 'R"')):
             raw = self._process_escapes(raw)
         validate_no_null_bytes(raw, "LIKE patterns")
-        escaped = escape_like_pattern(raw)
         self._visit_child(obj)
-        self._w.write(f" LIKE '{escaped}%'")
+        self._w.write(" LIKE ")
+        self._dialect.write_string_literal(self._w, escape_like_pattern(raw) + "%")
         self._dialect.write_like_escape(self._w)
 
     def _visit_ends_with(self, obj: Branch, args: list[Branch]) -> None:
@@ -1117,9 +1142,9 @@ class Converter(Interpreter[Token, None]):
         if not str(token).startswith(("r'", 'r"', "R'", 'R"')):
             raw = self._process_escapes(raw)
         validate_no_null_bytes(raw, "LIKE patterns")
-        escaped = escape_like_pattern(raw)
         self._visit_child(obj)
-        self._w.write(f" LIKE '%{escaped}'")
+        self._w.write(" LIKE ")
+        self._dialect.write_string_literal(self._w, "%" + escape_like_pattern(raw))
         self._dialect.write_like_escape(self._w)
 
     def _visit_matches_method(self, obj: Branch, args: list[Branch]) -> None:
@@ -1605,42 +1630,38 @@ class Converter(Interpreter[Token, None]):
             self._w.write(" - 1")
 
     def _parse_duration(self, duration_str: str) -> tuple[int, str]:
-        """Parse a Go-style duration string into (value, SQL_UNIT)."""
-        total_ns = 0
-        remaining = duration_str
+        """Parse a Go-style duration string into (value, SQL_UNIT).
 
-        patterns = [
-            (r"(\d+)h", 3_600_000_000_000),
-            (r"(\d+)m(?!s)", 60_000_000_000),
-            (r"(\d+)s", 1_000_000_000),
-            (r"(\d+)ms", 1_000_000),
-            (r"(\d+)us|(\d+)µs", 1_000),
-            (r"(\d+)ns", 1),
-        ]
+        Follows Go's ``time.ParseDuration``: an optional sign, then one or more
+        ``<decimal><unit>`` terms (``ns``, ``us``/``µs``, ``ms``, ``s``, ``m``,
+        ``h``), or a bare ``0``. The whole string must parse. The result uses
+        the largest unit that represents the duration exactly; a duration that
+        is not a whole number of nanoseconds is rejected.
+        """
+        invalid = InvalidDurationError(
+            "invalid duration value",
+            f"cannot parse duration: {duration_str}",
+        )
+        body = duration_str
+        negative = False
+        if body[:1] in ("+", "-"):
+            negative = body[0] == "-"
+            body = body[1:]
 
-        for pattern, ns_per_unit in patterns:
-            m = re.search(pattern, remaining)
-            if m:
-                val = int(m.group(1) if m.group(1) else m.group(2))
-                total_ns += val * ns_per_unit
+        total = Fraction(0)
+        if body != "0":
+            if not _DURATION_RE.fullmatch(body):
+                raise invalid
+            for m in _DURATION_TERM_RE.finditer(body):
+                total += Fraction(m.group(1)) * _DURATION_UNIT_NS[m.group(2)]
+        if total.denominator != 1:
+            raise invalid
+        total_ns = -total.numerator if negative else total.numerator
 
-        if total_ns == 0:
-            raise InvalidDurationError(
-                "invalid duration value",
-                f"cannot parse duration: {duration_str}",
-            )
-
-        # Find the best unit
-        if total_ns % 3_600_000_000_000 == 0:
-            return total_ns // 3_600_000_000_000, "HOUR"
-        if total_ns % 60_000_000_000 == 0:
-            return total_ns // 60_000_000_000, "MINUTE"
-        if total_ns % 1_000_000_000 == 0:
-            return total_ns // 1_000_000_000, "SECOND"
-        if total_ns % 1_000_000 == 0:
-            return total_ns // 1_000_000, "MILLISECOND"
-        if total_ns % 1_000 == 0:
-            return total_ns // 1_000, "MICROSECOND"
+        # Find the largest unit that represents the duration exactly
+        for ns_per_unit, unit in _DURATION_SQL_UNITS:
+            if total_ns % ns_per_unit == 0:
+                return total_ns // ns_per_unit, unit
         return total_ns, "NANOSECOND"
 
     # ---- Comprehensions ----

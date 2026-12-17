@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import re
 from io import StringIO
 
 from pycel2sql._errors import UnsupportedDialectFeatureError
 from pycel2sql._utils import validate_sql_field_name
 from pycel2sql.dialect._base import Dialect, WriteFunc
+
+# A literal datetime() modifier as write_duration writes it: '+1 hours'.
+_SIGNED_MODIFIER_RE = re.compile(r"'[+-][^']*'")
 
 # SQLite reserved keywords
 _SQLITE_RESERVED: set[str] = {
@@ -197,23 +201,23 @@ class SQLiteDialect(Dialect):
     # --- Timestamps ---
 
     def write_duration(self, w: StringIO, value: int, unit: str) -> None:
-        # SQLite uses modifier strings for datetime()
+        # SQLite has no interval type: a duration is a datetime() modifier
+        # string that opens with an explicit sign, such as '+1 hours'.
         unit_lower = unit.lower()
         # Normalize singular
         if unit_lower.endswith("s"):
             unit_lower = unit_lower[:-1]
+        sign = "-" if value < 0 else "+"
+        magnitude = abs(value)
         if unit_lower == "millisecond":
             # Convert to fractional seconds
-            secs = value / 1000.0
-            w.write(f"'+{secs} seconds'")
+            w.write(f"'{sign}{magnitude / 1000.0} seconds'")
         elif unit_lower == "microsecond":
-            secs = value / 1_000_000.0
-            w.write(f"'+{secs} seconds'")
+            w.write(f"'{sign}{magnitude / 1_000_000.0} seconds'")
         elif unit_lower == "nanosecond":
-            secs = value / 1_000_000_000.0
-            w.write(f"'+{secs} seconds'")
+            w.write(f"'{sign}{magnitude / 1_000_000_000.0} seconds'")
         else:
-            w.write(f"'+{value} {unit_lower}s'")
+            w.write(f"'{sign}{magnitude} {unit_lower}s'")
 
     def write_interval(
         self, w: StringIO, write_value: WriteFunc, unit: str
@@ -252,13 +256,19 @@ class SQLiteDialect(Dialect):
         w.write("datetime(")
         write_ts()
         w.write(", ")
+        start = w.tell()
+        write_dur()
         if op == "-":
-            # Negate the modifier: replace '+' with '-'
-            w.write("REPLACE(")
-            write_dur()
-            w.write(", '+', '-')")
-        else:
-            write_dur()
+            modifier = w.getvalue()[start:]
+            w.seek(start)
+            w.truncate()
+            if _SIGNED_MODIFIER_RE.fullmatch(modifier):
+                # A literal modifier from write_duration: flip its sign.
+                flipped = "-" if modifier[1] == "+" else "+"
+                w.write(f"'{flipped}{modifier[2:]}")
+            else:
+                # A modifier built at run time: replace '+' with '-'.
+                w.write(f"REPLACE({modifier}, '+', '-')")
         w.write(")")
 
     # --- String Functions ---

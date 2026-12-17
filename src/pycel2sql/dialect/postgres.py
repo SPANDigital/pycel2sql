@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from io import StringIO
 
 from pycel2sql._analysis_types import (
@@ -12,6 +13,9 @@ from pycel2sql._analysis_types import (
 )
 from pycel2sql._utils import convert_re2_to_posix, validate_field_name
 from pycel2sql.dialect._base import Dialect, WriteFunc
+
+# An optionally signed run of digits, as the converter writes an integer literal.
+_INTEGER_LITERAL_RE = re.compile(r"-?[0-9]+")
 
 # CEL type name -> PostgreSQL type name
 _TYPE_MAP: dict[str, str] = {
@@ -51,8 +55,7 @@ class PostgresDialect(Dialect):
             w.write(" ~* ")
         else:
             w.write(" ~ ")
-        escaped = pattern.replace("'", "''")
-        w.write(f"'{escaped}'")
+        self.write_string_literal(w, pattern)
 
     def write_like_escape(self, w: StringIO) -> None:
         w.write(" ESCAPE E'\\\\'")
@@ -170,7 +173,28 @@ class PostgresDialect(Dialect):
         w.write(")))")
 
     # --- Timestamps ---
-    # write_duration / write_interval: inherit the base `INTERVAL <n> <unit>` defaults.
+
+    def write_duration(self, w: StringIO, value: int, unit: str) -> None:
+        # PostgreSQL requires the quantity and unit to be quoted. The unquoted
+        # form `INTERVAL 1 HOUR`, which MySQL and others accept, is a syntax
+        # error here.
+        w.write(f"INTERVAL '{value} {unit}'")
+
+    def write_interval(
+        self, w: StringIO, write_value: WriteFunc, unit: str
+    ) -> None:
+        # PostgreSQL has no `INTERVAL <expr> <unit>` form. A whole-number
+        # quantity is written as `INTERVAL 'n UNIT'`; any other expression is
+        # multiplied by a one-unit interval.
+        start = w.tell()
+        write_value()
+        quantity = w.getvalue()[start:]
+        w.seek(start)
+        w.truncate()
+        if _INTEGER_LITERAL_RE.fullmatch(quantity):
+            w.write(f"INTERVAL '{quantity} {unit}'")
+        else:
+            w.write(f"({quantity}) * INTERVAL '1 {unit}'")
 
     def write_extract(
         self,

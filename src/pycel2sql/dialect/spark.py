@@ -255,13 +255,26 @@ def _convert_re2_to_spark(pattern: str) -> tuple[str, bool]:
     return pattern, False
 
 
+# An optionally signed run of digits, as the converter writes an integer literal.
+_INTEGER_LITERAL_RE = re.compile(r"-?[0-9]+")
+
 class SparkDialect(Dialect):
     """Apache Spark SQL dialect for CEL-to-SQL conversion."""
 
     TYPE_MAP = _TYPE_MAP
 
     # --- Literals ---
-    # write_string_literal: inherits the base default (single-quote escaping).
+
+    def write_string_literal(self, w: StringIO, value: str) -> None:
+        # Spark SQL treats a backslash inside a quoted string as an escape
+        # character unless spark.sql.parser.escapedStringLiterals is set, which
+        # it is not by default. The quote is written with a backslash and not
+        # by doubling it: before Spark 4.1 two adjacent quotes end one literal
+        # and begin another, which silently drops the apostrophe. Backslashes
+        # are doubled first, so a value ending in a backslash cannot swallow
+        # the closing quote.
+        escaped = value.replace("\\", "\\\\").replace("'", "\\'")
+        w.write(f"'{escaped}'")
 
     def write_bytes_literal(self, w: StringIO, value: bytes) -> None:
         hex_str = value.hex().upper()
@@ -290,8 +303,8 @@ class SparkDialect(Dialect):
         # the engine, so the case_insensitive flag is always False here (folded
         # into the pattern by _convert_re2_to_spark).
         write_target()
-        escaped = pattern.replace("'", "''")
-        w.write(f" RLIKE '{escaped}'")
+        w.write(" RLIKE ")
+        self.write_string_literal(w, pattern)
 
     def write_like_escape(self, w: StringIO) -> None:
         w.write(" ESCAPE '\\\\'")
@@ -418,7 +431,23 @@ class SparkDialect(Dialect):
         w.write(")")
 
     # --- Timestamps ---
-    # write_duration / write_interval: inherit the base `INTERVAL <n> <unit>` defaults.
+    # write_duration: inherits the base `INTERVAL <n> <unit>` default.
+
+    def write_interval(
+        self, w: StringIO, write_value: WriteFunc, unit: str
+    ) -> None:
+        # Spark accepts `INTERVAL <n> <unit>` only when the quantity is a
+        # literal; `INTERVAL n HOUR` with a column or expression does not
+        # parse. Any other expression is multiplied by a one-unit interval.
+        start = w.tell()
+        write_value()
+        quantity = w.getvalue()[start:]
+        w.seek(start)
+        w.truncate()
+        if _INTEGER_LITERAL_RE.fullmatch(quantity):
+            w.write(f"INTERVAL {quantity} {unit}")
+        else:
+            w.write(f"({quantity}) * INTERVAL 1 {unit}")
 
     def write_extract(
         self,

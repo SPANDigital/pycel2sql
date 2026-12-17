@@ -43,7 +43,17 @@ class Dialect(ABC):
     # --- Literals ---
 
     def write_string_literal(self, w: StringIO, value: str) -> None:
-        """Default: single-quoted with ``'`` doubled. Override for other escaping."""
+        """Default: single-quoted with ``'`` doubled.
+
+        Correct only where a backslash is an ordinary character inside a quoted
+        string (PostgreSQL, SQLite, DuckDB). Dialects that treat a backslash as
+        an escape character (MySQL, BigQuery, Spark) MUST override this and
+        escape it too: otherwise a value ending in a backslash swallows the
+        closing quote and the rest of the value runs on as SQL.
+
+        Every inlined value goes through this method. Dialect code must not
+        write quotes around a value by hand.
+        """
         escaped = value.replace("'", "''")
         w.write(f"'{escaped}'")
 

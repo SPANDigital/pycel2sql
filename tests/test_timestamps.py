@@ -5,13 +5,13 @@ from pycel2sql import convert
 
 class TestDuration:
     def test_second(self):
-        assert convert('duration("10s")') == "INTERVAL 10 SECOND"
+        assert convert('duration("10s")') == "INTERVAL '10 SECOND'"
 
     def test_minute(self):
-        assert convert('duration("1h1m")') == "INTERVAL 61 MINUTE"
+        assert convert('duration("1h1m")') == "INTERVAL '61 MINUTE'"
 
     def test_hour(self):
-        assert convert('duration("60m")') == "INTERVAL 1 HOUR"
+        assert convert('duration("60m")') == "INTERVAL '1 HOUR'"
 
 
 class TestTimestamp:
@@ -21,11 +21,11 @@ class TestTimestamp:
 
     def test_timestamp_add(self):
         result = convert('duration("1h") + timestamp("2021-09-01T18:00:00Z")')
-        assert result == "CAST('2021-09-01T18:00:00Z' AS TIMESTAMP WITH TIME ZONE) + INTERVAL 1 HOUR"
+        assert result == "CAST('2021-09-01T18:00:00Z' AS TIMESTAMP WITH TIME ZONE) + INTERVAL '1 HOUR'"
 
     def test_timestamp_sub(self):
         result = convert("created_at - interval(1, HOUR)")
-        assert result == "created_at - INTERVAL 1 HOUR"
+        assert result == "created_at - INTERVAL '1 HOUR'"
 
 
 class TestTimestampExtract:
@@ -53,7 +53,7 @@ class TestTimestampExtract:
 
 class TestInterval:
     def test_basic(self):
-        assert convert("interval(1, MONTH)") == "INTERVAL 1 MONTH"
+        assert convert("interval(1, MONTH)") == "INTERVAL '1 MONTH'"
 
 
 class TestDateTimeFunctions:
@@ -71,20 +71,20 @@ class TestDateTimeFunctions:
 
     def test_date_add(self):
         result = convert('date("2021-09-01") + interval(1, DAY)')
-        assert result == "DATE('2021-09-01') + INTERVAL 1 DAY"
+        assert result == "DATE('2021-09-01') + INTERVAL '1 DAY'"
 
     def test_date_sub(self):
         result = convert("current_date() - interval(1, DAY)")
-        assert result == "CURRENT_DATE() - INTERVAL 1 DAY"
+        assert result == "CURRENT_DATE() - INTERVAL '1 DAY'"
 
     def test_time_add(self):
         result = convert('time("09:00:00") + interval(1, MINUTE)')
-        assert result == "TIME('09:00:00') + INTERVAL 1 MINUTE"
+        assert result == "TIME('09:00:00') + INTERVAL '1 MINUTE'"
 
     def test_time_sub(self):
         result = convert('time("09:00:00") - interval(1, MINUTE)')
-        assert result == "TIME('09:00:00') - INTERVAL 1 MINUTE"
+        assert result == "TIME('09:00:00') - INTERVAL '1 MINUTE'"
 
     def test_datetime_add(self):
         result = convert('datetime("2021-09-01 18:00:00") + interval(1, MINUTE)')
-        assert result == "DATETIME('2021-09-01 18:00:00') + INTERVAL 1 MINUTE"
+        assert result == "DATETIME('2021-09-01 18:00:00') + INTERVAL '1 MINUTE'"
