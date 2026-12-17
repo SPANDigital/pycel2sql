@@ -128,6 +128,10 @@ class PostgresDialect(Dialect):
         # Convert 0-based to 1-based
         w.write(f"[{index + 1}]")
 
+    def subscript_needs_parentheses(self) -> bool:
+        # ARRAY[1, 2][1] and f(x)[1] are syntax errors; (ARRAY[1, 2])[1] is not.
+        return True
+
     def write_empty_typed_array(self, w: StringIO, type_name: str) -> None:
         w.write(f"ARRAY[]::{type_name}[]")
 

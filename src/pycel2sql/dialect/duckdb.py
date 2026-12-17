@@ -145,6 +145,19 @@ class DuckDBDialect(Dialect):
         else:
             w.write(f"->'{escaped}'")
 
+    def write_json_path(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str]
+    ) -> None:
+        # DuckDB 2.0 parses a->'k'->>'j' = 'v' as a->('k'->>('j' = 'v')), so a
+        # chain of more than one step is parenthesized. A single step is not:
+        # a->>'k' = 'v' reads the same on every version.
+        if len(keys) == 1:
+            super().write_json_path(w, write_base, keys)
+            return
+        w.write("(")
+        super().write_json_path(w, write_base, keys)
+        w.write(")")
+
     def write_json_existence(
         self, w: StringIO, is_jsonb: bool, field_name: str, write_base: WriteFunc
     ) -> None:
@@ -168,18 +181,24 @@ class DuckDBDialect(Dialect):
     def write_json_array_membership(
         self, w: StringIO, json_func: str, write_elem: WriteFunc, write_array: WriteFunc
     ) -> None:
+        # json_each's value is JSON: compared with a string, the string is cast
+        # to JSON and fails to parse ("Malformed JSON"). Compare the element
+        # as text instead.
         w.write("EXISTS (SELECT 1 FROM json_each(")
         write_array()
-        w.write(") WHERE value = ")
+        w.write(") WHERE json_extract_string(value, '$') = ")
         write_elem()
         w.write(")")
 
     def write_nested_json_array_membership(
         self, w: StringIO, write_elem: WriteFunc, write_array: WriteFunc
     ) -> None:
+        # json_each's value is JSON: compared with a string, the string is cast
+        # to JSON and fails to parse ("Malformed JSON"). Compare the element
+        # as text instead.
         w.write("EXISTS (SELECT 1 FROM json_each(")
         write_array()
-        w.write(") WHERE value = ")
+        w.write(") WHERE json_extract_string(value, '$') = ")
         write_elem()
         w.write(")")
 

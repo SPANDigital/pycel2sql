@@ -257,6 +257,20 @@ class BigQueryDialect(Dialect):
             write_dur()
             w.write(")")
 
+    def write_date_arithmetic(
+        self,
+        w: StringIO,
+        op: str,
+        write_date: WriteFunc,
+        write_dur: WriteFunc,
+    ) -> None:
+        # TIMESTAMP_ADD takes only a TIMESTAMP (a DATE is not coerced to one)
+        # and units up to DAY. DATE and DATETIME take the + and - operators
+        # with any INTERVAL, giving a DATETIME.
+        write_date()
+        w.write(f" {op} ")
+        write_dur()
+
     # --- String Functions ---
 
     def write_contains(

@@ -206,6 +206,15 @@ class MySQLDialect(Dialect):
         else:
             w.write(f"->'$.{escaped}'")
 
+    def write_json_path(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str]
+    ) -> None:
+        # -> and ->> take a column on the left, not an expression, so a nested
+        # access is one path: col->>'$.a.b', never col->'$.a'->>'$.b'.
+        write_base()
+        path = ".".join(key.replace("'", "''") for key in keys)
+        w.write(f"->>'$.{path}'")
+
     def write_json_existence(
         self, w: StringIO, is_jsonb: bool, field_name: str, write_base: WriteFunc
     ) -> None:

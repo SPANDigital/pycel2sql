@@ -92,7 +92,8 @@ class TestTernary:
 
 class TestListLiterals:
     def test_list_index(self):
-        assert convert("[1, 2, 3][0] == 1") == "ARRAY[1, 2, 3][1] = 1"
+        # PostgreSQL subscripts ARRAY[...] only in parentheses.
+        assert convert("[1, 2, 3][0] == 1") == "(ARRAY[1, 2, 3])[1] = 1"
 
     def test_list_var_index(self):
         assert convert('string_list[0] == "a"') == "string_list[1] = 'a'"
