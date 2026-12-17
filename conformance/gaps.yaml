@@ -9,16 +9,25 @@
 # reason, and optionally issue. One case on one dialect is one unit: the entry
 # covers its text, parameter and rows checks together.
 #
-# Every entry below is text-only: the SQL differs from the suite's text, but it
-# is valid and means the same. Each was checked by execution with the suite at
-# the ref in VERSION and its own fixtures, on every engine version SPEC.md
-# lists under "Tested engines": PostgreSQL 16.12 and 17.8, MySQL 8.0.45 and
-# 8.4.8, SQLite 3.53.1 (Python's sqlite3), DuckDB 1.4.4, 1.4.5, 1.5.6 and
-# 2.0.0. "Rows match" means the SQL this library generates selected the ids the
-# case lists on each of those versions, and "values match" that SELECT id,
-# (<generated SQL>) and SELECT id, (<suite SQL>) gave the same value for every
-# row of the dataset. BigQuery and Spark cannot be executed here; their
-# entries were checked against the vendor's documentation.
+# Each reason starts with what kind of gap it is:
+#
+# - "Text only": the SQL differs from the suite's text, but it is valid and
+#   means the same.
+# - "Real defect": the SQL is wrong (a database error or the wrong rows), or
+#   the conversion fails where the suite expects SQL, or succeeds where the
+#   suite expects an error.
+#
+# The entries up to the v0.3.0 sync were checked by execution with the suite at
+# v0.3.0 and its own fixtures, on every engine version SPEC.md lists under
+# "Tested engines": PostgreSQL 16.12 and 17.8, MySQL 8.0.45 and 8.4.8, SQLite
+# 3.53.1 (Python's sqlite3), DuckDB 1.4.4, 1.4.5, 1.5.6 and 2.0.0. The entries
+# added with v0.4.0 were checked with the suite at v0.4.0 on the versions each
+# one names (PostgreSQL 16.12, MySQL 8.0.46 and 8.4.13, DuckDB 1.4.4, 1.4.5,
+# 1.5.6 and 2.0.0). "Rows match" means the SQL this library generates selected
+# the ids the case lists on each of those versions, and "values match" that
+# SELECT id, (<generated SQL>) and SELECT id, (<suite SQL>) gave the same value
+# for every row of the dataset. BigQuery and Spark cannot be executed here;
+# their entries were checked against the vendor's documentation.
 #
 # A gap is for a difference in behaviour, never for a mistake in the suite:
 # report those to https://github.com/SPANDigital/cel2sql-conformance instead.
@@ -126,6 +135,92 @@
     JSON_OVERLAPS(JSON_ARRAY(name), JSON_ARRAY('x\\'' OR 1=1 -- ', 'Bob')). The literals are
     escaped identically. Rows and values match on MySQL 8.0.45 and 8.4.8.
 
+- id: json/json_access_right_of_and
+  dialects: [duckdb]
+  reason: >-
+    Real defect: the DuckDB JSON precedence rule of SPEC.md ("JSON access on DuckDB") is not
+    applied. age > 30 AND page->>'title' = 'test' is emitted where the suite expects age > 30
+    AND (page->>'title') = 'test'. DuckDB before 2.0 reads age > 30 AND page as the left
+    operand of ->> and fails on 1.4.4, 1.4.5 and 1.5.6 with "Conversion Error: Failed to cast
+    value to numerical: {} when casting from source column page". On 2.0.0 the same SQL selects
+    the right row (17).
+
+- id: json/json_access_in_or
+  dialects: [duckdb]
+  reason: >-
+    Real defect, as json/json_access_right_of_and: page->>'title' = 'test' OR page->>'title' =
+    'about' is emitted where the suite expects (page->>'title') = 'test' OR (page->>'title') =
+    'about'. Fails on DuckDB 1.4.4, 1.4.5 and 1.5.6 with "Conversion Error: Failed to cast value
+    to numerical: {} when casting from source column page". On 2.0.0 it selects rows 3 and 17,
+    as the case lists.
+
+- id: json/json_access_right_of_equals
+  dialects: [duckdb]
+  reason: >-
+    Real defect, as json/json_access_right_of_and: 'test' = page->>'title' is emitted where the
+    suite expects 'test' = (page->>'title'). DuckDB before 2.0 reads it as ('test' =
+    page)->>'title' and fails on 1.4.4, 1.4.5 and 1.5.6 with "Conversion Error: Malformed JSON at
+    byte 0 of input: invalid literal. Input: "test"". On 2.0.0 it selects row 17.
+
+- id: json/json_field_access_right_of_and
+  dialects: [duckdb]
+  reason: >-
+    Real defect, as json/json_access_right_of_and, on a table-typed variable: product.price >
+    1.5 AND product.metadata->>'brand' = 'Acme' is emitted where the suite expects product.price
+    > 1.5 AND (product.metadata->>'brand') = 'Acme'. Fails on DuckDB 1.4.4, 1.4.5 and 1.5.6 with
+    "Conversion Error: Failed to cast value to numerical: {"brand":null} when casting from
+    source column metadata". On 2.0.0 it selects row 1.
+
+- id: json/json_field_access_in_or
+  dialects: [duckdb]
+  reason: >-
+    Real defect, as json/json_access_right_of_and: product.metadata->>'brand' = 'Acme' OR
+    product.attributes->>'size' = 'M' is emitted where the suite expects both accesses in
+    parentheses. Fails on DuckDB 1.4.4, 1.4.5 and 1.5.6 with "Conversion Error: Failed to cast
+    value to numerical: {"size":null} when casting from source column attributes". On 2.0.0 it
+    selects rows 1 and 2.
+
+- id: json/json_field_access_right_of_equals
+  dialects: [duckdb]
+  reason: >-
+    Real defect, as json/json_access_right_of_equals: 'Acme' = product.metadata->>'brand' is
+    emitted where the suite expects 'Acme' = (product.metadata->>'brand'). Fails on DuckDB
+    1.4.4, 1.4.5 and 1.5.6 with "Conversion Error: Malformed JSON at byte 0 of input: unexpected
+    character. Input: "Acme"". On 2.0.0 it selects row 1.
+
+- id: json/json_list_membership
+  dialects: [postgresql, bigquery]
+  reason: >-
+    Real defect: the list held in a map value (doc: map<string,list<string>>) is read as text
+    (->>, JSON_VALUE) instead of as JSON. PostgreSQL: 'x' =
+    ANY(ARRAY(SELECT jsonb_array_elements_text(doc->>'labels'))) is emitted where the suite
+    expects doc->'labels'; it fails on PostgreSQL 16.12 with "function
+    jsonb_array_elements_text(text) does not exist". BigQuery: 'x' IN
+    UNNEST(JSON_VALUE_ARRAY(JSON_VALUE(doc, '$.labels'))) is emitted where the suite expects
+    JSON_QUERY(doc, '$.labels'); JSON_VALUE of an array is NULL ("Returns a SQL NULL if a
+    non-scalar value is selected", GoogleSQL JSON functions), so no row would be selected. Not
+    executed on BigQuery.
+
+- id: json/json_list_membership
+  dialects: [mysql, duckdb]
+  reason: >-
+    Text only. The list is extracted as text and the text is parsed back as JSON. MySQL:
+    JSON_OVERLAPS(JSON_ARRAY('x'), doc->>'$.labels') is emitted where the suite expects
+    doc->'$.labels'; JSON_OVERLAPS reads the unquoted text as a JSON document. DuckDB: EXISTS
+    (SELECT 1 FROM json_each(doc->>'labels') WHERE json_extract_string(value, '$') = 'x') is
+    emitted where the suite expects json_each(doc->'labels'). Rows (1) and values match on MySQL
+    8.0.46 and 8.4.13 and on DuckDB 1.4.4, 1.4.5, 1.5.6 and 2.0.0.
+
+- id: operators/list_concat_in
+  dialects: [mysql]
+  reason: >-
+    Real defect: list concatenation is emitted as CONCAT of two JSON texts. JSON_CONTAINS(CONCAT(
+    JSON_ARRAY(1), JSON_ARRAY(2, 3)), JSON_EXTRACT(JSON_ARRAY(1), '$[0]')) is emitted where the
+    suite expects JSON_OVERLAPS(JSON_ARRAY(1), JSON_MERGE_PRESERVE(JSON_ARRAY(1), JSON_ARRAY(2,
+    3))). CONCAT gives '[1][2, 3]', which is not JSON; MySQL 8.4.13 fails with "3141 (22032):
+    Invalid JSON text in argument 1 to function json_contains: "The document root must not be
+    followed by other values." at position 3."
+
 - id: operators/list_concat_in
   dialects: [spark]
   reason: >-
@@ -134,6 +229,46 @@
     concat says its arguments may be arrays ("Concat logic for arrays is available since
     2.4.0"), so both forms give array(1, 2, 3). Not executed.
 
+- id: operators/list_concat_literals_membership
+  dialects: [mysql]
+  reason: >-
+    Real defect, as operators/list_concat_in on MySQL: JSON_CONTAINS(CONCAT(JSON_ARRAY(17),
+    JSON_ARRAY(45)), JSON_EXTRACT(JSON_ARRAY(age), '$[0]')) is emitted where the suite expects
+    JSON_OVERLAPS(JSON_ARRAY(age), JSON_MERGE_PRESERVE(JSON_ARRAY(17), JSON_ARRAY(45))). Fails on
+    MySQL 8.4.13 with "3141 (22032): Invalid JSON text in argument 1 to function json_contains:
+    "The document root must not be followed by other values." at position 4."
+
+- id: operators/list_concat_literals_membership
+  dialects: [spark]
+  reason: >-
+    Text only, as operators/list_concat_in on Spark: array_contains(concat(array(17),
+    array(45)), age) is emitted where the suite expects array_contains(array(17) || array(45),
+    age). Spark's concat accepts arrays ("Concat logic for arrays is available since 2.4.0"), so
+    both give array(17, 45). Not executed.
+
+- id: operators/list_concat_columns_in
+  dialects: [postgresql, mysql, bigquery, spark]
+  reason: >-
+    Real defect: concatenation of two list columns is emitted with +, which no engine but DuckDB
+    defines on arrays. PostgreSQL: 'unique' = ANY(tags + string_list) where the suite expects
+    tags || string_list; fails on PostgreSQL 16.12 with "operator does not exist: text[] +
+    text[]". MySQL: JSON_CONTAINS(tags + string_list, JSON_EXTRACT(JSON_ARRAY('unique'),
+    '$[0]')) where the suite expects JSON_OVERLAPS(JSON_ARRAY('unique'),
+    JSON_MERGE_PRESERVE(tags, string_list)); fails on MySQL 8.4.13 with "3146 (22032): Invalid
+    data type for JSON data in argument 1 to function json_contains; a JSON string or JSON type
+    is required." BigQuery: 'unique' IN UNNEST(tags + string_list) where the suite expects tags
+    || string_list; GoogleSQL's + is an arithmetic operator and arrays are concatenated with ||
+    or ARRAY_CONCAT. Spark: array_contains(tags + string_list, 'unique') where the suite expects
+    tags || string_list; Spark's + takes numeric and interval operands. BigQuery and Spark not
+    executed.
+
+- id: operators/list_concat_columns_in
+  dialects: [duckdb]
+  reason: >-
+    Text only. 'unique' = ANY(tags + string_list) is emitted where the suite expects 'unique' =
+    ANY(tags || string_list); DuckDB concatenates lists with + as well as ||. Rows (3, 16) and
+    values match on DuckDB 1.4.4, 1.4.5, 1.5.6 and 2.0.0.
+
 - id: parameterized/double_equality
   reason: >-
     Text only. The inline conversion copies a double literal as it is written in the CEL
@@ -141,6 +276,40 @@
     expects the shortest form, salary = 50000.5. Both literals are the same number. The
     parameterized conversion matches (salary = $1 with the double 50000.5). Rows match, inline
     and parameterized, on every tested version of the four engines.
+
+- id: regex/case_insensitive_flag
+  dialects: [mysql]
+  reason: >-
+    Real defect: the RE2 flag (?i) is dropped. name REGEXP '^alice$' is emitted where the suite
+    expects REGEXP_LIKE(name, '^alice$', 'i'). The fixture's MySQL columns compare
+    case-sensitively, so it selects no rows on MySQL 8.0.46 and 8.4.13, where the case lists
+    row 1 (Alice).
+
+- id: regex/pattern_from_column
+  dialects: [postgresql, mysql, duckdb, bigquery, spark]
+  reason: >-
+    Real defect (missing feature): matches() accepts only a string literal pattern. For
+    name.matches(pattern) the conversion fails on every dialect with InvalidArgumentsError
+    "matches() requires a string literal argument", where the suite expects the column passed
+    through (name ~ pattern, name REGEXP pattern, regexp_matches(name, pattern),
+    REGEXP_CONTAINS(name, pattern), name RLIKE pattern), selecting rows 1 and 3.
+
+- id: strings/split_size
+  dialects: [mysql]
+  reason: >-
+    Real defect: the suite expects an unsupported-dialect-feature error on MySQL, but
+    name.split(" ").size() == 3 converts to COALESCE(JSON_LENGTH(JSON_ARRAY(name)), 0) = 3
+    (parameterized: ... = ?), which ignores the delimiter: JSON_ARRAY(name) always has one
+    element, so it selects no rows on MySQL 8.0.46 and 8.4.13, where CEL selects rows 17 and 21.
+
+- id: strings/split_literal_size
+  dialects: [mysql]
+  reason: >-
+    Real defect, as strings/split_size: the suite expects an unsupported-dialect-feature error
+    on MySQL, but "a,b,c".split(",").size() == 3 converts to
+    COALESCE(JSON_LENGTH(JSON_ARRAY('a,b,c')), 0) = 3 (parameterized:
+    JSON_LENGTH(JSON_ARRAY(?)) with 'a,b,c'), which is 1 = 3 and selects no rows on MySQL 8.0.46
+    and 8.4.13, where CEL selects every row.
 
 - id: timestamps/interval_month
   dialects: [sqlite, duckdb]
