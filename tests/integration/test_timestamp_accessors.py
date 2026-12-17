@@ -212,6 +212,55 @@ def test_accessor_in_a_zone(zoned_db: _Db, cel: str, expected: set[int]) -> None
     assert zoned_db.select(cel) == expected
 
 
+# An accessor as an operand of arithmetic or unary minus. Each case is chosen
+# so that the accessor's SQL without parentheses (EXTRACT(MONTH ...) - 1 * 2,
+# -DAYOFWEEK(...) - 1, 10 * ... % 1000) selects different rows; every
+# multi-term form on some engine (getMonth, getDayOfMonth, getDayOfYear
+# everywhere; getDayOfWeek on MySQL; getMilliseconds on PostgreSQL, MySQL and
+# DuckDB) is here under a binary operator and under unary minus.
+ARITHMETIC_CASES = [
+    ("ts.getMonth() * 2 == 4", {1}),  # March is 2
+    ("-ts.getMonth() == -2", {1}),
+    # Right of a minus: without parentheses 8 - 3 - 1 is 4. (A bound value
+    # right of a minus, EXTRACT(...) - ? = ?, is avoided: mysql-connector
+    # 9.6.0's pure-Python prepared cursor never returns from it, with this
+    # library's SQL or without; the server answers it at once.)
+    ("ts.getDate() - ts.getMonth() == 6", {1}),
+    ("ts.getMonth() / 2 == 1", {1}),
+    ("ts.getMonth() + 1 == 12", {2}),
+    ("ts.getDayOfMonth() * 2 == 14", {1}),  # the 8th is 7
+    ("-ts.getDayOfMonth() == -28", {3}),
+    ("ts.getDayOfYear() * 2 == 134", {1}),  # 8 March 2024 is 67
+    ("-ts.getDayOfYear() == -59", {3}),
+    ("ts.getDayOfWeek() * 2 == 2", {4}),  # Monday is 1
+    ("-ts.getDayOfWeek() == -5", {1}),  # Friday is 5
+    ("ts.getFullYear() - ts.getDayOfYear() == 1659", {2}),  # 2023 - 364
+    ("10 * ts.getMilliseconds() == 1230", {1}),
+    ("ts.getMilliseconds() * 2 == 1998", {3}),
+    ("-ts.getMilliseconds() == -999", {3}),
+    ("ts.getMilliseconds() + 1 == 1000", {3}),
+]
+
+TOKYO_ARITHMETIC_CASES = [
+    ('ts.getMonth("Asia/Tokyo") * 2 == 4', {1, 3}),  # row 3 is in March in Tokyo
+    ('-ts.getDayOfMonth("Asia/Tokyo") == -8', {1}),
+    ('ts.getDayOfWeek("Asia/Tokyo") * 2 == 12', {1}),  # Saturday in Tokyo
+    ('10 * ts.getMilliseconds("Asia/Tokyo") == 9990', {3}),
+]
+
+
+@pytest.mark.parametrize(("cel", "expected"), ARITHMETIC_CASES)
+def test_accessor_in_arithmetic(db: _Db, cel: str, expected: set[int]) -> None:
+    assert db.select(cel) == expected
+
+
+@pytest.mark.parametrize(("cel", "expected"), TOKYO_ARITHMETIC_CASES)
+def test_accessor_with_a_zone_in_arithmetic(
+    zoned_db: _Db, cel: str, expected: set[int]
+) -> None:
+    assert zoned_db.select(cel) == expected
+
+
 @pytest.mark.parametrize("cel", [cel for cel, _ in TOKYO_CASES])
 def test_sqlite_refuses_a_zone(cel: str) -> None:
     with pytest.raises(UnsupportedDialectFeatureError):

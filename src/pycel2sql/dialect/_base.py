@@ -58,7 +58,22 @@ class Dialect(ABC):
         w.write(f"'{escaped}'")
 
     @abstractmethod
-    def write_bytes_literal(self, w: StringIO, value: bytes) -> None: ...
+    def write_bytes_literal(self, w: StringIO, value: bytes) -> None:
+        """Write ``value`` as a binary literal.
+
+        Used where something else gives the literal its type, such as the other
+        operand of a comparison. Where the dialect's form is an untyped string
+        (PostgreSQL, DuckDB), override ``write_typed_bytes_literal`` too.
+        """
+
+    def write_typed_bytes_literal(self, w: StringIO, value: bytes) -> None:
+        """Write ``value`` as a literal that is binary without any context.
+
+        Used where nothing else gives the literal a type, as in ``size(b"...")``.
+        Default: ``write_bytes_literal``, for dialects whose form is binary
+        already (``X'..'``, ``b"..."``).
+        """
+        self.write_bytes_literal(w, value)
 
     @abstractmethod
     def write_param_placeholder(self, w: StringIO, param_index: int) -> None: ...
@@ -136,6 +151,16 @@ class Dialect(ABC):
 
         Default: ``LENGTH(expr)``. Override where ``LENGTH`` counts bytes (MySQL).
         Not used for bytes values, whose length is a byte count.
+        """
+        w.write("LENGTH(")
+        write_expr()
+        w.write(")")
+
+    def write_bytes_length(self, w: StringIO, write_expr: WriteFunc) -> None:
+        """Length of a bytes value in bytes, which is what CEL's ``size()`` counts.
+
+        Default: ``LENGTH(expr)``. Override where ``LENGTH`` takes no binary
+        value (DuckDB).
         """
         w.write("LENGTH(")
         write_expr()

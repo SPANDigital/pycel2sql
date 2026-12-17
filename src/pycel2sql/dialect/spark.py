@@ -466,6 +466,16 @@ class SparkDialect(Dialect):
                 write_tz()
             w.write(") - 1)")
             return
+        if part == "SECOND":
+            # EXTRACT(SECOND ...) is "the seconds field, including fractional
+            # parts" on Spark; second() is the whole second, CEL's getSeconds().
+            w.write("second(")
+            write_expr()
+            if write_tz is not None:
+                w.write(" AT TIME ZONE ")
+                write_tz()
+            w.write(")")
+            return
         if part == "MILLISECONDS":
             # Spark's EXTRACT has no millisecond field (its fields end at
             # SECOND), and no other form has been run on Spark. Refuse rather

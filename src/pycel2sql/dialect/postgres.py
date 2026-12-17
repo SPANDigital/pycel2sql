@@ -38,8 +38,13 @@ class PostgresDialect(Dialect):
     # write_string_literal: inherits the base default (single-quote escaping).
 
     def write_bytes_literal(self, w: StringIO, value: bytes) -> None:
-        hex_str = value.hex().upper()
-        w.write(f"'\\x{hex_str}'")
+        # bytea hex format. Untyped, the literal is text; a bytea operand on
+        # the other side of a comparison gives it its type.
+        w.write(f"'\\x{value.hex()}'")
+
+    def write_typed_bytes_literal(self, w: StringIO, value: bytes) -> None:
+        self.write_bytes_literal(w, value)
+        w.write("::bytea")
 
     def write_param_placeholder(self, w: StringIO, param_index: int) -> None:
         w.write(f"${param_index}")

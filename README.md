@@ -91,7 +91,7 @@ Placeholder styles per dialect:
 
 ### What is bound and what is inlined
 
-`convert_parameterized()` binds the string, number and bytes literals of the CEL expression. A few arguments must be literals in the generated SQL and are always inlined, by `convert()` and `convert_parameterized()` alike:
+`convert_parameterized()` binds the string, number and bytes literals of the CEL expression (a bytes literal as the bytes it denotes: `b"\xc3\xab"` binds `b'\xc3\xab'`). A few arguments must be literals in the generated SQL and are always inlined, by `convert()` and `convert_parameterized()` alike:
 
 - the pattern of `matches()`
 - the prefix or suffix of `startsWith()` / `endsWith()` (written as a `LIKE` pattern)
@@ -289,6 +289,9 @@ pycel2sql parses CEL but does not type-check it. It knows an operand's type only
 | `string(true)` | MySQL, SQLite | `CASE WHEN TRUE THEN 'true' ELSE 'false' END`: there is no boolean type, and a cast gives `'1'`. |
 | `string(adult)`, `string(age > 18)` | MySQL, SQLite | `CASE WHEN adult THEN 'true' WHEN NOT adult THEN 'false' END`: anything but a literal can be NULL, and NULL must stay NULL, as it does with the cast on the other dialects. A compound operand is negated in parentheses, `NOT (age > 18)`. |
 | `size(name)`, `"abc".size()` | MySQL | `CHAR_LENGTH(name)`: `LENGTH` counts bytes there. A bytes value (`b"..."`, `bytes(x)`, a schema field typed `bytes`/`blob`/`binary`) keeps `LENGTH`. |
+| `size(data)` with a bytes schema field, `size(b"...")` | DuckDB | `octet_length(data)`: DuckDB has no `LENGTH` for `BLOB`. The other dialects use `LENGTH`, which counts bytes for a binary value. |
+| `size(b"\xc3\xab")` | all | The literal is the bytes it denotes, C3 AB, and nothing else gives it a type, so it is written as a binary value: PostgreSQL `LENGTH('\xc3ab'::bytea)`, MySQL and SQLite `LENGTH(X'c3ab')`, DuckDB `octet_length('\xC3\xAB'::BLOB)`, BigQuery `LENGTH(b"\303\253")`, Spark `LENGTH(X'C3AB')`. |
+| `data == b"test"` | PostgreSQL, DuckDB | `data = '\x74657374'` (DuckDB `'\x74\x65\x73\x74'`): beside a comparison the other operand gives the literal its type, so it is written untyped. Two bytes literals compared with each other are both typed. |
 | `ts.getHours("Asia/Tokyo")` and every other accessor given a time zone | MySQL | `EXTRACT(HOUR FROM CONVERT_TZ(ts, '+00:00', 'Asia/Tokyo'))`. The column is taken to hold UTC. A zone name needs the server's time zone tables; without them `CONVERT_TZ` returns `NULL`. |
 | the same | SQLite | Raises `UnsupportedDialectFeatureError`: SQLite has no time zone data. Without the argument the accessor converts as before. |
 | the same | PostgreSQL, DuckDB, BigQuery, Spark | `EXTRACT(HOUR FROM ts AT TIME ZONE 'Asia/Tokyo')` |
@@ -319,6 +322,7 @@ Where a dialect's own field counts differently, the SQL adjusts:
 | `getDayOfYear()` | MySQL | `DAYOFYEAR(ts) - 1` |
 | | BigQuery | `EXTRACT(DAYOFYEAR FROM ts) - 1` |
 | `getSeconds()` | PostgreSQL | `FLOOR(EXTRACT(SECOND FROM ts))`: the field keeps the fraction there |
+| | Spark | `second(ts)`: Spark documents `EXTRACT(SECOND ...)` as keeping the fraction |
 | `getMilliseconds()` | PostgreSQL | `FLOOR(EXTRACT(MILLISECONDS FROM ts)) % 1000` |
 | | DuckDB | `EXTRACT(MILLISECONDS FROM ts) % 1000` |
 | | MySQL | `EXTRACT(MICROSECOND FROM ts) DIV 1000` |
@@ -326,9 +330,9 @@ Where a dialect's own field counts differently, the SQL adjusts:
 | | BigQuery | `EXTRACT(MILLISECOND FROM ts)` |
 | | Spark | raises `UnsupportedDialectFeatureError`: Spark's `EXTRACT` has no millisecond field |
 
-The adjusted forms are not parenthesised (except the day of the week on BigQuery and Spark), so wrap an accessor in parentheses when it is an operand of `*`, `/` or `%`.
+An accessor whose SQL is more than one term is put in parentheses when it is an operand of `+`, `-`, `*`, `/` or unary minus: `ts.getMonth() * 2` is `(EXTRACT(MONTH FROM ts) - 1) * 2` and `-ts.getMonth()` is `-(EXTRACT(MONTH FROM ts) - 1)`. A one-term accessor, one already in parentheses (the day of the week on BigQuery and Spark), and one beside a comparison get none. `%` is written `MOD(a, b)`, whose arguments need none.
 
-On Spark `getSeconds()` is `EXTRACT(SECOND FROM ts)`, which Spark documents as keeping the fraction; it has not been run there. BigQuery output is not executed by the test suite either.
+Spark and BigQuery output is not executed by the test suite.
 
 ## Index Analysis
 
