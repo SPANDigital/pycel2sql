@@ -220,14 +220,22 @@ class BigQueryDialect(Dialect):
         write_expr: WriteFunc,
         write_tz: WriteFunc | None,
     ) -> None:
-        if part == "DOW":
-            part = "DAYOFWEEK"
+        # BigQuery's names: DAYOFWEEK (1 = Sunday, so CEL's value is one less),
+        # DAYOFYEAR and MILLISECOND (the milliseconds within the second).
+        day_of_week = part == "DOW"
+        part = {"DOW": "DAYOFWEEK", "DOY": "DAYOFYEAR", "MILLISECONDS": "MILLISECOND"}.get(
+            part, part
+        )
+        if day_of_week:
+            w.write("(")
         w.write(f"EXTRACT({part} FROM ")
         write_expr()
         if write_tz is not None:
             w.write(" AT TIME ZONE ")
             write_tz()
         w.write(")")
+        if day_of_week:
+            w.write(" - 1)")
 
     def write_timestamp_arithmetic(
         self,

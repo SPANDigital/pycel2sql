@@ -109,11 +109,21 @@ class Dialect(ABC):
         self.write_type_name(w, cel_type_name)
         w.write(")")
 
-    def write_bool_to_string_cast(self, w: StringIO, write_expr: WriteFunc) -> None:
+    def write_bool_to_string_cast(
+        self,
+        w: StringIO,
+        write_expr: WriteFunc,
+        write_negated: WriteFunc,
+        nullable: bool,
+    ) -> None:
         """``string(x)`` where ``x`` is known to be boolean; CEL gives ``"true"`` / ``"false"``.
 
-        Default: the ordinary cast. Override where the dialect has no boolean
-        type and the cast would give ``'1'`` / ``'0'`` (MySQL, SQLite).
+        ``write_negated`` writes ``NOT x``. ``nullable`` is False only when ``x``
+        is a boolean literal, which cannot be NULL.
+
+        Default: the ordinary cast, which gives NULL for NULL. Override where
+        the dialect has no boolean type and the cast would give ``'1'`` / ``'0'``
+        (MySQL, SQLite); the override must still give NULL for NULL.
         """
         w.write("CAST(")
         write_expr()

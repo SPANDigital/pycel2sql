@@ -272,7 +272,7 @@ All five JDBC-style dialects are supported: `introspect_postgres`, `introspect_d
 - **String functions**: `contains()`, `startsWith()`, `endsWith()`, `matches()`, `size()`, `split()`, `join()`
 - **Type casting**: `int()`, `uint()`, `double()`, `string()`, `bool()`, `bytes()`, `timestamp()`, `duration()`
 - **Collections**: `in` operator, list literals, `size()`, index access
-- **Timestamps & durations**: arithmetic, `getFullYear()`, `getMonth()`, `getDayOfMonth()`, `getHours()`, `getMinutes()`, `getSeconds()`
+- **Timestamps & durations**: arithmetic, and the ten accessors `getFullYear()`, `getMonth()`, `getDate()`, `getDayOfMonth()`, `getDayOfWeek()`, `getDayOfYear()`, `getHours()`, `getMinutes()`, `getSeconds()`, `getMilliseconds()`, each optionally with a time zone name (see [Timestamp accessors](#timestamp-accessors))
 - **Macros**: `exists()`, `all()`, `exists_one()`, `map()`, `filter()`
 - **Ternary**: conditional expressions
 - **JSON**: field access, `has()` existence checks, nested paths
@@ -286,11 +286,49 @@ pycel2sql parses CEL but does not type-check it. It knows an operand's type only
 | CEL | Dialect | SQL |
 |---|---|---|
 | `int(true)`, `int(age > 18)`, `int(adult)` with a boolean schema field | PostgreSQL | `CAST(TRUE AS INTEGER)`: PostgreSQL cannot cast boolean to `BIGINT`. Other operands keep `CAST(x AS BIGINT)`. |
-| `string(true)`, `string(age > 18)` | MySQL, SQLite | `CASE WHEN TRUE THEN 'true' ELSE 'false' END`: there is no boolean type, and a cast gives `'1'`. |
+| `string(true)` | MySQL, SQLite | `CASE WHEN TRUE THEN 'true' ELSE 'false' END`: there is no boolean type, and a cast gives `'1'`. |
+| `string(adult)`, `string(age > 18)` | MySQL, SQLite | `CASE WHEN adult THEN 'true' WHEN NOT adult THEN 'false' END`: anything but a literal can be NULL, and NULL must stay NULL, as it does with the cast on the other dialects. A compound operand is negated in parentheses, `NOT (age > 18)`. |
 | `size(name)`, `"abc".size()` | MySQL | `CHAR_LENGTH(name)`: `LENGTH` counts bytes there. A bytes value (`b"..."`, `bytes(x)`, a schema field typed `bytes`/`blob`/`binary`) keeps `LENGTH`. |
 | `ts.getHours("Asia/Tokyo")` and every other accessor given a time zone | MySQL | `EXTRACT(HOUR FROM CONVERT_TZ(ts, '+00:00', 'Asia/Tokyo'))`. The column is taken to hold UTC. A zone name needs the server's time zone tables; without them `CONVERT_TZ` returns `NULL`. |
 | the same | SQLite | Raises `UnsupportedDialectFeatureError`: SQLite has no time zone data. Without the argument the accessor converts as before. |
 | the same | PostgreSQL, DuckDB, BigQuery, Spark | `EXTRACT(HOUR FROM ts AT TIME ZONE 'Asia/Tokyo')` |
+
+### Timestamp accessors
+
+The accessors return what the CEL language definition says, on every dialect:
+
+| Accessor | Result |
+|---|---|
+| `getFullYear()` | the year |
+| `getMonth()` | 0 to 11, 0 for January |
+| `getDate()` | day of the month, 1 to 31 |
+| `getDayOfMonth()` | day of the month, 0 to 30 |
+| `getDayOfWeek()` | 0 to 6, 0 for Sunday |
+| `getDayOfYear()` | 0 to 365 |
+| `getHours()`, `getMinutes()`, `getSeconds()` | whole numbers; a fraction of a second is dropped |
+| `getMilliseconds()` | the milliseconds within the second, 0 to 999 |
+
+Where a dialect's own field counts differently, the SQL adjusts:
+
+| Accessor | Dialect | SQL |
+|---|---|---|
+| `getMonth()`, `getDayOfMonth()`, `getDayOfYear()` | all | the 1-based field `- 1` |
+| `getDayOfWeek()` | MySQL | `DAYOFWEEK(ts) - 1` |
+| | BigQuery | `(EXTRACT(DAYOFWEEK FROM ts) - 1)` |
+| | Spark | `(dayofweek(ts) - 1)` |
+| `getDayOfYear()` | MySQL | `DAYOFYEAR(ts) - 1` |
+| | BigQuery | `EXTRACT(DAYOFYEAR FROM ts) - 1` |
+| `getSeconds()` | PostgreSQL | `FLOOR(EXTRACT(SECOND FROM ts))`: the field keeps the fraction there |
+| `getMilliseconds()` | PostgreSQL | `FLOOR(EXTRACT(MILLISECONDS FROM ts)) % 1000` |
+| | DuckDB | `EXTRACT(MILLISECONDS FROM ts) % 1000` |
+| | MySQL | `EXTRACT(MICROSECOND FROM ts) DIV 1000` |
+| | SQLite | `CAST(substr(strftime('%f', ts), 4) AS INTEGER)` |
+| | BigQuery | `EXTRACT(MILLISECOND FROM ts)` |
+| | Spark | raises `UnsupportedDialectFeatureError`: Spark's `EXTRACT` has no millisecond field |
+
+The adjusted forms are not parenthesised (except the day of the week on BigQuery and Spark), so wrap an accessor in parentheses when it is an operand of `*`, `/` or `%`.
+
+On Spark `getSeconds()` is `EXTRACT(SECOND FROM ts)`, which Spark documents as keeping the fraction; it has not been run there. BigQuery output is not executed by the test suite either.
 
 ## Index Analysis
 

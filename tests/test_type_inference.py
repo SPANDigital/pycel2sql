@@ -103,15 +103,33 @@ class TestBoolToString:
     @pytest.mark.parametrize("dialect", [MySQLDialect(), SQLiteDialect()])
     @pytest.mark.parametrize(("cel", "sql"), BOOL_SHAPES[:7])
     def test_case_form(self, dialect, cel: str, sql: str) -> None:
-        assert convert(f"string({cel})", dialect=dialect) == (
-            f"CASE WHEN {sql} THEN 'true' ELSE 'false' END"
-        )
+        """A literal cannot be NULL and keeps ELSE; anything else must give NULL
+        for NULL, so it gets a branch for false and no ELSE."""
+        if cel in ("true", "false"):
+            want = f"CASE WHEN {sql} THEN 'true' ELSE 'false' END"
+        else:
+            want = f"CASE WHEN {sql} THEN 'true' WHEN NOT ({sql}) THEN 'false' END"
+        assert convert(f"string({cel})", dialect=dialect) == want
 
     @pytest.mark.parametrize("dialect", [MySQLDialect(), SQLiteDialect()])
     def test_schema_typed_field(self, dialect) -> None:
+        """A plain reference is negated without parentheses."""
         assert convert("string(adult)", dialect=dialect, schemas=SCHEMAS) == (
-            "CASE WHEN adult THEN 'true' ELSE 'false' END"
+            "CASE WHEN adult THEN 'true' WHEN NOT adult THEN 'false' END"
         )
+        assert convert("string(t.active)", dialect=dialect, schemas=SCHEMAS) == (
+            "CASE WHEN t.active THEN 'true' WHEN NOT t.active THEN 'false' END"
+        )
+
+    def test_parenthesised_operand_is_not_parenthesised_again(self) -> None:
+        assert convert("string((a || b))", dialect=MySQLDialect()) == (
+            "CASE WHEN (a OR b) THEN 'true' WHEN NOT (a OR b) THEN 'false' END"
+        )
+
+    def test_parameterized_operand_binds_its_values_twice(self) -> None:
+        result = convert_parameterized('string(age > 18) == "true"', dialect=MySQLDialect())
+        assert result.sql == "CASE WHEN age > ? THEN 'true' WHEN NOT (age > ?) THEN 'false' END = ?"
+        assert result.parameters == [18, 18, "true"]
 
     def test_parameterized(self) -> None:
         result = convert_parameterized('string(true) == "true"', dialect=MySQLDialect())

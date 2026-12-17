@@ -35,7 +35,8 @@ class TestTimestamp:
 
 class TestTimestampExtract:
     def test_get_seconds(self):
-        assert convert("created_at.getSeconds()") == "EXTRACT(SECOND FROM created_at)"
+        # PostgreSQL's EXTRACT(SECOND ...) keeps the fraction; CEL drops it.
+        assert convert("created_at.getSeconds()") == "FLOOR(EXTRACT(SECOND FROM created_at))"
 
     def test_get_hours_with_timezone(self):
         result = convert('created_at.getHours("Asia/Tokyo")')
@@ -51,7 +52,9 @@ class TestTimestampExtract:
             ("getHours", "EXTRACT(HOUR FROM {0})"),
             ("getMinutes", "EXTRACT(MINUTE FROM {0})"),
             ("getSeconds", "EXTRACT(SECOND FROM {0})"),
-            ("getDayOfWeek", "(DAYOFWEEK({0}) + 5) % 7"),
+            ("getDayOfWeek", "DAYOFWEEK({0}) - 1"),
+            ("getDayOfYear", "DAYOFYEAR({0}) - 1"),
+            ("getMilliseconds", "EXTRACT(MICROSECOND FROM {0}) DIV 1000"),
         ],
     )
     def test_mysql_time_zone_uses_convert_tz(self, method, sql):

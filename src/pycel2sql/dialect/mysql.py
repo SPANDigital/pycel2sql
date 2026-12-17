@@ -121,12 +121,25 @@ class MySQLDialect(Dialect):
 
     # --- Type Casting ---
 
-    def write_bool_to_string_cast(self, w: StringIO, write_expr: WriteFunc) -> None:
+    def write_bool_to_string_cast(
+        self,
+        w: StringIO,
+        write_expr: WriteFunc,
+        write_negated: WriteFunc,
+        nullable: bool,
+    ) -> None:
         # MySQL has no boolean type: TRUE is the integer 1, and a cast to a string
-        # gives '1', where CEL's string(true) is "true".
+        # gives '1', where CEL's string(true) is "true". A NULL must stay NULL
+        # (CEL cannot convert null), so anything but a literal gets a branch
+        # for false and no ELSE.
         w.write("CASE WHEN ")
         write_expr()
-        w.write(" THEN 'true' ELSE 'false' END")
+        if not nullable:
+            w.write(" THEN 'true' ELSE 'false' END")
+            return
+        w.write(" THEN 'true' WHEN ")
+        write_negated()
+        w.write(" THEN 'false' END")
 
     def write_string_length(self, w: StringIO, write_expr: WriteFunc) -> None:
         # LENGTH counts bytes on MySQL; CEL's size() counts characters.
@@ -256,10 +269,24 @@ class MySQLDialect(Dialect):
             w.write(")")
 
         if part == "DOW":
-            # MySQL DAYOFWEEK: 1=Sunday; convert to CEL ISO: 0=Monday
-            w.write("(DAYOFWEEK(")
+            # DAYOFWEEK is 1 for Sunday; CEL's getDayOfWeek() is 0 for Sunday.
+            w.write("DAYOFWEEK(")
             write_local()
-            w.write(") + 5) % 7")
+            w.write(") - 1")
+            return
+        if part == "DOY":
+            # EXTRACT has no day-of-year unit. DAYOFYEAR is 1-based; the
+            # converter subtracts one for CEL's zero-based getDayOfYear().
+            w.write("DAYOFYEAR(")
+            write_local()
+            w.write(")")
+            return
+        if part == "MILLISECONDS":
+            # EXTRACT has no millisecond unit; MICROSECOND is the fraction of
+            # the second in microseconds.
+            w.write("EXTRACT(MICROSECOND FROM ")
+            write_local()
+            w.write(") DIV 1000")
             return
         w.write(f"EXTRACT({part} FROM ")
         write_local()

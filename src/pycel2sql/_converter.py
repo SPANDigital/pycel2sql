@@ -1533,7 +1533,23 @@ class Converter(Interpreter[Token, None]):
                 self._visit_child(args[0])
 
             if type_name == "string":
-                self._dialect.write_bool_to_string_cast(self._w, write_operand)
+                # NOT binds tighter than AND / OR, so anything but a plain
+                # reference is parenthesised under it.
+                inner = self._unwrap_precedence(args[0])
+                atomic = isinstance(inner, Tree) and inner.data in (
+                    "ident", "member_dot", "paren_expr", "literal",
+                )
+
+                def write_negated() -> None:
+                    self._w.write("NOT " if atomic else "NOT (")
+                    self._visit_child(args[0])
+                    if not atomic:
+                        self._w.write(")")
+
+                nullable = _get_literal_token(args[0]) is None
+                self._dialect.write_bool_to_string_cast(
+                    self._w, write_operand, write_negated, nullable
+                )
             else:
                 self._dialect.write_bool_to_int_cast(self._w, type_name, write_operand)
             return
@@ -1559,15 +1575,29 @@ class Converter(Interpreter[Token, None]):
     _BOOL_TYPE_NAMES = frozenset({"bool", "boolean"})
     _BYTES_TYPE_NAMES = frozenset({"bytes", "bytea", "blob", "binary", "varbinary"})
 
-    @staticmethod
-    def _unwrap(tree: Branch) -> Branch:
-        """Strip single-child precedence wrappers and parentheses."""
+    _PRECEDENCE_WRAPPERS = (
+        "expr", "conditionalor", "conditionaland", "relation", "addition",
+        "multiplication", "unary", "member", "primary",
+    )
+
+    @classmethod
+    def _unwrap_precedence(cls, tree: Branch) -> Branch:
+        """Strip single-child precedence wrappers, keeping parentheses."""
         node = tree
-        while isinstance(node, Tree) and len(node.children) == 1 and node.data in (
-            "expr", "conditionalor", "conditionaland", "relation", "addition",
-            "multiplication", "unary", "member", "primary", "paren_expr",
+        while (
+            isinstance(node, Tree)
+            and len(node.children) == 1
+            and node.data in cls._PRECEDENCE_WRAPPERS
         ):
             node = node.children[0]
+        return node
+
+    @classmethod
+    def _unwrap(cls, tree: Branch) -> Branch:
+        """Strip single-child precedence wrappers and parentheses."""
+        node = cls._unwrap_precedence(tree)
+        while isinstance(node, Tree) and node.data == "paren_expr" and len(node.children) == 1:
+            node = cls._unwrap_precedence(node.children[0])
         return node
 
     def _declared_type(self, node: Branch) -> str | None:

@@ -102,12 +102,25 @@ class SQLiteDialect(Dialect):
 
     # --- Type Casting ---
 
-    def write_bool_to_string_cast(self, w: StringIO, write_expr: WriteFunc) -> None:
+    def write_bool_to_string_cast(
+        self,
+        w: StringIO,
+        write_expr: WriteFunc,
+        write_negated: WriteFunc,
+        nullable: bool,
+    ) -> None:
         # SQLite has no boolean type: TRUE is the integer 1, and a cast to a string
-        # gives '1', where CEL's string(true) is "true".
+        # gives '1', where CEL's string(true) is "true". A NULL must stay NULL
+        # (CEL cannot convert null), so anything but a literal gets a branch
+        # for false and no ELSE.
         w.write("CASE WHEN ")
         write_expr()
-        w.write(" THEN 'true' ELSE 'false' END")
+        if not nullable:
+            w.write(" THEN 'true' ELSE 'false' END")
+            return
+        w.write(" THEN 'true' WHEN ")
+        write_negated()
+        w.write(" THEN 'false' END")
 
     def write_cast_to_numeric(self, w: StringIO, write_expr: WriteFunc) -> None:
         write_expr()
@@ -255,6 +268,13 @@ class SQLiteDialect(Dialect):
             w.write(f"EXTRACT({part} FROM ")
             write_expr()
             w.write(")")
+            return
+        if part == "MILLISECONDS":
+            # %f is the seconds with their fraction, "SS.SSS"; the milliseconds
+            # are the three digits after the point.
+            w.write("CAST(substr(strftime('%f', ")
+            write_expr()
+            w.write("), 4) AS INTEGER)")
             return
         w.write(f"CAST(strftime('{fmt}', ")
         write_expr()
