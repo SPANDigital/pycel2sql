@@ -325,6 +325,33 @@ uv run ruff check src/ tests/
 uv run mypy src/pycel2sql/
 ```
 
+### Conformance suite
+
+pycel2sql is one of four implementations of cel2sql (Go, Java, .NET, Python). They share one set of test cases, [cel2sql-conformance](https://github.com/SPANDigital/cel2sql-conformance): each case is a CEL expression, the SQL it must become on each dialect, and the rows that SQL must select on a real database. A pinned copy lives in `conformance/`, at the ref recorded in `conformance/VERSION`.
+
+```bash
+# Text, parameter and error checks: no database needed
+uv run pytest tests/conformance/ -v
+
+# Rows checks: runs the generated SQL on PostgreSQL, MySQL, SQLite and DuckDB
+uv run pytest tests/integration/test_conformance_rows.py -v
+
+# Update the pinned copy (default: the ref in conformance/VERSION)
+scripts/sync-conformance.sh [tag-or-commit]
+```
+
+Each run ends with a table of passed, expected-fail and skipped cases per dialect.
+
+`conformance/gaps.yaml` lists the cases pycel2sql is known to fail, each with the reason. The rules:
+
+- A case that fails and is **not** listed fails the run. Fix the library; do not edit the case.
+- A case that is listed and **passes** also fails the run, as a *stale gap*. Remove the entry in the same change that fixes the behaviour.
+- A listed case that fails is reported as an expected failure (`xfail`), not as a pass.
+
+One case on one dialect is one unit: its text, parameters and rows are listed, and pass or fail, together. Add a gap only for a difference you have observed, and put the SQL generated or the database's error in `reason`. The files under `conformance/cases`, `conformance/fixtures` and `conformance/environments.yaml` are never edited here; if an expectation looks wrong, report it to the suite repository.
+
+Cases are skipped, not failed, for OpenSearch (pycel2sql has no such dialect) and for the `type-check` capability (pycel2sql parses CEL but does not type-check it).
+
 ## License
 
 MIT

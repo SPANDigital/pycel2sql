@@ -932,6 +932,7 @@ dev = [
     { name = "mypy" },
     { name = "pytest" },
     { name = "pytest-cov" },
+    { name = "pyyaml" },
     { name = "ruff" },
 ]
 integration = [
@@ -955,6 +956,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5.0" },
     { name = "pytz", marker = "extra == 'integration'", specifier = ">=2024.1" },
+    { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.4.0" },
     { name = "testcontainers", extras = ["mysql"], marker = "extra == 'integration'", specifier = ">=4.0" },
     { name = "testcontainers", extras = ["postgres"], marker = "extra == 'integration'", specifier = ">=4.0" },

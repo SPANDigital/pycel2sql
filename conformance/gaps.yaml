@@ -1,0 +1,223 @@
+# Cases of the conformance suite that this library is known to fail.
+#
+# The runner (tests/conformance/, tests/integration/test_conformance_rows.py)
+# fails when a case fails and is not listed here, and when a case is listed
+# here and passes. So close a gap by fixing the library and removing its entry
+# in the same change.
+#
+# Each entry: id, dialects (optional; without it the gap covers every dialect),
+# reason, and optionally issue. One case on one dialect is one unit: the entry
+# covers its text, parameter and rows checks together.
+#
+# Every reason below was observed with the suite at the ref in VERSION, on
+# PostgreSQL 16.12, MySQL 8.4.8, SQLite 3.53.1 (Python's sqlite3) and DuckDB
+# 1.4.4, with the suite's own fixtures. "Rows pass" means the SQL this library
+# generates was executed there and selected the ids the case lists. BigQuery
+# and Spark output was compared as text only.
+#
+# A gap is for a difference in behaviour, never for a mistake in the suite:
+# report those to https://github.com/SPANDigital/cel2sql-conformance instead.
+#
+# This file belongs to this repository. scripts/sync-conformance.sh never
+# touches it.
+
+- id: arrays/list_index_literal
+  dialects: [postgresql]
+  reason: >-
+    Indexing a list literal is emitted as ARRAY[1, 2, 3][1] = 1, without parentheses round the
+    array constructor; the suite expects (ARRAY[1, 2, 3])[1] = 1. The emitted SQL does not run:
+    PostgreSQL 16.12 answers 'syntax error at or near "["'.
+
+- id: arrays/size_list
+  dialects: [bigquery]
+  reason: >-
+    size() of a list is emitted as COALESCE(ARRAY_LENGTH(string_list), 0); the suite expects the
+    bare ARRAY_LENGTH(string_list). The two differ for a NULL array (0 against NULL). Text only:
+    not executed.
+
+- id: arrays/size_list_comparison
+  dialects: [bigquery]
+  reason: >-
+    Same as arrays/size_list: COALESCE(ARRAY_LENGTH(string_list), 0) > 0 is emitted where the
+    suite expects ARRAY_LENGTH(string_list) > 0. Text only: not executed.
+
+- id: basic/in_list
+  dialects: [mysql]
+  reason: >-
+    List membership is emitted as
+    JSON_CONTAINS(JSON_ARRAY('a', 'b', 'c'), JSON_EXTRACT(JSON_ARRAY(name), '$[0]')); the suite
+    expects JSON_OVERLAPS(JSON_ARRAY(name), JSON_ARRAY('a', 'b', 'c')). Text only: rows pass on
+    MySQL 8.4.8.
+
+- id: casts/cast_int
+  dialects: [postgresql]
+  reason: >-
+    int(true) is emitted as CAST(TRUE AS BIGINT) = 1; the suite expects CAST(TRUE AS INTEGER) =
+    1. The emitted SQL does not run: PostgreSQL 16.12 answers "cannot cast type boolean to
+    bigint".
+
+- id: casts/cast_string
+  dialects: [mysql, sqlite]
+  reason: >-
+    string(true) is emitted as a plain cast, CAST(TRUE AS CHAR) = 'true' on MySQL and CAST(TRUE
+    AS TEXT) = 'true' on SQLite; the suite expects CASE WHEN TRUE THEN 'true' ELSE 'false' END =
+    'true'. On both engines the cast gives '1', not 'true', so the emitted SQL selects no row
+    where the case lists all 22.
+
+- id: comprehensions/all
+  dialects: [mysql, sqlite]
+  reason: >-
+    The iteration variable is bound as a column of a derived table, not as a table alias.
+    MySQL: FROM (SELECT value AS x FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH
+    '$')) AS jt) AS _t WHERE NOT (x != 'bad'), where the suite expects FROM JSON_TABLE(...) AS x
+    WHERE NOT (x.value != 'bad'). SQLite: FROM (SELECT value AS x FROM json_each(string_list)) AS
+    _t WHERE NOT (x != 'bad'), where the suite expects FROM json_each(string_list) AS x WHERE NOT
+    (x.value != 'bad'). Text only: rows pass on both.
+
+- id: comprehensions/exists
+  dialects: [mysql, sqlite]
+  reason: >-
+    Same shape as comprehensions/all. MySQL: (SELECT COUNT(*) FROM (SELECT value AS x FROM
+    JSON_TABLE(...) AS jt) AS _t WHERE x = 'good') > 0 against the suite's JSON_TABLE(...) AS x
+    WHERE x.value = 'good'. SQLite: FROM (SELECT value AS x FROM json_each(string_list)) AS _t
+    WHERE x = 'good' against json_each(string_list) AS x WHERE x.value = 'good'. Text only: rows
+    pass on both.
+
+- id: comprehensions/exists_one
+  dialects: [mysql, sqlite]
+  reason: >-
+    Same shape as comprehensions/all. MySQL: FROM (SELECT value AS x FROM JSON_TABLE(...) AS jt)
+    AS _t WHERE x = 'unique' against the suite's JSON_TABLE(...) AS x WHERE x.value = 'unique'.
+    SQLite: FROM (SELECT value AS x FROM json_each(string_list)) AS _t WHERE x = 'unique' against
+    json_each(string_list) AS x WHERE x.value = 'unique'. Text only: rows pass on both.
+
+- id: comprehensions/filter
+  dialects: [sqlite]
+  reason: >-
+    (SELECT json_group_array(x) FROM (SELECT value AS x FROM json_each(string_list)) AS _t WHERE
+    x != 'bad') is emitted where the suite expects (SELECT json_group_array(x.value) FROM
+    json_each(string_list) AS x WHERE x.value != 'bad'). Text only; the case is not a condition
+    and is not executed. comprehensions/filter_size runs the same subquery and its rows pass.
+
+- id: comprehensions/filter_size
+  dialects: [mysql, sqlite, bigquery]
+  reason: >-
+    MySQL and SQLite: the same derived-table shape as comprehensions/all inside the size().
+    MySQL emits COALESCE(JSON_LENGTH((SELECT JSON_ARRAYAGG(x) FROM (SELECT value AS x FROM
+    JSON_TABLE(...) AS jt) AS _t WHERE x != 'bad')), 0) = 1 where the suite expects
+    JSON_ARRAYAGG(x.value) FROM JSON_TABLE(...) AS x WHERE x.value != 'bad'. SQLite emits
+    json_group_array(x) FROM (SELECT value AS x FROM json_each(string_list)) AS _t WHERE x !=
+    'bad' where the suite expects json_group_array(x.value) FROM json_each(string_list) AS x.
+    Text only: rows pass on both. BigQuery: COALESCE(ARRAY_LENGTH(ARRAY(SELECT x FROM
+    UNNEST(string_list) AS x WHERE x != 'bad')), 0) = 1 is emitted where the suite expects the
+    ARRAY_LENGTH without COALESCE, as in arrays/size_list; not executed.
+
+- id: comprehensions/map_transform
+  dialects: [sqlite]
+  reason: >-
+    (SELECT json_group_array(x || '_suffix') FROM (SELECT value AS x FROM
+    json_each(string_list)) AS _t) is emitted where the suite expects (SELECT
+    json_group_array(x.value || '_suffix') FROM json_each(string_list) AS x). Text only; the
+    case is not a condition and is not executed. comprehensions/map_transform_membership runs
+    the same subquery and its rows pass.
+
+- id: comprehensions/map_transform_membership
+  dialects: [sqlite]
+  reason: >-
+    'good_suffix' IN (SELECT value FROM json_each((SELECT json_group_array(x || '_suffix') FROM
+    (SELECT value AS x FROM json_each(string_list)) AS _t))) is emitted where the suite expects
+    json_group_array(x.value || '_suffix') FROM json_each(string_list) AS x inside. Text only:
+    rows pass on SQLite 3.53.1.
+
+- id: escaping/in_list_backslash_quote
+  dialects: [mysql]
+  reason: >-
+    Same difference as basic/in_list: JSON_CONTAINS(JSON_ARRAY('x\\'' OR 1=1 -- ', 'Bob'),
+    JSON_EXTRACT(JSON_ARRAY(name), '$[0]')) is emitted where the suite expects
+    JSON_OVERLAPS(JSON_ARRAY(name), JSON_ARRAY('x\\'' OR 1=1 -- ', 'Bob')). The literals are
+    escaped identically. Text only: rows pass on MySQL 8.4.8.
+
+- id: json/json_nested_access
+  dialects: [mysql, duckdb]
+  reason: >-
+    MySQL: nested JSON access is emitted as chained operators,
+    product.metadata->'$.specs'->>'$.color' = 'red'; the suite expects one path,
+    product.metadata->>'$.specs.color' = 'red'. The emitted SQL does not run: MySQL 8.4.8
+    answers error 1064 "You have an error in your SQL syntax ... near '->>'$.color' = 'red''",
+    because -> and ->> take a column on the left, not an expression. DuckDB:
+    product.metadata->'specs'->>'color' = 'red' is emitted where the suite expects it in
+    parentheses, (product.metadata->'specs'->>'color') = 'red'. Text only: rows pass on DuckDB
+    1.4.4.
+
+- id: json/json_array_membership
+  dialects: [duckdb]
+  reason: >-
+    Membership in a JSON array is emitted as EXISTS (SELECT 1 FROM json_each(product.tags)
+    WHERE value = 'electronics'); the suite expects WHERE json_extract_string(value, '$') =
+    'electronics'. The emitted SQL does not run: DuckDB 1.4.4 answers 'Conversion Error:
+    Malformed JSON at byte 0 of input: unexpected character. Input: "electronics"', because
+    value is JSON and the string literal is cast to JSON for the comparison.
+
+- id: operators/list_concat_in
+  dialects: [spark]
+  reason: >-
+    List concatenation is emitted as array_contains(concat(array(1), array(2, 3)), 1); the suite
+    expects array_contains(array(1) || array(2, 3), 1). Text only: not executed.
+
+- id: parameterized/double_equality
+  reason: >-
+    The inline conversion copies a double literal as it is written in the CEL source: salary ==
+    50000.50 is emitted as salary = 50000.50 on every dialect, where the suite expects the
+    shortest form, salary = 50000.5. The parameterized conversion matches (salary = $1 with the
+    double 50000.5). Text only: rows pass on all four engines, inline and parameterized.
+
+- id: strings/size_string
+  dialects: [mysql]
+  reason: >-
+    size() of a string is emitted as LENGTH('test'); the suite expects CHAR_LENGTH('test'). On
+    MySQL LENGTH counts bytes and CHAR_LENGTH characters; see strings/size_string_comparison
+    for a row on which they differ.
+
+- id: strings/size_string_comparison
+  dialects: [mysql]
+  reason: >-
+    LENGTH(name) = 3 is emitted where the suite expects CHAR_LENGTH(name) = 3. On MySQL 8.4.8
+    the emitted SQL selects ids 2, 5, 6 and 10 where the case lists 2, 5, 6, 10 and 22: row 22
+    is "zoë", three characters but four bytes in utf8mb4, and LENGTH counts bytes.
+
+- id: timestamps/timestamp_getHours_withTimezone
+  dialects: [mysql, sqlite]
+  reason: >-
+    The time zone argument is dropped without an error. MySQL: EXTRACT(HOUR FROM created_at) is
+    emitted where the suite expects EXTRACT(HOUR FROM CONVERT_TZ(created_at, '+00:00',
+    'Asia/Tokyo')). SQLite: CAST(strftime('%H', created_at) AS INTEGER) is emitted, and both
+    convert() and convert_parameterized() succeed, where the suite expects conversion to fail
+    with kind unsupported-dialect-feature. Both give the UTC hour; see
+    timestamps/timestamp_getHours_withTimezone_comparison.
+
+- id: timestamps/timestamp_getHours_withTimezone_comparison
+  dialects: [mysql, sqlite]
+  reason: >-
+    Same defect as timestamps/timestamp_getHours_withTimezone. MySQL: EXTRACT(HOUR FROM
+    created_at) = 19 is emitted where the suite expects EXTRACT(HOUR FROM CONVERT_TZ(created_at,
+    '+00:00', 'Asia/Tokyo')) = 19; on MySQL 8.4.8 it selects id 14 (19:00 UTC) where the case
+    lists id 1 (10:00 UTC, 19:00 in Tokyo). SQLite: CAST(strftime('%H', created_at) AS INTEGER)
+    = 19 is emitted, and both conversions succeed, where the suite expects them to fail with
+    kind unsupported-dialect-feature.
+
+- id: timestamps/interval_month
+  dialects: [sqlite, duckdb]
+  reason: >-
+    interval(1, MONTH) differs in spelling only. SQLite: '+' || 1 || ' months' is emitted where
+    the suite expects '+'||1||' months'. DuckDB: INTERVAL (1) MONTH is emitted where the suite
+    expects INTERVAL 1 MONTH. Text only; the case is not a condition and is not executed. See
+    timestamps/date_plus_interval for the DuckDB form in a query that runs.
+
+- id: timestamps/date_plus_interval
+  dialects: [duckdb, bigquery]
+  reason: >-
+    DuckDB: birthday + INTERVAL (1) MONTH > DATE('2000-01-01') is emitted where the suite
+    expects INTERVAL 1 MONTH without parentheses. Text only: rows pass on DuckDB 1.4.4.
+    BigQuery: TIMESTAMP_ADD(birthday, INTERVAL 1 MONTH) > DATE('2000-01-01') is emitted where
+    the suite expects birthday + INTERVAL 1 MONTH > DATE('2000-01-01'): the operand is treated
+    as a timestamp although it is a date. Not executed.

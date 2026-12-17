@@ -1,0 +1,144 @@
+- id: regex/simple_match
+  note: matches() finds the pattern anywhere in the string. On DuckDB before 2.0 the ~ operator must match the whole string; regexp_matches searches on every version.
+  cel: |-
+    name.matches("a+")
+  env: default
+  requires: [regex]
+  sql:
+    postgresql: |-
+      name ~ 'a+'
+    mysql: |-
+      name REGEXP 'a+'
+    duckdb: |-
+      regexp_matches(name, 'a+')
+    bigquery: |-
+      REGEXP_CONTAINS(name, 'a+')
+    spark: |-
+      name RLIKE 'a+'
+    opensearch: |-
+      (name REGEXP 'a+') = 1
+  unsupported:
+    sqlite: SQLite does not support regex
+  rows:
+    dataset: people
+    ids: [3, 9, 10, 11, 12, 15, 20, 21]
+
+- id: regex/function_style
+  cel: |-
+    matches(name, "^[0-9]+$")
+  env: default
+  requires: [regex, matches-function]
+  sql:
+    postgresql: |-
+      name ~ '^[0-9]+$'
+    mysql: |-
+      name REGEXP '^[0-9]+$'
+    duckdb: |-
+      regexp_matches(name, '^[0-9]+$')
+    bigquery: |-
+      REGEXP_CONTAINS(name, '^[0-9]+$')
+    spark: |-
+      name RLIKE '^[0-9]+$'
+    opensearch: |-
+      (name REGEXP '^[0-9]+$') = 1
+  unsupported:
+    sqlite: SQLite does not support regex
+  rows:
+    dataset: people
+    ids: [5]
+
+- id: regex/word_boundary
+  cel: |-
+    name.matches("\\btest\\b")
+  env: default
+  requires: [regex]
+  sql:
+    postgresql: |-
+      name ~ '\ytest\y'
+    mysql: |-
+      name REGEXP '\\btest\\b'
+    duckdb: |-
+      regexp_matches(name, '\btest\b')
+    bigquery: |-
+      REGEXP_CONTAINS(name, '\\btest\\b')
+    spark: |-
+      name RLIKE '\\btest\\b'
+    opensearch: |-
+      (name REGEXP '\\btest\\b') = 1
+  unsupported:
+    sqlite: SQLite does not support regex
+  rows:
+    dataset: people
+    ids: [17]
+
+- id: regex/digit_class
+  cel: |-
+    name.matches("\\d{3}-\\d{4}")
+  env: default
+  requires: [regex]
+  sql:
+    postgresql: |-
+      name ~ '[[:digit:]]{3}-[[:digit:]]{4}'
+    mysql: |-
+      name REGEXP '\\d{3}-\\d{4}'
+    duckdb: |-
+      regexp_matches(name, '\d{3}-\d{4}')
+    bigquery: |-
+      REGEXP_CONTAINS(name, '\\d{3}-\\d{4}')
+    spark: |-
+      name RLIKE '\\d{3}-\\d{4}'
+    opensearch: |-
+      (name REGEXP '\\d{3}-\\d{4}') = 1
+  unsupported:
+    sqlite: SQLite does not support regex
+  rows:
+    dataset: people
+    ids: [19]
+
+- id: regex/word_class
+  cel: |-
+    name.matches("\\w+@\\w+\\.\\w+")
+  env: default
+  requires: [regex]
+  sql:
+    postgresql: |-
+      name ~ '[[:alnum:]_]+@[[:alnum:]_]+\.[[:alnum:]_]+'
+    mysql: |-
+      name REGEXP '\\w+@\\w+\\.\\w+'
+    duckdb: |-
+      regexp_matches(name, '\w+@\w+\.\w+')
+    bigquery: |-
+      REGEXP_CONTAINS(name, '\\w+@\\w+\\.\\w+')
+    spark: |-
+      name RLIKE '\\w+@\\w+\\.\\w+'
+    opensearch: |-
+      (name REGEXP '\\w+@\\w+\\.\\w+') = 1
+  unsupported:
+    sqlite: SQLite does not support regex
+  rows:
+    dataset: people
+    ids: [20]
+
+- id: regex/complex_pattern
+  cel: |-
+    name.matches(".*pattern.*")
+  env: default
+  requires: [regex]
+  sql:
+    postgresql: |-
+      name ~ '.*pattern.*'
+    mysql: |-
+      name REGEXP '.*pattern.*'
+    duckdb: |-
+      regexp_matches(name, '.*pattern.*')
+    bigquery: |-
+      REGEXP_CONTAINS(name, '.*pattern.*')
+    spark: |-
+      name RLIKE '.*pattern.*'
+    opensearch: |-
+      (name REGEXP '.*pattern.*') = 1
+  unsupported:
+    sqlite: SQLite does not support regex
+  rows:
+    dataset: people
+    ids: [21]

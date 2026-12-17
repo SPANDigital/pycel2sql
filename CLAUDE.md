@@ -23,6 +23,10 @@ uv run pytest tests/test_bigquery.py::TestBigQueryBasicOps::test_equality -v
 uv pip install -e ".[integration]"
 uv run pytest tests/integration/ -v
 
+# Conformance suite: text checks (no database), then rows checks (containers)
+uv run pytest tests/conformance/ -v
+uv run pytest tests/integration/test_conformance_rows.py -v
+
 # Lint
 uv run ruff check src/ tests/
 
@@ -88,6 +92,25 @@ Lark grammar rule names encode operators: `relation_eq`, `addition_add`, `multip
 ### Test Organization
 
 Unit tests (`tests/test_*.py`) cover each feature area per dialect. Integration tests (`tests/integration/`) run generated SQL against real databases via testcontainers. BigQuery integration tests are opt-in (`PYCEL2SQL_TEST_BIGQUERY=1`) due to emulator reliability.
+
+### Conformance Suite
+
+`conformance/` holds a pinned, verbatim copy of the shared [cel2sql-conformance](https://github.com/SPANDigital/cel2sql-conformance) suite (`cases/`, `environments.yaml`, `fixtures/`; the ref is in `conformance/VERSION`). Never edit those files: `scripts/sync-conformance.sh [ref]` replaces them. The suite's `SPEC.md` is normative for the runner.
+
+| Path | Role |
+|------|------|
+| `tests/conformance/suite.py` | Loader, environment → `schemas` mapping, capability list, error-kind mapping, the checks for one case on one dialect, the gaps rule, the summary table |
+| `tests/conformance/engines.py` | One session per engine with `conformance/fixtures/ddl/<engine>.sql` loaded |
+| `tests/conformance/test_conformance.py` | Text, parameter and error checks for every case × dialect; tests of the runner itself |
+| `tests/integration/test_conformance_rows.py` | The same units with a live database: `rows` checks on PostgreSQL, MySQL, SQLite, DuckDB |
+| `conformance/gaps.yaml` | The cases this library is known to fail. Owned by this repo; the sync script never touches it |
+
+- One case on one dialect is one unit (text + params + rows). A unit that fails and is not in `gaps.yaml` fails the run; a unit that is listed and passes fails as a **stale gap**; a listed unit that fails is reported as `xfail`.
+- When a change fixes a gap, remove its entry in the same change. When a change makes a case fail, fix the library; add a gap only for a known, evidenced difference, with the observed SQL or database error in `reason`.
+- Never change `conformance/cases/` to make a test pass. If the suite looks wrong, report it to the suite repository.
+- The capability list (`CAPABILITIES` in `suite.py`) has no `type-check`: pycel2sql only parses CEL. Each claimed capability has a probe in `test_conformance.py`.
+- pycel2sql has no CEL environment, so the runner builds one from `environments.yaml`: a `schemas` entry for the dataset (a `list<T>` column is `repeated`, which types a bare list variable) and `json_variables` for every `map<K,V>` variable (a schema's `is_json` only reaches `table.field`, never a bare variable). SPEC.md requires both.
+- A case with `unexecuted` or an engine under `rows.except` is checked as text only.
 
 ## Important Conventions
 
