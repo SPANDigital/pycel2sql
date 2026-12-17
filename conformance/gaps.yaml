@@ -1,0 +1,199 @@
+# Cases of the conformance suite that this library is known to fail.
+#
+# The runner (tests/conformance/, tests/integration/test_conformance_rows.py)
+# fails when a case fails and is not listed here, and when a case is listed
+# here and passes. So close a gap by fixing the library and removing its entry
+# in the same change.
+#
+# Each entry: id, dialects (optional; without it the gap covers every dialect),
+# reason, and optionally issue. One case on one dialect is one unit: the entry
+# covers its text, parameter and rows checks together.
+#
+# Every reason below was observed, on PostgreSQL 16.12, MySQL 8.4.8,
+# SQLite 3.53.1 (Python's sqlite3) and DuckDB 1.4.4, with the suite's own
+# fixtures. "Runs" means the SQL this library generates was executed there.
+# BigQuery and Spark output was compared as text only.
+#
+# Some entries are marked SUITE: the text the suite expects does not run, or
+# does not select the rows the case itself lists, on the real database. They
+# are listed because the runner compares text, and are to be reported to
+# https://github.com/SPANDigital/cel2sql-conformance, not fixed here.
+#
+# This file belongs to this repository. scripts/sync-conformance.sh never
+# touches it.
+
+- id: arrays/size_list
+  dialects: [bigquery]
+  reason: >-
+    size() of a list is emitted as COALESCE(ARRAY_LENGTH(string_list), 0); the suite expects the
+    bare ARRAY_LENGTH(string_list). The two differ for a NULL array (0 against NULL). Text only:
+    not executed.
+
+- id: arrays/size_list_comparison
+  dialects: [bigquery]
+  reason: >-
+    Same as arrays/size_list: COALESCE(ARRAY_LENGTH(string_list), 0) > 0 is emitted where the
+    suite expects ARRAY_LENGTH(string_list) > 0. Text only: not executed.
+
+- id: basic/in_list
+  dialects: [mysql]
+  reason: >-
+    List membership is emitted as
+    JSON_CONTAINS(JSON_ARRAY('a', 'b', 'c'), JSON_EXTRACT(JSON_ARRAY(name), '$[0]')); the suite
+    expects JSON_OVERLAPS(JSON_ARRAY(name), JSON_ARRAY('a', 'b', 'c')). Both run on MySQL 8.4.8
+    and select the same rows (checked with name in ["Alice", "b", "c"]: id 1 from each).
+
+- id: comprehensions/all
+  dialects: [mysql, sqlite, duckdb]
+  reason: >-
+    The iteration variable is bound as a column of a derived table, not as a table alias.
+    MySQL: FROM (SELECT value AS x FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH
+    '$')) AS jt) AS _t WHERE NOT (x != 'bad'), where the suite expects FROM JSON_TABLE(...) AS x
+    WHERE NOT (x.value != 'bad'). SQLite: FROM (SELECT value AS x FROM json_each(string_list)) AS
+    _t, where the suite expects FROM json_each(string_list) AS x with x.value. On both, either
+    form runs and selects ids 1-10. DuckDB: FROM UNNEST(string_list) AS _t(x), which runs and
+    selects ids 1-10. SUITE: the expected DuckDB text, UNNEST(string_list) AS x WHERE NOT (x !=
+    'bad'), fails on DuckDB 1.4.4 with "Conversion Error: Type VARCHAR with value 'bad' can't be
+    cast to the destination type STRUCT(unnest VARCHAR)", because x there names the row, not the
+    element.
+
+- id: comprehensions/exists
+  dialects: [mysql, sqlite, duckdb]
+  reason: >-
+    Same shape as comprehensions/all. MySQL: (SELECT COUNT(*) FROM (SELECT value AS x FROM
+    JSON_TABLE(...) AS jt) AS _t WHERE x = 'good') > 0 against the suite's JSON_TABLE(...) AS x
+    WHERE x.value = 'good'. SQLite: FROM (SELECT value AS x FROM json_each(string_list)) AS _t
+    WHERE x = 'good' against json_each(string_list) AS x WHERE x.value = 'good'. On both, either
+    form runs and selects no row. DuckDB: UNNEST(string_list) AS _t(x) WHERE x = 'good' runs and
+    selects no row. SUITE: the expected DuckDB text, UNNEST(string_list) AS x WHERE x = 'good',
+    fails on DuckDB 1.4.4 with "Conversion Error: Type VARCHAR with value 'good' can't be cast to
+    the destination type STRUCT(unnest VARCHAR)".
+
+- id: comprehensions/exists_one
+  dialects: [mysql, sqlite, duckdb]
+  reason: >-
+    Same shape as comprehensions/all. MySQL: FROM (SELECT value AS x FROM JSON_TABLE(...) AS jt)
+    AS _t WHERE x = 'unique' against the suite's JSON_TABLE(...) AS x WHERE x.value = 'unique'.
+    SQLite: FROM (SELECT value AS x FROM json_each(string_list)) AS _t WHERE x = 'unique' against
+    json_each(string_list) AS x WHERE x.value = 'unique'. On both, either form runs and selects
+    id 3. DuckDB: UNNEST(string_list) AS _t(x) WHERE x = 'unique' runs and selects id 3. SUITE:
+    the expected DuckDB text, UNNEST(string_list) AS x WHERE x = 'unique', fails on DuckDB 1.4.4
+    with "Conversion Error: Type VARCHAR with value 'unique' can't be cast to the destination
+    type STRUCT(unnest VARCHAR)".
+
+- id: comprehensions/filter
+  dialects: [sqlite, duckdb]
+  reason: >-
+    SQLite: (SELECT json_group_array(x) FROM (SELECT value AS x FROM json_each(string_list)) AS
+    _t WHERE x != 'bad') is emitted where the suite expects (SELECT json_group_array(x.value)
+    FROM json_each(string_list) AS x WHERE x.value != 'bad'); both run and give ["a","b"] for
+    id 1. DuckDB: ARRAY(SELECT x FROM UNNEST(string_list) AS _t(x) WHERE x != 'bad') runs and
+    gives [a, b] for id 1. SUITE: the expected DuckDB text, UNNEST(string_list) AS x WHERE x !=
+    'bad', fails on DuckDB 1.4.4 with "Conversion Error: Type VARCHAR with value 'bad' can't be
+    cast to the destination type STRUCT(unnest VARCHAR)".
+
+- id: comprehensions/map_transform
+  dialects: [sqlite, duckdb]
+  reason: >-
+    SQLite: (SELECT json_group_array(x || '_suffix') FROM (SELECT value AS x FROM
+    json_each(string_list)) AS _t) is emitted where the suite expects (SELECT
+    json_group_array(x.value || '_suffix') FROM json_each(string_list) AS x); both run and give
+    ["a_suffix","b_suffix"] for id 1. DuckDB: ARRAY(SELECT x || '_suffix' FROM
+    UNNEST(string_list) AS _t(x)) runs and gives [a_suffix, b_suffix] for id 1. SUITE: the
+    expected DuckDB text, ARRAY(SELECT x || '_suffix' FROM UNNEST(string_list) AS x), runs on
+    DuckDB 1.4.4 but gives ["{'unnest': a}_suffix", "{'unnest': b}_suffix"]: x is the row, so
+    the whole struct is concatenated.
+
+- id: escaping/in_list_backslash_quote
+  dialects: [mysql]
+  reason: >-
+    Same difference as basic/in_list: JSON_CONTAINS(JSON_ARRAY('x\\'' OR 1=1 -- ', 'Bob'),
+    JSON_EXTRACT(JSON_ARRAY(name), '$[0]')) is emitted where the suite expects
+    JSON_OVERLAPS(JSON_ARRAY(name), JSON_ARRAY('x\\'' OR 1=1 -- ', 'Bob')). The literals are
+    escaped identically and the rows check passes: the emitted SQL selects ids 2 and 4 on MySQL
+    8.4.8.
+
+- id: escaping/regex_digit_class
+  dialects: [duckdb]
+  reason: >-
+    matches() is emitted as regexp_matches(name, '^\d{3}$'), in both the inline and the
+    parameterized conversion; the suite expects name ~ '^\d{3}$'. The rows check passes: the
+    emitted SQL selects id 5 on DuckDB 1.4.4. The two forms are not equivalent in general: on
+    DuckDB ~ is a full match and regexp_matches a partial one (see regex/simple_match).
+
+- id: escaping/regex_backslash_quote
+  dialects: [duckdb]
+  reason: >-
+    matches() is emitted as regexp_matches(name, '^x\\'' OR'), in both the inline and the
+    parameterized conversion; the suite expects name ~ '^x\\'' OR'. The rows check passes: the
+    emitted SQL selects id 4 on DuckDB 1.4.4, which is what the case lists. SUITE: the expected
+    text selects no row there, because DuckDB's ~ must match the whole string and the pattern
+    is not anchored at the end.
+
+- id: operators/list_concat_in
+  dialects: [spark]
+  reason: >-
+    List concatenation is emitted as array_contains(concat(array(1), array(2, 3)), 1); the suite
+    expects array_contains(array(1) || array(2, 3), 1). Text only: not executed.
+
+- id: regex/simple_match
+  dialects: [duckdb]
+  reason: >-
+    matches() is emitted as regexp_matches(name, 'a+'); the suite expects name ~ 'a+'. SUITE: on
+    DuckDB 1.4.4 ~ is a full match (SELECT 'xaab' ~ 'a+' is false, regexp_matches('xaab', 'a+')
+    is true), while CEL's matches() is a partial match. Against the suite's people table the
+    emitted SQL selects ids 3, 9 and 10 (Carol, "x' OR 1=1 -- tail", "a\nb") and the expected text
+    selects none.
+
+- id: regex/function_style
+  dialects: [duckdb]
+  reason: >-
+    regexp_matches(name, '^[0-9]+$') is emitted where the suite expects name ~ '^[0-9]+$'. Both
+    run on DuckDB 1.4.4 and select id 5; the pattern is anchored at both ends, so full and
+    partial matching agree. See regex/simple_match for where they do not.
+
+- id: regex/word_boundary
+  dialects: [duckdb]
+  reason: >-
+    regexp_matches(name, '\btest\b') is emitted where the suite expects name ~ '\btest\b'. Both
+    run on DuckDB 1.4.4 and select no row of the people table. SUITE: the expected text is a
+    full match, so it would not find "a test here"; see regex/simple_match.
+
+- id: regex/digit_class
+  dialects: [duckdb]
+  reason: >-
+    regexp_matches(name, '\d{3}-\d{4}') is emitted where the suite expects name ~
+    '\d{3}-\d{4}'. Both run on DuckDB 1.4.4 and select no row of the people table. See
+    regex/simple_match for the difference between the two forms.
+
+- id: regex/word_class
+  dialects: [duckdb]
+  reason: >-
+    regexp_matches(name, '\w+@\w+\.\w+') is emitted where the suite expects name ~
+    '\w+@\w+\.\w+'. Both run on DuckDB 1.4.4 and select no row of the people table. See
+    regex/simple_match for the difference between the two forms.
+
+- id: regex/complex_pattern
+  dialects: [duckdb]
+  reason: >-
+    regexp_matches(name, '.*pattern.*') is emitted where the suite expects name ~
+    '.*pattern.*'. Both run on DuckDB 1.4.4 and select no row of the people table. See
+    regex/simple_match for the difference between the two forms.
+
+- id: timestamps/timestamp_getHours_withTimezone
+  dialects: [mysql]
+  reason: >-
+    The time zone argument is dropped without an error: EXTRACT(HOUR FROM created_at) is
+    emitted, which runs on MySQL 8.4.8 but returns the UTC hour (10 for id 1, where PostgreSQL
+    returns 19 for Asia/Tokyo). That is a defect of this library. SUITE: the expected text,
+    EXTRACT(HOUR FROM created_at AT TIME ZONE 'Asia/Tokyo'), is not MySQL either: MySQL 8.4.8
+    rejects it with error 1064 "You have an error in your SQL syntax ... near 'AT TIME ZONE
+    'Asia/Tokyo')".
+
+- id: timestamps/interval_month
+  dialects: [sqlite, duckdb]
+  reason: >-
+    interval(1, MONTH) differs in spelling only. SQLite: '+' || 1 || ' months' is emitted where
+    the suite expects '+'||1||' months'; both evaluate to '+1 months'. DuckDB: INTERVAL (1)
+    MONTH is emitted where the suite expects INTERVAL 1 MONTH; both run on DuckDB 1.4.4 and give
+    the same interval.

@@ -2,6 +2,8 @@
 
 import pytest
 
+from tests.conformance.suite import summary_lines
+
 from pycel2sql.dialect.bigquery import BigQueryDialect
 from pycel2sql.dialect.duckdb import DuckDBDialect
 from pycel2sql.dialect.mysql import MySQLDialect
@@ -48,3 +50,12 @@ ALL_DIALECTS = [
     SparkDialect(),
     SQLiteDialect(),
 ]
+
+
+def pytest_terminal_summary(terminalreporter):
+    """Print the conformance suite's per-dialect table, when it ran."""
+    lines = summary_lines()
+    if lines:
+        terminalreporter.section("conformance suite")
+        for line in lines:
+            terminalreporter.write_line(line)
