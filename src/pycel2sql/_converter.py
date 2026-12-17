@@ -30,6 +30,7 @@ from pycel2sql._errors import (
 )
 from pycel2sql._operators import COMPARISON_OPERATORS, NULL_AWARE_OPS
 from pycel2sql._utils import (
+    decode_bytes_literal,
     escape_like_pattern,
     validate_field_name,
     validate_no_null_bytes,
@@ -78,6 +79,30 @@ def _strip_quotes(s: str) -> str:
     if s.startswith('"') or s.startswith("'"):
         return s[1:-1]
     return s
+
+
+def _has_top_level_operator(sql: str) -> bool:
+    """True if ``sql`` has a space outside parentheses and quotes.
+
+    Used on an accessor written with placeholder operands: a space at the top
+    level separates terms (``EXTRACT(MONTH FROM x) - 1``), while one term
+    (``EXTRACT(MONTH FROM x)``, ``(DAYOFWEEK(x) - 1)``) has none.
+    """
+    depth = 0
+    quote: str | None = None
+    for ch in sql:
+        if quote is not None:
+            if ch == quote:
+                quote = None
+        elif ch in "'\"`":
+            quote = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        elif ch.isspace() and depth == 0:
+            return True
+    return False
 
 
 def _is_string_token(token: Token) -> bool:
@@ -407,9 +432,9 @@ class Converter(Interpreter[Token, None]):
                 self._dialect.write_cast_to_numeric(self._w, write_rhs_paren)
                 return
 
-        self._visit_child(lhs)
+        self._visit_comparison_operand(lhs, rhs)
         self._w.write(f" {sql_op} ")
-        self._visit_child(rhs)
+        self._visit_comparison_operand(rhs, lhs)
 
     # Operator prefix handlers - they just delegate to relation
     def relation_eq(self, tree: TreeT) -> None:
@@ -580,9 +605,9 @@ class Converter(Interpreter[Token, None]):
                     lambda: self._visit_child(rhs),
                 )
                 return
-            self._visit_child(lhs)
+            self._visit_arithmetic_operand(lhs)
             self._w.write(" + ")
-            self._visit_child(rhs)
+            self._visit_arithmetic_operand(rhs)
         elif op_name == "addition_sub":
             # Check for timestamp arithmetic
             if self._is_timestamp_or_duration_context(lhs, rhs):
@@ -592,9 +617,9 @@ class Converter(Interpreter[Token, None]):
                     lambda: self._visit_child(rhs),
                 )
                 return
-            self._visit_child(lhs)
+            self._visit_arithmetic_operand(lhs)
             self._w.write(" - ")
-            self._visit_child(rhs)
+            self._visit_arithmetic_operand(rhs)
         else:
             raise UnsupportedExpressionError(
                 "unsupported addition operator",
@@ -629,13 +654,13 @@ class Converter(Interpreter[Token, None]):
         op_name = op_node.data
 
         if op_name == "multiplication_mul":
-            self._visit_child(lhs)
+            self._visit_arithmetic_operand(lhs)
             self._w.write(" * ")
-            self._visit_child(rhs)
+            self._visit_arithmetic_operand(rhs)
         elif op_name == "multiplication_div":
-            self._visit_child(lhs)
+            self._visit_arithmetic_operand(lhs)
             self._w.write(" / ")
-            self._visit_child(rhs)
+            self._visit_arithmetic_operand(rhs)
         elif op_name == "multiplication_mod":
             self._w.write("MOD(")
             self._visit_child(lhs)
@@ -675,7 +700,7 @@ class Converter(Interpreter[Token, None]):
                     return
                 elif op_node.data == "unary_neg":
                     self._w.write("-")
-                    self._visit_child(operand)
+                    self._visit_arithmetic_operand(operand)
                     return
 
         raise UnsupportedExpressionError(
@@ -803,11 +828,7 @@ class Converter(Interpreter[Token, None]):
             return
 
         # Timestamp methods
-        if method_name in (
-            "getFullYear", "getMonth", "getDate", "getDayOfMonth",
-            "getHours", "getMinutes", "getSeconds", "getMilliseconds",
-            "getDayOfYear", "getDayOfWeek",
-        ):
+        if method_name in self._ACCESSOR_PARTS:
             self._visit_timestamp_extract(obj, method_name, args)
             return
 
@@ -1016,29 +1037,67 @@ class Converter(Interpreter[Token, None]):
             else:
                 self._dialect.write_string_literal(self._w, raw)
         elif _is_bytes_token(token):
-            raw_str = str(token)
-            # Strip b/B prefix and quotes
-            inner = raw_str[1:]
-            if inner.startswith('"""') or inner.startswith("'''"):
-                inner = inner[3:-3]
-            elif inner.startswith('"') or inner.startswith("'"):
-                inner = inner[1:-1]
-            byte_val = inner.encode("utf-8")
-            if not self._parameterize and len(byte_val) > MAX_BYTE_ARRAY_LENGTH:
-                raise InvalidByteArrayLengthError(
-                    "byte array too long",
-                    f"byte array length {len(byte_val)} exceeds limit {MAX_BYTE_ARRAY_LENGTH}",
-                )
-            if self._parameterize:
-                idx = self._add_param(byte_val)
-                self._dialect.write_param_placeholder(self._w, idx)
-            else:
-                self._dialect.write_bytes_literal(self._w, byte_val)
+            self._write_bytes_literal(token, typed=True)
         else:
             raise UnsupportedExpressionError(
                 "unsupported literal type",
                 f"unknown token type: {token.type}",
             )
+
+    def _write_bytes_literal(self, token: Token, *, typed: bool) -> None:
+        """Write a CEL bytes literal as the bytes it denotes.
+
+        ``typed``: nothing else gives the literal a type, so it is written in a
+        form that is binary on its own (``'\\x..'::bytea`` on PostgreSQL,
+        ``'\\x..'::BLOB`` on DuckDB). A comparison operand is written untyped:
+        the other operand gives it its type.
+        """
+        byte_val = decode_bytes_literal(str(token))
+        if not self._parameterize and len(byte_val) > MAX_BYTE_ARRAY_LENGTH:
+            raise InvalidByteArrayLengthError(
+                "byte array too long",
+                f"byte array length {len(byte_val)} exceeds limit {MAX_BYTE_ARRAY_LENGTH}",
+            )
+        if self._parameterize:
+            idx = self._add_param(byte_val)
+            self._dialect.write_param_placeholder(self._w, idx)
+        elif typed:
+            self._dialect.write_typed_bytes_literal(self._w, byte_val)
+        else:
+            self._dialect.write_bytes_literal(self._w, byte_val)
+
+    def _visit_comparison_operand(self, tree: Branch, other: Branch) -> None:
+        """Visit an operand of a comparison whose other operand is ``other``.
+
+        A bytes literal compared with anything but another bytes literal is
+        written untyped (``data = '\\x74657374'`` on PostgreSQL): the other
+        operand gives it its type. Two bytes literals compared with each other
+        are both written typed, as nothing else types them.
+        """
+        node = self._unwrap_precedence(tree)
+        token = _get_literal_token(node) if isinstance(node, Tree) else None
+        if (
+            isinstance(node, Tree)
+            and node.data == "literal"
+            and token is not None
+            and _is_bytes_token(token)
+            and not self._is_bytes_literal(other)
+        ):
+            self._depth += 1
+            try:
+                self._check_limits()
+                self._write_bytes_literal(token, typed=False)
+            finally:
+                self._depth -= 1
+            return
+        self._visit_child(tree)
+
+    def _is_bytes_literal(self, tree: Branch) -> bool:
+        node = self._unwrap(tree)
+        if not (isinstance(node, Tree) and node.data == "literal" and node.children):
+            return False
+        token = node.children[0]
+        return isinstance(token, Token) and _is_bytes_token(token)
 
     def list_lit(self, tree: TreeT) -> None:
         """List literal: [1, 2, 3] -> ARRAY[1, 2, 3]."""
@@ -1191,9 +1250,7 @@ class Converter(Interpreter[Token, None]):
     def _write_length(self, tree: Branch) -> None:
         """Length of a string in characters, or of a bytes value in bytes."""
         if self._is_bytes_expression(tree):
-            self._w.write("LENGTH(")
-            self._visit_child(tree)
-            self._w.write(")")
+            self._dialect.write_bytes_length(self._w, lambda: self._visit_child(tree))
             return
         self._dialect.write_string_length(self._w, lambda: self._visit_child(tree))
 
@@ -1725,41 +1782,107 @@ class Converter(Interpreter[Token, None]):
             self._visit_child(arg)
         self._w.write(")")
 
-    def _visit_timestamp_extract(self, obj: Branch, method_name: str, args: list[Branch]) -> None:
-        """Handle timestamp extraction methods: getFullYear(), getMonth(), etc."""
-        part_map = {
-            "getFullYear": "YEAR",
-            "getMonth": "MONTH",
-            "getDate": "DAY",
-            "getDayOfMonth": "DAY",
-            "getHours": "HOUR",
-            "getMinutes": "MINUTE",
-            "getSeconds": "SECOND",
-            "getMilliseconds": "MILLISECONDS",
-            "getDayOfYear": "DOY",
-            "getDayOfWeek": "DOW",
-        }
-        part = part_map.get(method_name)
+    _ACCESSOR_PARTS = {
+        "getFullYear": "YEAR",
+        "getMonth": "MONTH",
+        "getDate": "DAY",
+        "getDayOfMonth": "DAY",
+        "getHours": "HOUR",
+        "getMinutes": "MINUTE",
+        "getSeconds": "SECOND",
+        "getMilliseconds": "MILLISECONDS",
+        "getDayOfYear": "DOY",
+        "getDayOfWeek": "DOW",
+    }
+    # Accessors whose dialect value counts from 1 where CEL counts from 0.
+    _ZERO_BASED_ACCESSORS = frozenset({"getMonth", "getDayOfMonth", "getDayOfYear"})
+
+    def _write_accessor(
+        self,
+        w: StringIO,
+        method_name: str,
+        write_obj: WriteFunc,
+        write_tz: WriteFunc | None,
+    ) -> None:
+        """Write the SQL of a timestamp accessor to ``w``."""
+        part = self._ACCESSOR_PARTS.get(method_name)
         if not part:
             raise UnsupportedExpressionError(f"unsupported timestamp method: {method_name}")
+        self._dialect.write_extract(w, part, write_obj, write_tz)
+        if method_name in self._ZERO_BASED_ACCESSORS:
+            w.write(" - 1")
 
-        # Check for timezone argument
+    def _accessor_is_compound(self, method_name: str, has_tz: bool) -> bool:
+        """True if the accessor's SQL is more than one term on this dialect.
+
+        The accessor is written with placeholder operands, so the answer depends
+        only on the dialect's form (``EXTRACT(MONTH FROM x) - 1`` is two terms,
+        ``EXTRACT(YEAR FROM x)`` and BigQuery's ``(EXTRACT(DAYOFWEEK FROM x) - 1)``
+        are one), never on the operand or the time zone text.
+        """
+        probe = StringIO()
+
+        def write_obj() -> None:
+            probe.write("x")
+
+        def write_tz() -> None:
+            probe.write("z")
+
+        self._write_accessor(probe, method_name, write_obj, write_tz if has_tz else None)
+        return _has_top_level_operator(probe.getvalue())
+
+    def _visit_timestamp_extract(
+        self,
+        obj: Branch,
+        method_name: str,
+        args: list[Branch],
+        *,
+        arithmetic_operand: bool = False,
+    ) -> None:
+        """Handle timestamp accessors: getFullYear(), getMonth(), etc.
+
+        With ``arithmetic_operand`` the accessor is an operand of ``+ - * /`` or
+        unary minus, and a form of more than one term is put in parentheses.
+        """
         write_tz: WriteFunc | None = None
         if args:
             def write_tz() -> None:
                 self._visit_child(args[0])
 
-        self._dialect.write_extract(
-            self._w, part, lambda: self._visit_child(obj), write_tz
+        wrap = arithmetic_operand and self._accessor_is_compound(method_name, bool(args))
+        if wrap:
+            self._w.write("(")
+        self._write_accessor(self._w, method_name, lambda: self._visit_child(obj), write_tz)
+        if wrap:
+            self._w.write(")")
+
+    def _is_accessor_call(self, node: TreeT) -> bool:
+        """True if ``node`` is a timestamp accessor call such as ``x.getMonth()``."""
+        return (
+            node.data == "member_dot_arg"
+            and len(node.children) > 1
+            and str(node.children[1]) in self._ACCESSOR_PARTS
         )
 
-        # Post-extraction adjustments for 0-indexed values
-        if method_name == "getMonth":
-            self._w.write(" - 1")
-        elif method_name == "getDayOfMonth":
-            self._w.write(" - 1")
-        elif method_name == "getDayOfYear":
-            self._w.write(" - 1")
+    def _visit_arithmetic_operand(self, tree: Branch) -> None:
+        """Visit an operand of ``+ - * /`` or unary minus.
+
+        A timestamp accessor whose SQL is more than one term gets parentheses,
+        so ``x.getMonth() * 2`` is ``(EXTRACT(MONTH FROM x) - 1) * 2``.
+        """
+        node = self._unwrap_precedence(tree)
+        if isinstance(node, Tree) and self._is_accessor_call(node):
+            args = _children(node.children[2] if len(node.children) > 2 else None)
+            self._depth += 1
+            try:
+                self._check_limits()
+                self._visit_timestamp_extract(
+                    node.children[0], str(node.children[1]), args, arithmetic_operand=True
+                )
+            finally:
+                self._depth -= 1
+            return
+        self._visit_child(tree)
 
     def _parse_duration(self, duration_str: str) -> tuple[int, str]:
         """Parse a Go-style duration string into (value, SQL_UNIT).
@@ -2244,6 +2367,8 @@ class Converter(Interpreter[Token, None]):
         """Check if a tree is specifically a duration/interval expression."""
         if isinstance(tree, Token):
             return False
+        if self._is_accessor_call(tree):
+            return False
         if tree.data == "ident_arg":
             func_name = str(tree.children[0])
             return func_name in ("duration", "interval")
@@ -2265,6 +2390,9 @@ class Converter(Interpreter[Token, None]):
     def _tree_has_temporal(self, tree: TreeT | Token) -> bool:
         """Check if a tree contains temporal expressions (duration, interval, timestamp, etc.)."""
         if isinstance(tree, Token):
+            return False
+        if self._is_accessor_call(tree):
+            # created_at.getMonth() is an int, whatever its operand is.
             return False
         if tree.data == "ident_arg":
             func_name = str(tree.children[0])

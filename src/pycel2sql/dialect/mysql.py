@@ -83,8 +83,7 @@ class MySQLDialect(Dialect):
         w.write(f"'{escaped}'")
 
     def write_bytes_literal(self, w: StringIO, value: bytes) -> None:
-        hex_str = value.hex().upper()
-        w.write(f"X'{hex_str}'")
+        w.write(f"X'{value.hex()}'")
 
     def write_param_placeholder(self, w: StringIO, param_index: int) -> None:
         w.write("?")

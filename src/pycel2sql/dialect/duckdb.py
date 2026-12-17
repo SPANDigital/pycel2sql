@@ -43,8 +43,19 @@ class DuckDBDialect(Dialect):
     # write_string_literal: inherits the base default (single-quote escaping).
 
     def write_bytes_literal(self, w: StringIO, value: bytes) -> None:
-        hex_str = value.hex().upper()
-        w.write(f"'\\x{hex_str}'")
+        # A string cast to BLOB reads \xHH as one byte and any other character
+        # as itself, so every byte is escaped. Untyped, the literal is text.
+        w.write("'" + "".join(f"\\x{byte:02X}" for byte in value) + "'")
+
+    def write_typed_bytes_literal(self, w: StringIO, value: bytes) -> None:
+        self.write_bytes_literal(w, value)
+        w.write("::BLOB")
+
+    def write_bytes_length(self, w: StringIO, write_expr: WriteFunc) -> None:
+        # DuckDB has no LENGTH for BLOB (a binder error on 1.4 to 2.0).
+        w.write("octet_length(")
+        write_expr()
+        w.write(")")
 
     def write_param_placeholder(self, w: StringIO, param_index: int) -> None:
         w.write(f"${param_index}")

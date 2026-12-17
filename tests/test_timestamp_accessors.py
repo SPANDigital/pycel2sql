@@ -84,7 +84,13 @@ DIALECTS = {
     "spark": (
         SparkDialect(),
         "ts AT TIME ZONE {tz}",
-        {**_EXTRACT, "getDayOfWeek": "(dayofweek({0}) - 1)", "getMilliseconds": None},
+        {
+            **_EXTRACT,
+            "getDayOfWeek": "(dayofweek({0}) - 1)",
+            # EXTRACT(SECOND ...) keeps the fraction on Spark; second() does not.
+            "getSeconds": "second({0})",
+            "getMilliseconds": None,
+        },
     ),
     "sqlite": (
         SQLiteDialect(),
@@ -143,8 +149,111 @@ def test_accessor_with_a_zone(name: str, accessor: str) -> None:
     assert result.parameters == ["Asia/Tokyo", 1]
 
 
-def test_spark_seconds_keep_the_documented_form() -> None:
-    """Spark's EXTRACT(SECOND ...) is documented to keep the fraction, so this
-    differs from CEL for a timestamp that has one. The shared conformance suite
-    expects this text and nothing can be run on Spark to settle a better one."""
-    assert convert("ts.getSeconds()", dialect=SparkDialect()) == "EXTRACT(SECOND FROM ts)"
+def test_spark_seconds_are_whole() -> None:
+    """Spark documents EXTRACT(SECOND ...) as "the seconds field, including
+    fractional parts", and second() as the second component. CEL's getSeconds()
+    is the whole second."""
+    assert convert("ts.getSeconds()", dialect=SparkDialect()) == "second(ts)"
+    assert convert('ts.getSeconds("Asia/Tokyo")', dialect=SparkDialect()) == (
+        "second(ts AT TIME ZONE 'Asia/Tokyo')"
+    )
+    result = convert_parameterized('ts.getSeconds("Asia/Tokyo") == 7', dialect=SparkDialect())
+    assert result.sql == "second(ts AT TIME ZONE ?) = ?"
+    assert result.parameters == ["Asia/Tokyo", 7]
+
+
+# ---- Accessors as operands of arithmetic ----
+#
+# An accessor whose SQL is more than one term is put in parentheses when it is
+# an operand of + - * / or unary minus; one of one term, or one already in
+# parentheses (BigQuery's and Spark's day of week), gets none.
+
+_ZERO_BASED = {"getMonth", "getDayOfMonth", "getDayOfYear"}
+COMPOUND = {
+    "postgresql": _ZERO_BASED | {"getMilliseconds"},
+    "duckdb": _ZERO_BASED | {"getMilliseconds"},
+    "mysql": _ZERO_BASED | {"getDayOfWeek", "getMilliseconds"},
+    "bigquery": _ZERO_BASED,
+    "spark": _ZERO_BASED,
+    "sqlite": _ZERO_BASED,
+}
+
+# CEL template, SQL template; {a} is the accessor call, {s} its SQL.
+ARITHMETIC = [
+    ("{a} * 2 == 4", "{s} * 2 = 4"),
+    ("2 * {a} == 4", "2 * {s} = 4"),
+    ("{a} / 2 == 1", "{s} / 2 = 1"),
+    ("{a} + 1 == 3", "{s} + 1 = 3"),
+    ("1 - {a} == 3", "1 - {s} = 3"),
+    ("-{a} == -2", "-{s} = -2"),
+]
+
+ARITHMETIC_CASES = [
+    (name, accessor, cel, sql)
+    for name in DIALECTS
+    for accessor in ACCESSORS
+    for cel, sql in ARITHMETIC
+    if DIALECTS[name][2][accessor] is not None
+]
+
+
+def _operand(name: str, accessor: str, operand_sql: str) -> str:
+    form = DIALECTS[name][2][accessor]
+    assert form is not None
+    sql = form.format(operand_sql)
+    return f"({sql})" if accessor in COMPOUND[name] else sql
+
+
+@pytest.mark.parametrize(("name", "accessor", "cel", "sql"), ARITHMETIC_CASES)
+def test_accessor_in_arithmetic(name: str, accessor: str, cel: str, sql: str) -> None:
+    dialect = DIALECTS[name][0]
+    # created_at is one of the names the converter treats as a timestamp in
+    # timestamp arithmetic; an accessor of it is still an int.
+    for column in ("ts", "created_at"):
+        expr = cel.format(a=f"{column}.{accessor}()")
+        want = sql.format(s=_operand(name, accessor, column))
+        assert convert(expr, dialect=dialect) == want, expr
+
+
+@pytest.mark.parametrize(
+    ("name", "accessor"),
+    [
+        (name, accessor)
+        for name in DIALECTS
+        for accessor in ACCESSORS
+        if DIALECTS[name][1] is not None and DIALECTS[name][2][accessor] is not None
+    ],
+)
+def test_accessor_with_a_zone_in_arithmetic(name: str, accessor: str) -> None:
+    dialect, zone_form, _ = DIALECTS[name]
+    assert zone_form is not None
+    cel = f'ts.{accessor}("Asia/Tokyo") * 2 == 4'
+    want = _operand(name, accessor, zone_form.format(tz="'Asia/Tokyo'")) + " * 2 = 4"
+    assert convert(cel, dialect=dialect) == want
+
+    first = {"postgresql": "$1", "duckdb": "$1", "bigquery": "@p1"}.get(name, "?")
+    rest = {"postgresql": "$2 = $3", "duckdb": "$2 = $3", "bigquery": "@p2 = @p3"}.get(
+        name, "? = ?"
+    )
+    result = convert_parameterized(cel, dialect=dialect)
+    assert result.sql == _operand(name, accessor, zone_form.format(tz=first)) + f" * {rest}"
+    assert result.parameters == ["Asia/Tokyo", 2, 4]
+
+
+@pytest.mark.parametrize("name", list(DIALECTS))
+def test_accessor_parentheses_are_not_doubled(name: str) -> None:
+    """Parentheses written in the CEL source are kept, and none are added."""
+    dialect = DIALECTS[name][0]
+    month = DIALECTS[name][2]["getMonth"]
+    assert month is not None
+    assert convert("(ts.getMonth()) * 2 == 4", dialect=dialect) == (
+        f"({month.format('ts')}) * 2 = 4"
+    )
+
+
+@pytest.mark.parametrize("name", list(DIALECTS))
+def test_accessor_beside_a_comparison_has_no_parentheses(name: str) -> None:
+    dialect = DIALECTS[name][0]
+    month = DIALECTS[name][2]["getMonth"]
+    assert month is not None
+    assert convert("ts.getMonth() == 2", dialect=dialect) == f"{month.format('ts')} = 2"
