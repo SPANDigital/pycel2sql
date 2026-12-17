@@ -70,6 +70,15 @@ class PostgresDialect(Dialect):
 
     # --- Type Casting ---
 
+    def write_bool_to_int_cast(
+        self, w: StringIO, cel_type_name: str, write_expr: WriteFunc
+    ) -> None:
+        # PostgreSQL casts boolean to integer but not to bigint ("cannot cast
+        # type boolean to bigint"). The result is 0 or 1, so INTEGER loses nothing.
+        w.write("CAST(")
+        write_expr()
+        w.write(" AS INTEGER)")
+
     def write_cast_to_numeric(self, w: StringIO, write_expr: WriteFunc) -> None:
         write_expr()
         w.write("::numeric")
