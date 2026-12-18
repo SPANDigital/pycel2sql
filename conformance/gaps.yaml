@@ -91,3 +91,83 @@
     Text only. birthday + INTERVAL (1) MONTH > DATE('2000-01-01') is emitted where the suite
     expects INTERVAL 1 MONTH without parentheses. Rows and values match on DuckDB 1.4.4, 1.4.5,
     1.5.6 and 2.0.0.
+
+- id: json/json_array_objects_number_comparison
+  dialects: [postgresql, duckdb, bigquery]
+  reason: >-
+    Real defect. The field of the comprehension element is compared uncast where SPEC.md "JSON numbers" requires the numeric cast: v->>'qty' > 5 is emitted. PostgreSQL 16.12 and 17.8 fails (operator does not exist: text > integer); DuckDB 1.4.4 fails (Cannot compare values of type VARCHAR and type INTEGER_LITERAL); BigQuery has no STRING > INT64 (not executed).
+
+- id: json/json_array_objects_number_comparison
+  dialects: [mysql, sqlite, spark]
+  reason: >-
+    Text only, same defect: the field is compared uncast (v.value->>'$.qty' > 5, json_extract(v.value, '$.qty') > 5, get_json_object(v, '$.qty') > 5). MySQL compares a string with a number as numbers and SQLite's json_extract returns an integer; rows match on MySQL 8.0.46 and 8.4.13 and SQLite 3.53.1. Spark casts the string for the comparison (not executed).
+
+- id: json/json_array_objects_number_comparison_json_column
+  dialects: [postgresql, duckdb, bigquery]
+  reason: >-
+    Real defect. The field of the comprehension element is compared uncast where SPEC.md "JSON numbers" requires the numeric cast: v->>'qty' > 5 is emitted. PostgreSQL 16.12 and 17.8 fails (operator does not exist: text > integer); DuckDB 1.4.4 fails (Cannot compare values of type VARCHAR and type INTEGER_LITERAL); BigQuery has no STRING > INT64 (not executed).
+
+- id: json/json_array_objects_number_comparison_json_column
+  dialects: [mysql, sqlite, spark]
+  reason: >-
+    Text only, same defect: the field is compared uncast (v.value->>'$.qty' > 5, json_extract(v.value, '$.qty') > 5, get_json_object(v, '$.qty') > 5). MySQL compares a string with a number as numbers and SQLite's json_extract returns an integer; rows match on MySQL 8.0.46 and 8.4.13 and SQLite 3.53.1. Spark casts the string for the comparison (not executed).
+
+- id: json/json_array_objects_number_arithmetic
+  dialects: [postgresql, duckdb, bigquery]
+  reason: >-
+    Real defect. The field of the comprehension element is left as JSON text where SPEC.md "JSON numbers" requires the numeric cast, parenthesised as an operand of *: v->>'qty' * 1.5 is emitted. PostgreSQL 16.12 and 17.8 parses it as v->>('qty' * 1.5) and fails (invalid input syntax for type numeric: "qty"); DuckDB 1.4.4 fails (no function matches '*(VARCHAR, DECIMAL(2,1))'); BigQuery has no STRING * FLOAT64 (not executed).
+
+- id: json/json_array_objects_number_arithmetic
+  dialects: [mysql, sqlite, spark]
+  reason: >-
+    Text only, same defect: the field is emitted uncast and without the parentheses (v.value->>'$.qty' * 1.5, json_extract(v.value, '$.qty') * 1.5, get_json_object(v, '$.qty') * 1.5). MySQL and SQLite convert the text to a number for *; rows match on MySQL 8.0.46 and 8.4.13 and SQLite 3.53.1. Spark casts a string operand of arithmetic to double (not executed).
+
+- id: json/json_array_objects_number_arithmetic_json_column
+  dialects: [postgresql, duckdb, bigquery]
+  reason: >-
+    Real defect. The field of the comprehension element is left as JSON text where SPEC.md "JSON numbers" requires the numeric cast, parenthesised as an operand of *: v->>'qty' * 1.5 is emitted. PostgreSQL 16.12 and 17.8 parses it as v->>('qty' * 1.5) and fails (invalid input syntax for type numeric: "qty"); DuckDB 1.4.4 fails (no function matches '*(VARCHAR, DECIMAL(2,1))'); BigQuery has no STRING * FLOAT64 (not executed).
+
+- id: json/json_array_objects_number_arithmetic_json_column
+  dialects: [mysql, sqlite, spark]
+  reason: >-
+    Text only, same defect: the field is emitted uncast and without the parentheses (v.value->>'$.qty' * 1.5, json_extract(v.value, '$.qty') * 1.5, get_json_object(v, '$.qty') * 1.5). MySQL and SQLite convert the text to a number for *; rows match on MySQL 8.0.46 and 8.4.13 and SQLite 3.53.1. Spark casts a string operand of arithmetic to double (not executed).
+
+- id: json/json_dyn_list_objects_number_comparison
+  dialects: [postgresql, duckdb, bigquery]
+  reason: >-
+    Real defect. The field of the comprehension element is compared uncast where SPEC.md "JSON numbers" requires the numeric cast: v->>'qty' > 5 is emitted. PostgreSQL 16.12 and 17.8 fails (operator does not exist: text > integer); DuckDB 1.4.4 fails (Cannot compare values of type VARCHAR and type INTEGER_LITERAL); BigQuery has no STRING > INT64 (not executed).
+
+- id: json/json_dyn_list_objects_number_comparison
+  dialects: [mysql, sqlite, spark]
+  reason: >-
+    Text only, same defect: the field is compared uncast (v.value->>'$.qty' > 5, json_extract(v.value, '$.qty') > 5, get_json_object(v, '$.qty') > 5). MySQL compares a string with a number as numbers and SQLite's json_extract returns an integer; rows match on MySQL 8.0.46 and 8.4.13 and SQLite 3.53.1. Spark casts the string for the comparison (not executed).
+
+- id: json/json_dyn_list_objects_number_comparison_json_column
+  dialects: [postgresql, duckdb, bigquery]
+  reason: >-
+    Real defect. The field of the comprehension element is compared uncast where SPEC.md "JSON numbers" requires the numeric cast: v->>'qty' > 5 is emitted. PostgreSQL 16.12 and 17.8 fails (operator does not exist: text > integer); DuckDB 1.4.4 fails (Cannot compare values of type VARCHAR and type INTEGER_LITERAL); BigQuery has no STRING > INT64 (not executed).
+
+- id: json/json_dyn_list_objects_number_comparison_json_column
+  dialects: [mysql, sqlite, spark]
+  reason: >-
+    Text only, same defect: the field is compared uncast (v.value->>'$.qty' > 5, json_extract(v.value, '$.qty') > 5, get_json_object(v, '$.qty') > 5). MySQL compares a string with a number as numbers and SQLite's json_extract returns an integer; rows match on MySQL 8.0.46 and 8.4.13 and SQLite 3.53.1. Spark casts the string for the comparison (not executed).
+
+- id: json/json_dyn_list_objects_number_arithmetic
+  dialects: [postgresql, duckdb, bigquery]
+  reason: >-
+    Real defect. The field of the comprehension element is left as JSON text where SPEC.md "JSON numbers" requires the numeric cast, parenthesised as an operand of *: v->>'qty' * 1.5 is emitted. PostgreSQL 16.12 and 17.8 parses it as v->>('qty' * 1.5) and fails (invalid input syntax for type numeric: "qty"); DuckDB 1.4.4 fails (no function matches '*(VARCHAR, DECIMAL(2,1))'); BigQuery has no STRING * FLOAT64 (not executed).
+
+- id: json/json_dyn_list_objects_number_arithmetic
+  dialects: [mysql, sqlite, spark]
+  reason: >-
+    Text only, same defect: the field is emitted uncast and without the parentheses (v.value->>'$.qty' * 1.5, json_extract(v.value, '$.qty') * 1.5, get_json_object(v, '$.qty') * 1.5). MySQL and SQLite convert the text to a number for *; rows match on MySQL 8.0.46 and 8.4.13 and SQLite 3.53.1. Spark casts a string operand of arithmetic to double (not executed).
+
+- id: json/json_dyn_list_objects_number_arithmetic_json_column
+  dialects: [postgresql, duckdb, bigquery]
+  reason: >-
+    Real defect. The field of the comprehension element is left as JSON text where SPEC.md "JSON numbers" requires the numeric cast, parenthesised as an operand of *: v->>'qty' * 1.5 is emitted. PostgreSQL 16.12 and 17.8 parses it as v->>('qty' * 1.5) and fails (invalid input syntax for type numeric: "qty"); DuckDB 1.4.4 fails (no function matches '*(VARCHAR, DECIMAL(2,1))'); BigQuery has no STRING * FLOAT64 (not executed).
+
+- id: json/json_dyn_list_objects_number_arithmetic_json_column
+  dialects: [mysql, sqlite, spark]
+  reason: >-
+    Text only, same defect: the field is emitted uncast and without the parentheses (v.value->>'$.qty' * 1.5, json_extract(v.value, '$.qty') * 1.5, get_json_object(v, '$.qty') * 1.5). MySQL and SQLite convert the text to a number for *; rows match on MySQL 8.0.46 and 8.4.13 and SQLite 3.53.1. Spark casts a string operand of arithmetic to double (not executed).
