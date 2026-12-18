@@ -25,8 +25,8 @@
 # 8.4.13, SQLite 3.53.1 and DuckDB 1.4.4, 1.4.5, 1.5.6 and 2.0.0; they still
 # match. (Every entry the v0.4.0 sync added has since been fixed and removed, and so has every
 # entry the v0.5.0 sync added except the BigQuery COALESCE of
-# json/json_int_compared_with_expression, and every entry the v0.6.0 and
-# v0.7.0 syncs added.)
+# json/json_int_compared_with_expression, and every entry the v0.6.0,
+# v0.7.0 and v0.8.0 syncs added.)
 # "Rows match" means the SQL this library generates selected
 # the ids the case lists on each of those versions, and "values match" that
 # SELECT id, (<generated SQL>) and SELECT id, (<suite SQL>) gave the same value

@@ -3,8 +3,9 @@ where the suite does not assert it (see tests/integration/
 test_json_values_comprehensions.py for execution):
 
 - JSON numbers: ``json_variables`` given as a mapping to the value type; a
-  double or uint value; a JSON number under ``* /`` and unary minus, where the
-  ``(x) + 0`` form of MySQL, SQLite and Spark needs parentheses.
+  double or uint value; a JSON number under ``* /`` and unary minus, which is
+  parenthesized on every dialect (since the v0.8.0 sync; MySQL, SQLite and
+  Spark need it for their ``(x) + 0`` form).
 - has() on a path of two or more keys of a JSON variable, and on a json (not
   jsonb) PostgreSQL column.
 - size() and comprehensions over a JSON array column.
@@ -74,11 +75,14 @@ class TestJsonNumbers:
     @pytest.mark.parametrize(
         ("dialect", "expected"),
         [
-            (PG, "(m->>'k')::numeric * 2 > -(m->>'k')::numeric"),
+            (PG, "((m->>'k')::numeric) * 2 > -((m->>'k')::numeric)"),
             (MY, "((m->>'$.k') + 0) * 2 > -((m->>'$.k') + 0)"),
             (SQ, "((json_extract(m, '$.k')) + 0) * 2 > -((json_extract(m, '$.k')) + 0)"),
-            (DU, "(m->>'k')::DOUBLE * 2 > -(m->>'k')::DOUBLE"),
-            (BQ, "CAST(JSON_VALUE(m, '$.k') AS FLOAT64) * 2 > -CAST(JSON_VALUE(m, '$.k') AS FLOAT64)"),
+            (DU, "((m->>'k')::DOUBLE) * 2 > -((m->>'k')::DOUBLE)"),
+            (
+                BQ,
+                "(CAST(JSON_VALUE(m, '$.k') AS FLOAT64)) * 2 > -(CAST(JSON_VALUE(m, '$.k') AS FLOAT64))",
+            ),
             (SP, "((get_json_object(m, '$.k')) + 0) * 2 > -((get_json_object(m, '$.k')) + 0)"),
         ],
     )

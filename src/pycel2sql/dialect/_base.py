@@ -179,13 +179,6 @@ class Dialect(ABC):
 
         self.write_cast_to_numeric(w, write_parenthesized)
 
-    def json_number_binds_as_addition(self) -> bool:
-        """Whether ``write_json_number`` is an addition (``(x) + 0``), which an
-        operand of ``*``, ``/`` or unary minus must parenthesize. Default:
-        False. MySQL, SQLite and Spark, whose numeric cast is ``+ 0``, return
-        True."""
-        return False
-
     def write_type_name(self, w: StringIO, cel_type_name: str) -> None:
         """Default: look up ``TYPE_MAP``, falling back to the upper-cased CEL name."""
         w.write(self.TYPE_MAP.get(cel_type_name, cel_type_name.upper()))

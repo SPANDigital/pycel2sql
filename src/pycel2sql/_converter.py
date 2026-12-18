@@ -444,37 +444,20 @@ class Converter(Interpreter[Token, None]):
                 f"unknown relation operator: {op_name}",
             )
 
-        # Check if this is a JSON text extraction needing numeric cast
-        # Only apply numeric cast when the other operand is numeric (not string)
-        if op_name in ("relation_lt", "relation_le", "relation_gt", "relation_ge",
-                        "relation_eq", "relation_ne"):
-            rhs_is_numeric = self._is_numeric_literal(rhs)
-            lhs_is_numeric = self._is_numeric_literal(lhs)
-            if self._is_json_text_extraction(lhs) and rhs_is_numeric:
-                def write_lhs_paren() -> None:
-                    self._w.write("(")
-                    self._visit_child(lhs)
-                    self._w.write(")")
-
-                self._dialect.write_cast_to_numeric(self._w, write_lhs_paren)
-                self._w.write(f" {sql_op} ")
-                self._visit_child(rhs)
-                return
-            if self._is_json_text_extraction(rhs) and lhs_is_numeric:
-                self._visit_child(lhs)
-                self._w.write(f" {sql_op} ")
-
-                def write_rhs_paren() -> None:
-                    self._w.write("(")
-                    self._visit_child(rhs)
-                    self._w.write(")")
-
-                self._dialect.write_cast_to_numeric(self._w, write_rhs_paren)
-                return
-
-        self._write_comparison_operand(lhs, rhs, bare_json=whole)
+        # A JSON value read as text (a field of a JSON column or of an element
+        # of a JSON list) compared with a number is a JSON number
+        # (SPEC.md, "JSON numbers"): the other operand says that it is one.
+        lhs_number = self._is_json_text_access(lhs) and self._says_number(rhs)
+        rhs_number = self._is_json_text_access(rhs) and self._says_number(lhs)
+        if lhs_number:
+            self._write_as_json_number(lhs)
+        else:
+            self._write_comparison_operand(lhs, rhs, bare_json=whole)
         self._w.write(f" {sql_op} ")
-        self._write_comparison_operand(rhs, lhs, bare_json=False)
+        if rhs_number:
+            self._write_as_json_number(rhs)
+        else:
+            self._write_comparison_operand(rhs, lhs, bare_json=False)
 
     def _write_comparison_operand(self, tree: Branch, other: Branch, *, bare_json: bool) -> None:
         """Write one operand of a comparison whose other operand is ``other``.
@@ -739,17 +722,17 @@ class Converter(Interpreter[Token, None]):
                     lambda: self._write_concat_right_operand(rhs),
                 )
                 return
-            self._visit_arithmetic_operand(lhs)
+            self._visit_arithmetic_operand(lhs, other=rhs)
             self._w.write(" + ")
-            self._visit_arithmetic_operand(rhs)
+            self._visit_arithmetic_operand(rhs, other=lhs)
         elif op_name == "addition_sub":
             # Check for timestamp arithmetic
             if self._is_timestamp_or_duration_context(lhs, rhs):
                 self._write_temporal_arithmetic("-", lhs, rhs)
                 return
-            self._visit_arithmetic_operand(lhs)
+            self._visit_arithmetic_operand(lhs, other=rhs)
             self._w.write(" - ")
-            self._visit_arithmetic_operand(rhs)
+            self._visit_arithmetic_operand(rhs, other=lhs)
         else:
             raise UnsupportedExpressionError(
                 "unsupported addition operator",
@@ -2177,24 +2160,36 @@ class Converter(Interpreter[Token, None]):
             and str(node.children[1]) in self._ACCESSOR_PARTS
         )
 
-    def _visit_arithmetic_operand(self, tree: Branch, *, tight: bool = False) -> None:
+    def _visit_arithmetic_operand(
+        self, tree: Branch, *, tight: bool = False, other: Branch | None = None
+    ) -> None:
         """Visit an operand of ``+ - * /`` or unary minus.
 
         A timestamp accessor whose SQL is more than one term gets parentheses,
         so ``x.getMonth() * 2`` is ``(EXTRACT(MONTH FROM x) - 1) * 2``.
         ``tight`` is True for an operand of ``* /`` or unary minus, which bind
-        more tightly than ``+``: a JSON number written ``(j->>'$.k') + 0``
-        is parenthesized there, so ``m.k * 2`` is not ``(j->>'$.k') + 0 * 2``.
+        more tightly than ``+``; ``other`` is the other operand of ``+ -``.
+
+        A JSON value read as text is a JSON number as an operand of ``* /``
+        or unary minus, which CEL defines only for numbers, and as an operand
+        of ``+ -`` whose other operand says it is a number (``_says_number``).
+        A JSON number is parenthesized as an operand of ``* /`` or unary
+        minus on every dialect (SPEC.md, "JSON numbers"), so ``m.k * 2`` is
+        ``((m->>'k')::numeric) * 2`` and never ``(m->>'$.k') + 0 * 2``.
         """
         node = self._unwrap_precedence(tree)
-        if (
-            tight
-            and self._dialect.json_number_binds_as_addition()
-            and self._is_json_number_access(node)
-        ):
-            self._w.write("(")
-            self._visit_child(tree)
-            self._w.write(")")
+        as_number = self._is_json_text_access(node) and (
+            tight or (other is not None and self._says_number(other))
+        )
+        if as_number or self._is_json_number_access(node):
+            if tight:
+                self._w.write("(")
+            if as_number:
+                self._write_as_json_number(tree)
+            else:
+                self._visit_child(tree)
+            if tight:
+                self._w.write(")")
             return
         if isinstance(node, Tree) and self._is_accessor_call(node):
             args = _children(node.children[2] if len(node.children) > 2 else None)
@@ -2610,6 +2605,51 @@ class Converter(Interpreter[Token, None]):
     def _is_json_number(self, root: str, parts: list[str]) -> bool:
         return self._json_value_type(root, parts) in ("int", "uint", "double")
 
+    def _is_json_text_access(self, tree: Branch) -> bool:
+        """True if ``tree`` is a JSON value of CEL type ``dyn`` read as text:
+        a field of a JSON column, or of the iteration variable of a
+        comprehension over a JSON list of objects. Not a value of a JSON
+        variable: that is a number only where its declared value type says so
+        (``_is_json_number_access``)."""
+        if self._json_access_steps(tree) == 0:
+            return False
+        node = self._unwrap_precedence(tree)
+        assert isinstance(node, Tree)
+        root = self._get_root_ident(self._collect_json_chain(node)[0])
+        return not (
+            root is not None
+            and not self._is_comprehension_var(root)
+            and self._is_json_variable_root(root)
+        )
+
+    def _write_as_json_number(self, tree: Branch) -> None:
+        """Write the JSON value read as text ``tree`` as a number
+        (``write_json_number``): ``(i->>'qty')::numeric``."""
+        self._dialect.write_json_number(self._w, lambda: self._visit_child(tree))
+
+    def _says_number(self, tree: Branch) -> bool:
+        """True if ``tree`` is a number to CEL whatever its operands: a
+        numeric literal, a JSON number, a product, quotient, remainder or
+        negation (CEL defines those only for numbers), or a sum or
+        difference with an operand that is one. A JSON value compared with
+        it, or added to it, is a JSON number (SPEC.md, "JSON numbers")."""
+        node = self._unwrap(tree)
+        if self._is_numeric_literal(node) or self._is_json_number_access(node):
+            return True
+        if not isinstance(node, Tree) or len(node.children) != 2:
+            return False
+        if node.data in ("multiplication", "unary"):
+            op = node.children[0]
+            return isinstance(op, Tree) and op.data in (
+                "multiplication_mul", "multiplication_div", "multiplication_mod", "unary_neg",
+            )
+        if node.data == "addition":
+            op = node.children[0]
+            if not isinstance(op, Tree) or op.data not in ("addition_add", "addition_sub"):
+                return False
+            return self._says_number(op.children[0]) or self._says_number(node.children[1])
+        return False
+
     def _json_array_source(
         self, tree: Branch, *, require_list: bool = False
     ) -> tuple[Callable[[bool], None], bool] | None:
@@ -2742,18 +2782,6 @@ class Converter(Interpreter[Token, None]):
             self._visit_child(root_node)
         else:
             self._w.write(str(root_node))
-
-    def _is_json_text_extraction(self, tree: Branch) -> bool:
-        """Check if a tree represents a JSON text extraction (->>)."""
-        node = tree
-        while isinstance(node, Tree) and node.data in (
-            "expr", "conditionalor", "conditionaland", "relation",
-            "addition", "multiplication", "unary", "member", "primary",
-        ) and len(node.children) == 1:
-            node = node.children[0]
-        if not isinstance(node, Tree) or node.data != "member_dot":
-            return False
-        return self._is_nested_json_field(node)
 
     # ---- Schema helpers ----
 
