@@ -91,3 +91,35 @@
     Text only. birthday + INTERVAL (1) MONTH > DATE('2000-01-01') is emitted where the suite
     expects INTERVAL 1 MONTH without parentheses. Rows and values match on DuckDB 1.4.4, 1.4.5,
     1.5.6 and 2.0.0.
+
+# Added by the v0.7.0 sync.
+
+- id: strings/index_of_negative_offset
+  reason: >-
+    Real defect. name.indexOf("a", -1) converts (to a SUBSTRING/position expression with the
+    offset -1) where the suite expects the conversion to fail with invalid-arguments on every
+    dialect: a negative offset is out of range in CEL.
+
+- id: json/json_dyn_list_objects_exists
+  reason: >-
+    Real defect. The elements of a dyn list reached through a JSON column are read as text
+    (jsonb_array_elements_text, COLUMNS(value TEXT PATH '$'), CAST(... AS VARCHAR[]),
+    JSON_VALUE_ARRAY) and a field of an element is emitted as a column reference (v.color,
+    v.value.color) instead of a JSON field access. SQLite: "no such column: v.value.color";
+    DuckDB 1.4.5: 'Referenced table "v" not found'. BigQuery and Spark not executed; v.color on
+    a STRING element is an error there too.
+
+- id: json/json_dyn_list_objects_exists_json_column
+  reason: >-
+    Real defect, as json/json_dyn_list_objects_exists, on the json column product.attributes.
+
+- id: json/json_dyn_list_objects_has_nested
+  reason: >-
+    Real defect, as json/json_dyn_list_objects_exists: has(v.sku.code) on an element is emitted
+    as v.sku.code IS NOT NULL (v.value.sku.code on MySQL and SQLite). SQLite: 'near ".": syntax
+    error'; DuckDB 1.4.5: 'Referenced table "v" not found'.
+
+- id: json/json_dyn_list_objects_has_nested_json_column
+  reason: >-
+    Real defect, as json/json_dyn_list_objects_has_nested, on the json column
+    product.attributes.
