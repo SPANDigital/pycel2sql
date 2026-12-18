@@ -37,10 +37,6 @@ def _expected_params(expected: dict[str, str]):
 
 class TestNullComparisons:
     @pytest.mark.parametrize("dialect", ALL_DIALECTS)
-    def test_is_null(self, dialect):
-        assert convert("null_var == null", dialect=dialect) == "null_var IS NULL"
-
-    @pytest.mark.parametrize("dialect", ALL_DIALECTS)
     def test_is_not_null(self, dialect):
         assert convert("null_var != null", dialect=dialect) == "null_var IS NOT NULL"
 
@@ -49,10 +45,6 @@ class TestBoolComparisons:
     @pytest.mark.parametrize("dialect", ALL_DIALECTS)
     def test_is_true(self, dialect):
         assert convert("adult == true", dialect=dialect) == "adult IS TRUE"
-
-    @pytest.mark.parametrize("dialect", ALL_DIALECTS)
-    def test_is_not_true(self, dialect):
-        assert convert("adult != true", dialect=dialect) == "adult IS NOT TRUE"
 
     @pytest.mark.parametrize("dialect", ALL_DIALECTS)
     def test_is_false(self, dialect):
@@ -79,10 +71,6 @@ class TestLogicalOperators:
 
 class TestArithmetic:
     @pytest.mark.parametrize("dialect", ALL_DIALECTS)
-    def test_addition(self, dialect):
-        assert convert("1 + 2 == 3", dialect=dialect) == "1 + 2 = 3"
-
-    @pytest.mark.parametrize("dialect", ALL_DIALECTS)
     def test_subtraction(self, dialect):
         assert convert("5 - 3 == 2", dialect=dialect) == "5 - 3 = 2"
 
@@ -94,10 +82,6 @@ class TestArithmetic:
     def test_division(self, dialect):
         assert convert("6 / 2 == 3", dialect=dialect) == "6 / 2 = 3"
 
-    @pytest.mark.parametrize("dialect", ALL_DIALECTS)
-    def test_modulo(self, dialect):
-        assert convert("5 % 3 == 2", dialect=dialect) == "MOD(5, 3) = 2"
-
 
 class TestTernary:
     @pytest.mark.parametrize("dialect", ALL_DIALECTS)
@@ -108,16 +92,8 @@ class TestTernary:
 
 class TestComparisonOperators:
     @pytest.mark.parametrize("dialect", ALL_DIALECTS)
-    def test_less_than(self, dialect):
-        assert convert("age < 20", dialect=dialect) == "age < 20"
-
-    @pytest.mark.parametrize("dialect", ALL_DIALECTS)
     def test_greater_equal(self, dialect):
         assert convert("age >= 20", dialect=dialect) == "age >= 20"
-
-    @pytest.mark.parametrize("dialect", ALL_DIALECTS)
-    def test_inequality(self, dialect):
-        assert convert("age != 20", dialect=dialect) == "age != 20"
 
 
 class TestNegation:

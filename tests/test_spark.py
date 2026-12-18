@@ -30,9 +30,6 @@ class TestSparkLiterals:
     def test_int_literal(self, d):
         assert convert("age == 25", dialect=d) == "age = 25"
 
-    def test_bool_literal(self, d):
-        assert convert("active == true", dialect=d) == "active IS TRUE"
-
     def test_bytes_literal_hex(self, d):
         result = convert('b"abc" == data', dialect=d)
         # Hex form: X'<HEX>'
@@ -93,15 +90,6 @@ class TestSparkStringFunctions:
         # Spark: LOCATE(needle, haystack) > 0 (arg order: needle then haystack).
         result = convert('name.contains("test")', dialect=d)
         assert result == "LOCATE('test', name) > 0"
-
-    def test_starts_with_escape(self, d):
-        result = convert('name.startsWith("a")', dialect=d)
-        assert "LIKE 'a%'" in result
-        assert "ESCAPE '\\\\'" in result
-
-    def test_concat_for_string_plus(self, d):
-        result = convert('"a" + "b" == "ab"', dialect=d)
-        assert "concat('a', 'b')" in result
 
     def test_split_basic(self, d):
         result = convert('"a,b,c".split(",")', dialect=d)

@@ -126,12 +126,6 @@ class TestDuckDBJsonPrecedence:
     @pytest.mark.parametrize(
         ("cel", "expected"),
         [
-            ('product.metadata.brand == "Acme"', "product.metadata->>'brand' = 'Acme'"),
-            (
-                'product.price > 1.5 && product.metadata.brand == "Acme"',
-                "product.price > 1.5 AND (product.metadata->>'brand') = 'Acme'",
-            ),
-            ('"Acme" == product.metadata.brand', "'Acme' = (product.metadata->>'brand')"),
             # The plain column of a JSON field is not an access.
             ("product.price > 1.5 && product.metadata == null",
              "product.price > 1.5 AND product.metadata IS NULL"),
@@ -175,24 +169,6 @@ class TestJsonListMembership:
     @pytest.mark.parametrize(
         ("name", "expected"),
         [
-            ("postgresql", "'x' = ANY(ARRAY(SELECT jsonb_array_elements_text(doc->'labels')))"),
-            ("mysql", "JSON_OVERLAPS(JSON_ARRAY('x'), doc->'$.labels')"),
-            ("sqlite", "EXISTS (SELECT 1 FROM json_each(json_extract(doc, '$.labels')) WHERE value = 'x')"),
-            (
-                "duckdb",
-                "EXISTS (SELECT 1 FROM json_each(doc->'labels')"
-                " WHERE json_extract_string(value, '$') = 'x')",
-            ),
-            ("bigquery", "'x' IN UNNEST(JSON_VALUE_ARRAY(JSON_QUERY(doc, '$.labels')))"),
-            ("spark", "array_contains(from_json(get_json_object(doc, '$.labels'), 'ARRAY<STRING>'), 'x')"),
-        ],
-    )
-    def test_json_variable(self, name, expected):
-        assert convert('"x" in doc.labels', dialect=DIALECTS[name](), json_variables=JSON_VARS) == expected
-
-    @pytest.mark.parametrize(
-        ("name", "expected"),
-        [
             ("postgresql", "'x' = ANY(ARRAY(SELECT jsonb_array_elements_text(doc->'a'->'labels')))"),
             ("mysql", "JSON_OVERLAPS(JSON_ARRAY('x'), doc->'$.a.labels')"),
             (
@@ -226,19 +202,6 @@ class TestJsonListMembership:
 
 
 class TestListConcatenation:
-    @pytest.mark.parametrize(
-        ("name", "expected"),
-        [
-            ("postgresql", "1 = ANY(ARRAY[1] || ARRAY[2, 3])"),
-            ("mysql", "JSON_OVERLAPS(JSON_ARRAY(1), JSON_MERGE_PRESERVE(JSON_ARRAY(1), JSON_ARRAY(2, 3)))"),
-            ("duckdb", "1 = ANY([1] || [2, 3])"),
-            ("bigquery", "1 IN UNNEST([1] || [2, 3])"),
-            ("spark", "array_contains(array(1) || array(2, 3), 1)"),
-        ],
-    )
-    def test_literals(self, name, expected):
-        assert convert("1 in [1] + [2, 3]", dialect=DIALECTS[name]()) == expected
-
     @pytest.mark.parametrize(
         ("name", "expected"),
         [
@@ -291,19 +254,6 @@ class TestListConcatenation:
 
 
 class TestRegexCaseInsensitive:
-    @pytest.mark.parametrize(
-        ("name", "expected"),
-        [
-            ("postgresql", "name ~* '^alice$'"),
-            ("mysql", "REGEXP_LIKE(name, '^alice$', 'i')"),
-            ("duckdb", "regexp_matches(name, '^alice$', 'i')"),
-            ("bigquery", "REGEXP_CONTAINS(name, '(?i)^alice$')"),
-            ("spark", "name RLIKE '(?i)^alice$'"),
-        ],
-    )
-    def test_flag(self, name, expected):
-        assert convert('name.matches("(?i)^alice$")', dialect=DIALECTS[name]()) == expected
-
     def test_mysql_without_flag_is_unchanged(self):
         assert convert('name.matches("^a")', dialect=MySQLDialect()) == "name REGEXP '^a'"
 

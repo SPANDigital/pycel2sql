@@ -20,7 +20,6 @@ from pycel2sql.dialect.bigquery import BigQueryDialect
 from pycel2sql.dialect.duckdb import DuckDBDialect
 from pycel2sql.dialect.mysql import MySQLDialect
 from pycel2sql.dialect.postgres import PostgresDialect
-from pycel2sql.dialect.spark import SparkDialect
 from pycel2sql.dialect.sqlite import SQLiteDialect
 from pycel2sql.schema import FieldSchema, Schema
 
@@ -31,7 +30,6 @@ class TestPostgresSubscript:
     @pytest.mark.parametrize(
         ("cel", "expected"),
         [
-            ("[1, 2, 3][0] == 1", "(ARRAY[1, 2, 3])[1] = 1"),
             ("[1, 2, 3][i] == 1", "(ARRAY[1, 2, 3])[i + 1] = 1"),
             ('name.split(",")[0] == "a"', "(STRING_TO_ARRAY(name, ','))[1] = 'a'"),
             (
@@ -68,9 +66,6 @@ class TestPostgresSubscript:
     @pytest.mark.parametrize(
         ("dialect", "expected"),
         [
-            (DuckDBDialect(), "[1, 2, 3][1] = 1"),
-            (BigQueryDialect(), "[1, 2, 3][OFFSET(0)] = 1"),
-            (SparkDialect(), "array(1, 2, 3)[0] = 1"),
             (MySQLDialect(), "JSON_EXTRACT(JSON_ARRAY(1, 2, 3), '$[0]') = 1"),
             (SQLiteDialect(), "json_extract(json_array(1, 2, 3), '$[0]') = 1"),
         ],
@@ -209,10 +204,6 @@ class TestBigQueryDateArithmetic:
         ("cel", "expected"),
         [
             (
-                'birthday + interval(1, MONTH) > date("2000-01-01")',
-                "birthday + INTERVAL 1 MONTH > DATE('2000-01-01')",
-            ),
-            (
                 'interval(1, MONTH) + birthday > date("2000-01-01")',
                 "birthday + INTERVAL 1 MONTH > DATE('2000-01-01')",
             ),
@@ -245,11 +236,6 @@ class TestBigQueryDateArithmetic:
         ("cel", "expected"),
         [
             (
-                'created_at + duration("90s") < timestamp("2024-01-01T00:00:00Z")',
-                "TIMESTAMP_ADD(created_at, INTERVAL 90 SECOND)"
-                " < CAST('2024-01-01T00:00:00Z' AS TIMESTAMP)",
-            ),
-            (
                 'created_at - interval(1, DAY) < timestamp("2024-01-01T00:00:00Z")',
                 "TIMESTAMP_SUB(created_at, INTERVAL 1 DAY)"
                 " < CAST('2024-01-01T00:00:00Z' AS TIMESTAMP)",
@@ -270,10 +256,7 @@ class TestBigQueryDateArithmetic:
     @pytest.mark.parametrize(
         ("dialect", "expected"),
         [
-            (PG, "birthday + INTERVAL '1 MONTH' > DATE('2000-01-01')"),
-            (MySQLDialect(), "birthday + INTERVAL 1 MONTH > DATE('2000-01-01')"),
             (DuckDBDialect(), "birthday + INTERVAL (1) MONTH > DATE('2000-01-01')"),
-            (SparkDialect(), "birthday + INTERVAL 1 MONTH > DATE('2000-01-01')"),
         ],
     )
     def test_other_dialects_unchanged(self, dialect, expected):

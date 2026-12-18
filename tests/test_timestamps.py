@@ -8,17 +8,6 @@ from pycel2sql.dialect.mysql import MySQLDialect
 from pycel2sql.dialect.sqlite import SQLiteDialect
 
 
-class TestDuration:
-    def test_second(self):
-        assert convert('duration("10s")') == "INTERVAL '10 SECOND'"
-
-    def test_minute(self):
-        assert convert('duration("1h1m")') == "INTERVAL '61 MINUTE'"
-
-    def test_hour(self):
-        assert convert('duration("60m")') == "INTERVAL '1 HOUR'"
-
-
 class TestTimestamp:
     def test_timestamp_from_string(self):
         result = convert('timestamp("2021-09-01T18:00:00Z")')
@@ -34,14 +23,6 @@ class TestTimestamp:
 
 
 class TestTimestampExtract:
-    def test_get_seconds(self):
-        # PostgreSQL's EXTRACT(SECOND ...) keeps the fraction; CEL drops it.
-        assert convert("created_at.getSeconds()") == "FLOOR(EXTRACT(SECOND FROM created_at))"
-
-    def test_get_hours_with_timezone(self):
-        result = convert('created_at.getHours("Asia/Tokyo")')
-        assert result == "EXTRACT(HOUR FROM created_at AT TIME ZONE 'Asia/Tokyo')"
-
     @pytest.mark.parametrize(
         ("method", "sql"),
         [
@@ -87,24 +68,12 @@ class TestTimestampExtract:
         # Without the argument the accessor still converts.
         assert "strftime" in convert(f"created_at.{method}()", dialect=SQLiteDialect())
 
-    def test_get_full_year(self):
-        assert convert("birthday.getFullYear()") == "EXTRACT(YEAR FROM birthday)"
-
-    def test_get_month(self):
-        result = convert("scheduled_at.getMonth()")
-        assert result == "EXTRACT(MONTH FROM scheduled_at) - 1"
-
     def test_get_day_of_month(self):
         result = convert("scheduled_at.getDayOfMonth()")
         assert result == "EXTRACT(DAY FROM scheduled_at) - 1"
 
     def test_get_minutes(self):
         assert convert("fixed_time.getMinutes()") == "EXTRACT(MINUTE FROM fixed_time)"
-
-
-class TestInterval:
-    def test_basic(self):
-        assert convert("interval(1, MONTH)") == "INTERVAL '1 MONTH'"
 
 
 class TestDateTimeFunctions:

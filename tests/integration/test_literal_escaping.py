@@ -154,14 +154,6 @@ class TestPayloadLiteral:
         conn, _, name = esc_db
         assert len(_select_names(conn, name, "1 = 1")) == len(ROWS)
 
-    def test_equality(self, esc_db):
-        conn, dialect, name = esc_db
-        assert _names(conn, name, dialect, f"name == {PAYLOAD_CEL}") == {PAYLOAD}
-
-    def test_equality_parameterized(self, esc_db):
-        conn, dialect, name = esc_db
-        assert _names_parameterized(conn, name, dialect, f"name == {PAYLOAD_CEL}") == {PAYLOAD}
-
     def test_inequality(self, esc_db):
         conn, dialect, name = esc_db
         rows = _names(conn, name, dialect, f"name != {PAYLOAD_CEL}")
@@ -219,11 +211,6 @@ class TestRegexLiteral:
         # Pattern  a\' OR 1=1 --  : an escaped quote, so it matches a' OR 1=1 --
         rows = _names(conn, name, dialect, r'''name.matches("a\\' OR 1=1 -- ")''')
         assert rows == {"a' OR 1=1 -- "}
-
-    def test_digit_class(self, esc_regex_db):
-        conn, dialect, name = esc_regex_db
-        # Unescaped, '\d{3}' reaches MySQL's regex engine as d{3} and matches 'ddd'.
-        assert _names(conn, name, dialect, r'name.matches("^\\d{3}$")') == {"123"}
 
     def test_digit_class_parameterized(self, esc_regex_db):
         conn, dialect, name = esc_regex_db

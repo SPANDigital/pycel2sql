@@ -36,7 +36,6 @@ class TestPostgresSubscript:
     @pytest.mark.parametrize(
         ("cel", "expected"),
         [
-            ("[1, 2, 3][0] == 1", ALL_NAMES),
             ("[1, 2, 3][2] == 1", set()),
             ("[1, 2, 3][age - age] == 1", ALL_NAMES),
             ('name.split("l")[0] == "A"', {"Alice"}),

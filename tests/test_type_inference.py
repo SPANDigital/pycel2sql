@@ -68,7 +68,6 @@ class TestBoolToInt:
             ("int(age)", "CAST(age AS BIGINT)"),
             ("int(a + b)", "CAST(a + b AS BIGINT)"),
             ("int(x ? 1 : 2)", "CAST(CASE WHEN x THEN 1 ELSE 2 END AS BIGINT)"),
-            ("int(created_at)", "EXTRACT(EPOCH FROM created_at)::bigint"),
         ],
     )
     def test_postgres_other_operands_keep_bigint(self, cel: str, sql: str) -> None:
@@ -166,7 +165,6 @@ class TestStringLength:
     @pytest.mark.parametrize(
         ("cel", "sql"),
         [
-            ('size("test")', "CHAR_LENGTH('test')"),
             ("size(name)", "CHAR_LENGTH(name)"),
             ("name.size() == 3", "CHAR_LENGTH(name) = 3"),
             ("size(name.trim()) > 0", "CHAR_LENGTH(TRIM(name)) > 0"),

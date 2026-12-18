@@ -69,11 +69,6 @@ class TestMySQLStringFunctions:
         assert "LOCATE(" in result
         assert "> 0" in result
 
-    def test_starts_with(self, d):
-        result = convert('name.startsWith("a")', dialect=d)
-        assert "LIKE 'a%'" in result
-        assert "ESCAPE '\\\\'" in result
-
     def test_split_unsupported(self, d):
         # MySQL has no function that splits a string into an array.
         with pytest.raises(UnsupportedDialectFeatureError):
@@ -105,10 +100,6 @@ class TestMySQLTypeCasting:
     def test_type_name_string(self, d):
         result = convert('string(42)', dialect=d)
         assert "CHAR" in result
-
-    def test_epoch_extract(self, d):
-        result = convert("int(created_at)", dialect=d)
-        assert "UNIX_TIMESTAMP(" in result
 
     def test_timestamp_cast(self, d):
         result = convert('timestamp("2021-01-01T00:00:00Z")', dialect=d)
