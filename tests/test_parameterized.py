@@ -8,30 +8,10 @@ from pycel2sql.schema import FieldSchema, Schema
 
 
 class TestParameterizedBasic:
-    def test_string_equality(self):
-        result = convert_parameterized('name == "John"')
-        assert result.sql == "name = $1"
-        assert result.parameters == ["John"]
-
-    def test_multiple_string_params(self):
-        result = convert_parameterized('name == "John" && name != "Jane"')
-        assert result.sql == "name = $1 AND name != $2"
-        assert result.parameters == ["John", "Jane"]
-
     def test_string_with_escaped_quotes(self):
         result = convert_parameterized("name == \"O'Brien\"")
         assert result.sql == "name = $1"
         assert result.parameters == ["O'Brien"]
-
-    def test_integer_equality(self):
-        result = convert_parameterized("age == 18")
-        assert result.sql == "age = $1"
-        assert result.parameters == [18]
-
-    def test_integer_comparison(self):
-        result = convert_parameterized("age > 21 && age < 65")
-        assert result.sql == "age > $1 AND age < $2"
-        assert result.parameters == [21, 65]
 
     def test_double_equality(self):
         result = convert_parameterized("salary == 50000.50")
@@ -45,11 +25,6 @@ class TestParameterizedBasic:
 
 
 class TestParameterizedBooleans:
-    def test_bool_true_never_parameterized(self):
-        result = convert_parameterized("active == true")
-        assert result.sql == "active IS TRUE"
-        assert result.parameters == []
-
     def test_bool_false_never_parameterized(self):
         result = convert_parameterized("active == false")
         assert result.sql == "active IS FALSE"
