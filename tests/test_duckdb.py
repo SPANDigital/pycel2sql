@@ -19,9 +19,6 @@ class TestDuckDBLiterals:
     def test_int_literal(self, d):
         assert convert("age == 25", dialect=d) == "age = 25"
 
-    def test_bool_literal(self, d):
-        assert convert("active == true", dialect=d) == "active IS TRUE"
-
     def test_bytes_literal(self, d):
         result = convert('b"abc" == data', dialect=d)
         assert "\\x" in result
@@ -63,12 +60,6 @@ class TestDuckDBStringFunctions:
         result = convert('name.contains("test")', dialect=d)
         assert result == "CONTAINS(name, 'test')"
 
-    def test_starts_with(self, d):
-        result = convert('name.startsWith("a")', dialect=d)
-        assert "LIKE 'a%'" in result
-        assert "ESCAPE '\\'" in result
-        assert "ESCAPE E" not in result  # No E prefix
-
     def test_split(self, d):
         result = convert('"a,b,c".split(",")', dialect=d)
         assert "STRING_SPLIT(" in result
@@ -102,11 +93,6 @@ class TestDuckDBTypeCasting:
     def test_type_name_double(self, d):
         result = convert('double(42)', dialect=d)
         assert "DOUBLE" in result
-
-    def test_epoch_extract(self, d):
-        result = convert("int(created_at)", dialect=d)
-        assert "EXTRACT(EPOCH FROM" in result
-        assert "::BIGINT" in result
 
     def test_timestamp_cast(self, d):
         result = convert('timestamp("2021-01-01T00:00:00Z")', dialect=d)

@@ -3,6 +3,7 @@
 import pytest
 
 from pycel2sql import convert, convert_parameterized
+from pycel2sql._errors import UnsupportedDialectFeatureError
 from pycel2sql.dialect.mysql import MySQLDialect
 from pycel2sql.schema import FieldSchema, Schema
 
@@ -48,7 +49,7 @@ class TestMySQLArrays:
 
     def test_array_membership(self, d):
         result = convert("x in [1, 2, 3]", dialect=d)
-        assert "JSON_CONTAINS(" in result
+        assert result == "JSON_OVERLAPS(JSON_ARRAY(x), JSON_ARRAY(1, 2, 3))"
 
     def test_array_index_const(self, d):
         schemas = {"t": Schema([FieldSchema("arr", repeated=True)])}
@@ -68,15 +69,12 @@ class TestMySQLStringFunctions:
         assert "LOCATE(" in result
         assert "> 0" in result
 
-    def test_starts_with(self, d):
-        result = convert('name.startsWith("a")', dialect=d)
-        assert "LIKE 'a%'" in result
-        assert "ESCAPE '\\\\'" in result
-
-    def test_split(self, d):
-        # MySQL split is simplified
-        result = convert('"a,b,c".split(",")', dialect=d)
-        assert "JSON_ARRAY(" in result
+    def test_split_unsupported(self, d):
+        # MySQL has no function that splits a string into an array.
+        with pytest.raises(UnsupportedDialectFeatureError):
+            convert('"a,b,c".split(",")', dialect=d)
+        with pytest.raises(UnsupportedDialectFeatureError):
+            convert('name.split(",", 2)', dialect=d)
 
 
 class TestMySQLRegex:
@@ -103,10 +101,6 @@ class TestMySQLTypeCasting:
         result = convert('string(42)', dialect=d)
         assert "CHAR" in result
 
-    def test_epoch_extract(self, d):
-        result = convert("int(created_at)", dialect=d)
-        assert "UNIX_TIMESTAMP(" in result
-
     def test_timestamp_cast(self, d):
         result = convert('timestamp("2021-01-01T00:00:00Z")', dialect=d)
         assert "CAST(" in result
@@ -120,9 +114,8 @@ class TestMySQLTimestamps:
 
     def test_extract_dow(self, d):
         result = convert("created_at.getDayOfWeek()", dialect=d)
-        assert "DAYOFWEEK(" in result
-        assert "+ 5" in result
-        assert "% 7" in result
+        # CEL: 0 = Sunday. MySQL's DAYOFWEEK is 1 = Sunday.
+        assert result == "DAYOFWEEK(created_at) - 1"
 
 
 class TestMySQLJSON:
@@ -158,7 +151,7 @@ class TestMySQLComprehensions:
         assert result.startswith("(SELECT COUNT(*) FROM ")
         assert result.endswith(") > 0")
         assert "JSON_TABLE(" in result
-        assert "value AS x" in result
+        assert ") AS x WHERE x.value > 5)" in result
 
 
 class TestMySQLStruct:

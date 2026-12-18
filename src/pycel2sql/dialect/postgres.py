@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+from collections.abc import Callable
 from io import StringIO
 
 from pycel2sql._analysis_types import (
@@ -12,6 +14,9 @@ from pycel2sql._analysis_types import (
 )
 from pycel2sql._utils import convert_re2_to_posix, validate_field_name
 from pycel2sql.dialect._base import Dialect, WriteFunc
+
+# An optionally signed run of digits, as the converter writes an integer literal.
+_INTEGER_LITERAL_RE = re.compile(r"-?[0-9]+")
 
 # CEL type name -> PostgreSQL type name
 _TYPE_MAP: dict[str, str] = {
@@ -34,14 +39,24 @@ class PostgresDialect(Dialect):
     # write_string_literal: inherits the base default (single-quote escaping).
 
     def write_bytes_literal(self, w: StringIO, value: bytes) -> None:
-        hex_str = value.hex().upper()
-        w.write(f"'\\x{hex_str}'")
+        # bytea hex format. Untyped, the literal is text; a bytea operand on
+        # the other side of a comparison gives it its type.
+        w.write(f"'\\x{value.hex()}'")
+
+    def write_typed_bytes_literal(self, w: StringIO, value: bytes) -> None:
+        self.write_bytes_literal(w, value)
+        w.write("::bytea")
 
     def write_param_placeholder(self, w: StringIO, param_index: int) -> None:
         w.write(f"${param_index}")
 
     # --- Operators ---
     # write_string_concat: inherits the base default (`||`).
+
+    def json_concat_right_operand_needs_parentheses(self) -> bool:
+        # || and ->> have the same precedence, left to right: 'x' || j->>'k'
+        # is ('x' || j)->>'k', and 'x' fails to parse as JSON.
+        return True
 
     def write_regex_match(
         self, w: StringIO, write_target: WriteFunc, pattern: str, case_insensitive: bool
@@ -51,8 +66,14 @@ class PostgresDialect(Dialect):
             w.write(" ~* ")
         else:
             w.write(" ~ ")
-        escaped = pattern.replace("'", "''")
-        w.write(f"'{escaped}'")
+        self.write_string_literal(w, pattern)
+
+    def write_regex_match_expr(
+        self, w: StringIO, write_target: WriteFunc, write_pattern: WriteFunc
+    ) -> None:
+        write_target()
+        w.write(" ~ ")
+        write_pattern()
 
     def write_like_escape(self, w: StringIO) -> None:
         w.write(" ESCAPE E'\\\\'")
@@ -66,6 +87,15 @@ class PostgresDialect(Dialect):
         w.write(")")
 
     # --- Type Casting ---
+
+    def write_bool_to_int_cast(
+        self, w: StringIO, cel_type_name: str, write_expr: WriteFunc
+    ) -> None:
+        # PostgreSQL casts boolean to integer but not to bigint ("cannot cast
+        # type boolean to bigint"). The result is 0 or 1, so INTEGER loses nothing.
+        w.write("CAST(")
+        write_expr()
+        w.write(" AS INTEGER)")
 
     def write_cast_to_numeric(self, w: StringIO, write_expr: WriteFunc) -> None:
         write_expr()
@@ -111,6 +141,10 @@ class PostgresDialect(Dialect):
         # Convert 0-based to 1-based
         w.write(f"[{index + 1}]")
 
+    def subscript_needs_parentheses(self) -> bool:
+        # ARRAY[1, 2][1] and f(x)[1] are syntax errors; (ARRAY[1, 2])[1] is not.
+        return True
+
     def write_empty_typed_array(self, w: StringIO, type_name: str) -> None:
         w.write(f"ARRAY[]::{type_name}[]")
 
@@ -136,6 +170,24 @@ class PostgresDialect(Dialect):
         else:
             write_base()
             w.write(f"->'{escaped}' IS NOT NULL")
+
+    def write_json_path_existence(
+        self, w: StringIO, is_jsonb: bool, write_base: WriteFunc, keys: list[str]
+    ) -> None:
+        # The path as JSON: a key whose value is null gives the JSON value
+        # null, which is not SQL NULL; ->> would give SQL NULL and miss it.
+        if not is_jsonb:
+            # -> takes json and jsonb alike, so a column declared json that is
+            # in fact jsonb still works (json_extract_path takes only json).
+            self.write_json_path_as_json(w, write_base, keys)
+            w.write(" IS NOT NULL")
+            return
+        w.write("jsonb_extract_path(")
+        write_base()
+        for key in keys:
+            escaped = key.replace("'", "''")
+            w.write(f", '{escaped}'")
+        w.write(") IS NOT NULL")
 
     def write_json_array_elements(
         self, w: StringIO, is_jsonb: bool, as_text: bool, write_expr: WriteFunc
@@ -170,7 +222,28 @@ class PostgresDialect(Dialect):
         w.write(")))")
 
     # --- Timestamps ---
-    # write_duration / write_interval: inherit the base `INTERVAL <n> <unit>` defaults.
+
+    def write_duration(self, w: StringIO, value: int, unit: str) -> None:
+        # PostgreSQL requires the quantity and unit to be quoted. The unquoted
+        # form `INTERVAL 1 HOUR`, which MySQL and others accept, is a syntax
+        # error here.
+        w.write(f"INTERVAL '{value} {unit}'")
+
+    def write_interval(
+        self, w: StringIO, write_value: WriteFunc, unit: str
+    ) -> None:
+        # PostgreSQL has no `INTERVAL <expr> <unit>` form. A whole-number
+        # quantity is written as `INTERVAL 'n UNIT'`; any other expression is
+        # multiplied by a one-unit interval.
+        start = w.tell()
+        write_value()
+        quantity = w.getvalue()[start:]
+        w.seek(start)
+        w.truncate()
+        if _INTEGER_LITERAL_RE.fullmatch(quantity):
+            w.write(f"INTERVAL '{quantity} {unit}'")
+        else:
+            w.write(f"({quantity}) * INTERVAL '1 {unit}'")
 
     def write_extract(
         self,
@@ -179,12 +252,21 @@ class PostgresDialect(Dialect):
         write_expr: WriteFunc,
         write_tz: WriteFunc | None,
     ) -> None:
+        # EXTRACT(SECOND ...) and EXTRACT(MILLISECONDS ...) keep the fraction
+        # (7.123 and 7123.0 for 15:25:07.123). CEL's getSeconds() is the whole
+        # second and getMilliseconds() the milliseconds within the second.
+        if part in ("SECOND", "MILLISECONDS"):
+            w.write("FLOOR(")
         w.write(f"EXTRACT({part} FROM ")
         write_expr()
         if write_tz is not None:
             w.write(" AT TIME ZONE ")
             write_tz()
         w.write(")")
+        if part == "SECOND":
+            w.write(")")
+        elif part == "MILLISECONDS":
+            w.write(") % 1000")
 
     # write_timestamp_arithmetic: inherits the base infix `<ts> <op> <dur>` default.
 
@@ -198,6 +280,17 @@ class PostgresDialect(Dialect):
         w.write(" IN ")
         write_haystack()
         w.write(") > 0")
+
+    def write_substring_int(
+        self, w: StringIO, write_expr: WriteFunc, *, grouped: bool
+    ) -> None:
+        # SUBSTRING takes only integer, and a CEL int is bigint (a BIGINT
+        # column, or an int bound as int8), which does not convert implicitly:
+        # "function substring(text, bigint, bigint) does not exist". The cast
+        # also keeps the value in one piece, so no parentheses are needed.
+        w.write("CAST(")
+        write_expr()
+        w.write(" AS INTEGER)")
 
     def write_split(
         self, w: StringIO, write_str: WriteFunc, write_delim: WriteFunc
@@ -242,6 +335,22 @@ class PostgresDialect(Dialect):
         w.write("UNNEST(")
         write_source()
         w.write(")")
+
+    def write_json_array_comprehension_source(
+        self,
+        w: StringIO,
+        write_array: Callable[[bool], None],
+        iter_var: str,
+        is_jsonb: bool,
+        elements_as_json: bool = False,
+    ) -> None:
+        # UNNEST takes no JSON; the elements are taken as text, or as JSON
+        # values for an array of objects. The functions follow the column:
+        # a jsonb_ function does not take json.
+        self.write_json_array_elements(
+            w, is_jsonb, not elements_as_json, lambda: write_array(True)
+        )
+        w.write(f" AS {iter_var}")
 
     def write_array_subquery_open(self, w: StringIO) -> None:
         w.write("ARRAY(SELECT ")

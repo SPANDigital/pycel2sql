@@ -17,11 +17,6 @@ class TestBigQueryLiterals:
         result = convert('name == "alice"', dialect=d)
         assert result == "name = 'alice'"
 
-    def test_string_with_quote(self, d):
-        result = convert("name == \"it's\"", dialect=d)
-        # BigQuery escapes with backslash
-        assert "\\'" in result
-
     def test_bytes_literal(self, d):
         result = convert('b"abc" == data', dialect=d)
         assert 'b"' in result
@@ -68,12 +63,6 @@ class TestBigQueryStringFunctions:
         result = convert('name.contains("test")', dialect=d)
         assert "STRPOS(name, 'test') > 0" == result
 
-    def test_starts_with(self, d):
-        result = convert('name.startsWith("a")', dialect=d)
-        assert "LIKE 'a%'" in result
-        # No ESCAPE clause in BigQuery
-        assert "ESCAPE" not in result
-
     def test_split(self, d):
         result = convert('"a,b,c".split(",")', dialect=d)
         assert "SPLIT(" in result
@@ -107,10 +96,6 @@ class TestBigQueryTypeCasting:
     def test_type_name_int(self, d):
         result = convert('int(42)', dialect=d)
         assert "INT64" in result
-
-    def test_epoch_extract(self, d):
-        result = convert("int(created_at)", dialect=d)
-        assert "UNIX_SECONDS(" in result
 
     def test_timestamp_cast(self, d):
         result = convert('timestamp("2021-01-01T00:00:00Z")', dialect=d)

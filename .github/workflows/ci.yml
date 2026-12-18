@@ -62,10 +62,19 @@ jobs:
 
       - name: Run unit tests
         run: >
-          uv run pytest tests/ --ignore=tests/integration
+          uv run pytest tests/ --ignore=tests/integration --ignore=tests/conformance
           -v --tb=short
           --junitxml=junit-unit.xml
           --cov=pycel2sql --cov-report=xml --cov-report=term-missing
+
+      # The shared cel2sql conformance suite (conformance/): expected SQL text,
+      # parameters and errors on every dialect. Known failures are listed in
+      # conformance/gaps.yaml; an unlisted failure or a stale gap fails the job.
+      - name: Conformance suite (text checks)
+        run: >
+          uv run pytest tests/conformance/
+          -v --tb=short -rx
+          --junitxml=junit-conformance.xml
 
       - name: Upload coverage
         if: matrix.python-version == '3.12'
@@ -92,6 +101,8 @@ jobs:
       - name: Install dependencies
         run: uv sync --extra dev --extra integration
 
+      # Includes tests/integration/test_conformance_rows.py: the conformance
+      # suite's rows checks on PostgreSQL, MySQL, SQLite and DuckDB.
       - name: Run integration tests
         run: >
           uv run pytest tests/integration/ -v --tb=short
