@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from fractions import Fraction
 from io import StringIO
 from typing import Any
@@ -1535,8 +1535,15 @@ class Converter(Interpreter[Token, None]):
             self._w.write(" - 1 ELSE -1 END")
             return
 
-        # indexOf(needle, offset): the position in SUBSTRING(str, offset + 1)
+        # indexOf(needle, offset): the position in SUBSTRING(str, offset + 1).
+        # A literal offset is folded into the position; a negative one is an
+        # error (SPEC.md of the conformance suite, "indexOf with an offset").
         offset = _int_literal(args[1])
+        if offset is not None and offset < 0:
+            raise InvalidArgumentsError(
+                "indexOf() offset must not be negative",
+                f"indexOf() offset {offset} is negative",
+            )
 
         def write_tail() -> None:
             self._w.write("SUBSTRING(")
@@ -2321,7 +2328,7 @@ class Converter(Interpreter[Token, None]):
         else:
             element = args[1]
         self._comprehension_depth += 1
-        self._bind_iter_var(inner_var, call.children[0])
+        self._bind_iter_var(inner_var, call.children[0], args[1:])
         try:
             self._w.write("(SELECT ")
             if element is None:
@@ -2332,25 +2339,59 @@ class Converter(Interpreter[Token, None]):
             self._write_unnest_source(call.children[0], inner_var)
             if predicate is not None:
                 self._w.write(" WHERE ")
-                self._visit_child(predicate)
+                self._visit_condition(predicate)
             self._w.write(f") AS {iter_var}")
         finally:
             self._unbind_iter_var(inner_var)
             self._comprehension_depth -= 1
 
-    def _bind_iter_var(self, iter_var: str, source: Branch) -> None:
+    def _visit_condition(self, pred: Branch) -> None:
+        """Write the condition of a comprehension's subquery, after ``WHERE``
+        or as the whole of ``NOT (...)``: nothing precedes it, so it counts
+        as a whole condition (SPEC.md of the conformance suite, "JSON access
+        on DuckDB")."""
+        self._mark_whole(pred)
+        self._visit_child(pred)
+
+    def _bind_iter_var(self, iter_var: str, source: Branch, body: Sequence[Branch]) -> None:
         """Bind a comprehension's iteration variable over ``source``.
 
         Over a JSON array whose schema says its elements are objects
         (``element_type`` json or jsonb), each element is a JSON value, and a
-        field of the variable is read from it as from a JSON column.
+        field of the variable is read from it as from a JSON column. So is
+        each element of any other list held in JSON (a ``dyn`` list under a
+        JSON column, whose type says nothing of its elements) as soon as
+        ``body`` reads a field of the variable; otherwise its elements are
+        taken as text.
         """
         is_jsonb = self._json_object_array_is_jsonb(source)
+        if is_jsonb is None and self._reads_field_of(iter_var, body):
+            json_source = self._json_array_source(source)
+            if json_source is not None:
+                is_jsonb = json_source[1]
         self._comprehension_vars.add(iter_var)
         if is_jsonb is None:
             self._json_element_vars.pop(iter_var, None)
         else:
             self._json_element_vars[iter_var] = is_jsonb
+
+    def _reads_field_of(self, iter_var: str, body: Sequence[Branch]) -> bool:
+        """Whether ``body`` reads a field of ``iter_var``: ``iter_var.f`` or
+        ``iter_var["f"]``, ``has(iter_var.f)`` included."""
+        for tree in body:
+            if not isinstance(tree, Tree):
+                continue
+            for node in tree.iter_subtrees():
+                if node.data == "member_index":
+                    key = _get_literal_token(node.children[1])
+                    if key is None or not _is_string_token(key):
+                        continue
+                elif node.data != "member_dot":
+                    continue
+                obj = node.children[0]
+                if self._obj_is_bare_root(obj) and self._get_root_ident(obj) == iter_var:
+                    return True
+        return False
 
     def _unbind_iter_var(self, iter_var: str) -> None:
         self._comprehension_vars.discard(iter_var)
@@ -2392,12 +2433,12 @@ class Converter(Interpreter[Token, None]):
             raise InvalidArgumentsError("all() requires exactly 2 arguments")
         iter_var = self._get_ident_name(args[0])
         pred = args[1]
-        self._bind_iter_var(iter_var, source)
+        self._bind_iter_var(iter_var, source, args[1:])
         try:
             def _body() -> None:
                 self._write_unnest_source(source, iter_var)
                 self._w.write(" WHERE NOT (")
-                self._visit_child(pred)
+                self._visit_condition(pred)
                 self._w.write(")")
 
             self._dialect.write_comprehension_not_exists(self._w, _body)
@@ -2410,12 +2451,12 @@ class Converter(Interpreter[Token, None]):
             raise InvalidArgumentsError("exists() requires exactly 2 arguments")
         iter_var = self._get_ident_name(args[0])
         pred = args[1]
-        self._bind_iter_var(iter_var, source)
+        self._bind_iter_var(iter_var, source, args[1:])
         try:
             def _body() -> None:
                 self._write_unnest_source(source, iter_var)
                 self._w.write(" WHERE ")
-                self._visit_child(pred)
+                self._visit_condition(pred)
 
             self._dialect.write_comprehension_exists(self._w, _body)
         finally:
@@ -2427,12 +2468,12 @@ class Converter(Interpreter[Token, None]):
             raise InvalidArgumentsError("exists_one() requires exactly 2 arguments")
         iter_var = self._get_ident_name(args[0])
         pred = args[1]
-        self._bind_iter_var(iter_var, source)
+        self._bind_iter_var(iter_var, source, args[1:])
         try:
             self._w.write("(SELECT COUNT(*) FROM ")
             self._write_unnest_source(source, iter_var)
             self._w.write(" WHERE ")
-            self._visit_child(pred)
+            self._visit_condition(pred)
             self._w.write(") = 1")
         finally:
             self._unbind_iter_var(iter_var)
@@ -2443,7 +2484,7 @@ class Converter(Interpreter[Token, None]):
             raise InvalidArgumentsError("map() requires exactly 2 arguments")
         iter_var = self._get_ident_name(args[0])
         transform = args[1]
-        self._bind_iter_var(iter_var, source)
+        self._bind_iter_var(iter_var, source, args[1:])
         try:
             self._dialect.write_array_subquery_open(self._w)
             self._visit_child(transform)
@@ -2459,7 +2500,7 @@ class Converter(Interpreter[Token, None]):
         iter_var = self._get_ident_name(args[0])
         filter_pred = args[1]
         transform = args[2]
-        self._bind_iter_var(iter_var, source)
+        self._bind_iter_var(iter_var, source, args[1:])
         try:
             self._dialect.write_array_subquery_open(self._w)
             self._visit_child(transform)
@@ -2467,7 +2508,7 @@ class Converter(Interpreter[Token, None]):
             self._w.write(" FROM ")
             self._write_unnest_source(source, iter_var)
             self._w.write(" WHERE ")
-            self._visit_child(filter_pred)
+            self._visit_condition(filter_pred)
             self._w.write(")")
         finally:
             self._unbind_iter_var(iter_var)
@@ -2478,7 +2519,7 @@ class Converter(Interpreter[Token, None]):
             raise InvalidArgumentsError("filter() requires exactly 2 arguments")
         iter_var = self._get_ident_name(args[0])
         pred = args[1]
-        self._bind_iter_var(iter_var, source)
+        self._bind_iter_var(iter_var, source, args[1:])
         try:
             self._dialect.write_array_subquery_open(self._w)
             self._dialect.write_comprehension_element(self._w, iter_var)
@@ -2486,7 +2527,7 @@ class Converter(Interpreter[Token, None]):
             self._w.write(" FROM ")
             self._write_unnest_source(source, iter_var)
             self._w.write(" WHERE ")
-            self._visit_child(pred)
+            self._visit_condition(pred)
             self._w.write(")")
         finally:
             self._unbind_iter_var(iter_var)
