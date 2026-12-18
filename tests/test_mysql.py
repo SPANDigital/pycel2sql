@@ -3,6 +3,7 @@
 import pytest
 
 from pycel2sql import convert, convert_parameterized
+from pycel2sql._errors import UnsupportedDialectFeatureError
 from pycel2sql.dialect.mysql import MySQLDialect
 from pycel2sql.schema import FieldSchema, Schema
 
@@ -48,7 +49,7 @@ class TestMySQLArrays:
 
     def test_array_membership(self, d):
         result = convert("x in [1, 2, 3]", dialect=d)
-        assert "JSON_CONTAINS(" in result
+        assert result == "JSON_OVERLAPS(JSON_ARRAY(x), JSON_ARRAY(1, 2, 3))"
 
     def test_array_index_const(self, d):
         schemas = {"t": Schema([FieldSchema("arr", repeated=True)])}
@@ -73,10 +74,12 @@ class TestMySQLStringFunctions:
         assert "LIKE 'a%'" in result
         assert "ESCAPE '\\\\'" in result
 
-    def test_split(self, d):
-        # MySQL split is simplified
-        result = convert('"a,b,c".split(",")', dialect=d)
-        assert "JSON_ARRAY(" in result
+    def test_split_unsupported(self, d):
+        # MySQL has no function that splits a string into an array.
+        with pytest.raises(UnsupportedDialectFeatureError):
+            convert('"a,b,c".split(",")', dialect=d)
+        with pytest.raises(UnsupportedDialectFeatureError):
+            convert('name.split(",", 2)', dialect=d)
 
 
 class TestMySQLRegex:

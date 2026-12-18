@@ -180,7 +180,7 @@ class TestDuckDBJsonArrayMembership:
 
     def test_json_variable_path(self):
         assert convert('"a" in ctx.tags', dialect=DuckDBDialect(), json_variables={"ctx"}) == (
-            "EXISTS (SELECT 1 FROM json_each(ctx->>'tags')"
+            "EXISTS (SELECT 1 FROM json_each(ctx->'tags')"
             " WHERE json_extract_string(value, '$') = 'a')"
         )
 

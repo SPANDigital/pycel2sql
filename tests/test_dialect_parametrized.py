@@ -157,10 +157,13 @@ class TestJSONArrayMembership:
         )
 
     @pytest.mark.parametrize("dialect, expected", _expected_params({
-        "postgres": "'x' = ANY(ARRAY(SELECT jsonb_array_elements_text(t.metadata->>'tags')))",
-        "duckdb": "EXISTS (SELECT 1 FROM json_each(t.metadata->>'tags') WHERE json_extract_string(value, '$') = 'x')",
-        "bigquery": "'x' IN UNNEST(JSON_VALUE_ARRAY(JSON_VALUE(t.metadata, '$.tags')))",
-        "mysql": "JSON_OVERLAPS(JSON_ARRAY('x'), t.metadata->>'$.tags')",
+        # The list inside the JSON value is extracted as JSON (->, JSON_QUERY),
+        # not as text: jsonb_array_elements_text(text) does not exist, and
+        # BigQuery's JSON_VALUE of an array is NULL.
+        "postgres": "'x' = ANY(ARRAY(SELECT jsonb_array_elements_text(t.metadata->'tags')))",
+        "duckdb": "EXISTS (SELECT 1 FROM json_each(t.metadata->'tags') WHERE json_extract_string(value, '$') = 'x')",
+        "bigquery": "'x' IN UNNEST(JSON_VALUE_ARRAY(JSON_QUERY(t.metadata, '$.tags')))",
+        "mysql": "JSON_OVERLAPS(JSON_ARRAY('x'), t.metadata->'$.tags')",
         "spark": "array_contains(from_json(get_json_object(t.metadata, '$.tags'), 'ARRAY<STRING>'), 'x')",
         "sqlite": "EXISTS (SELECT 1 FROM json_each(json_extract(t.metadata, '$.tags')) WHERE value = 'x')",
     }))
@@ -173,6 +176,11 @@ class TestJSONArrayMembership:
         # (SQLite/DuckDB plain membership uses `IN (SELECT value FROM json_each(...))`,
         # which is distinct from the new `EXISTS (... WHERE value = ...)` JSON path.)
         result = convert("x in y", dialect=dialect)
+        if isinstance(dialect, MySQLDialect):
+            # MySQL's plain list membership is JSON_OVERLAPS too, as lists are
+            # JSON arrays there; the list is the column itself.
+            assert result == "JSON_OVERLAPS(JSON_ARRAY(x), y)"
+            return
         for marker in (
             "EXISTS (SELECT 1 FROM json_each",
             "JSON_VALUE_ARRAY",

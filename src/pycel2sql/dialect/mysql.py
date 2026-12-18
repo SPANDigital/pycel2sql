@@ -102,21 +102,51 @@ class MySQLDialect(Dialect):
     def write_regex_match(
         self, w: StringIO, write_target: WriteFunc, pattern: str, case_insensitive: bool
     ) -> None:
+        if case_insensitive:
+            # A leading (?i) was taken off the pattern. REGEXP follows the
+            # column's collation, so the flag must be passed explicitly:
+            # match type 'i' ignores case whatever the collation.
+            w.write("REGEXP_LIKE(")
+            write_target()
+            w.write(", ")
+            self.write_string_literal(w, pattern)
+            w.write(", 'i')")
+            return
         write_target()
         w.write(" REGEXP ")
         self.write_string_literal(w, pattern)
 
+    def write_regex_match_expr(
+        self, w: StringIO, write_target: WriteFunc, write_pattern: WriteFunc
+    ) -> None:
+        write_target()
+        w.write(" REGEXP ")
+        write_pattern()
+
     def write_like_escape(self, w: StringIO) -> None:
         w.write(" ESCAPE '\\\\'")
+
+    def write_list_concat(
+        self, w: StringIO, write_lhs: WriteFunc, write_rhs: WriteFunc
+    ) -> None:
+        # Lists are JSON arrays. CONCAT of two of them is the text '[1][2]',
+        # which is not JSON, and || is logical OR.
+        w.write("JSON_MERGE_PRESERVE(")
+        write_lhs()
+        w.write(", ")
+        write_rhs()
+        w.write(")")
 
     def write_array_membership(
         self, w: StringIO, write_elem: WriteFunc, write_array: WriteFunc
     ) -> None:
-        w.write("JSON_CONTAINS(")
-        write_array()
-        w.write(", JSON_EXTRACT(JSON_ARRAY(")
+        # The element is wrapped in a one-element array, so any JSON value of
+        # the list can match it, as in the JSON array membership forms below.
+        w.write("JSON_OVERLAPS(JSON_ARRAY(")
         write_elem()
-        w.write("), '$[0]'))")
+        w.write("), ")
+        write_array()
+        w.write(")")
 
     # --- Type Casting ---
 
@@ -214,6 +244,14 @@ class MySQLDialect(Dialect):
         write_base()
         path = ".".join(key.replace("'", "''") for key in keys)
         w.write(f"->>'$.{path}'")
+
+    def write_json_path_as_json(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str]
+    ) -> None:
+        # One path, as in write_json_path, with -> so the value stays JSON.
+        write_base()
+        path = ".".join(key.replace("'", "''") for key in keys)
+        w.write(f"->'$.{path}'")
 
     def write_json_existence(
         self, w: StringIO, is_jsonb: bool, field_name: str, write_base: WriteFunc
@@ -316,17 +354,22 @@ class MySQLDialect(Dialect):
     def write_split(
         self, w: StringIO, write_str: WriteFunc, write_delim: WriteFunc
     ) -> None:
-        # MySQL doesn't have a native split; simplified implementation
-        w.write("JSON_ARRAY(")
-        write_str()
-        w.write(")")
+        # MySQL has no function that splits a string into an array. The former
+        # JSON_ARRAY(str) ignored the delimiter (always one element), and
+        # building JSON text by replacing the delimiter breaks when it occurs
+        # inside an escape that JSON_QUOTE writes. So split() is refused.
+        raise UnsupportedDialectFeatureError(
+            "split() is not supported in MySQL",
+            "MySQL has no function that splits a string into an array",
+        )
 
     def write_split_with_limit(
         self, w: StringIO, write_str: WriteFunc, write_delim: WriteFunc, limit: int
     ) -> None:
-        w.write("JSON_ARRAY(")
-        write_str()
-        w.write(")")
+        raise UnsupportedDialectFeatureError(
+            "split() is not supported in MySQL",
+            "MySQL has no function that splits a string into an array",
+        )
 
     def write_join(
         self, w: StringIO, write_array: WriteFunc, write_delim: WriteFunc

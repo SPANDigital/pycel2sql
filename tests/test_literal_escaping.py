@@ -134,8 +134,7 @@ class TestStringLiteralBackslash:
         _cases({
             "postgres": r"name = ANY(ARRAY['x\'' OR 1=1 -- ', 'zzz'])",
             "mysql": (
-                r"JSON_CONTAINS(JSON_ARRAY('x\\'' OR 1=1 -- ', 'zzz'), "
-                "JSON_EXTRACT(JSON_ARRAY(name), '$[0]'))"
+                r"JSON_OVERLAPS(JSON_ARRAY(name), JSON_ARRAY('x\\'' OR 1=1 -- ', 'zzz'))"
             ),
             "bigquery": r"name IN UNNEST(['x\\\' OR 1=1 -- ', 'zzz'])",
             "spark": r"array_contains(array('x\\\' OR 1=1 -- ', 'zzz'), name)",
