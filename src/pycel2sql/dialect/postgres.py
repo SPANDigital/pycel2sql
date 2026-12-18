@@ -281,6 +281,17 @@ class PostgresDialect(Dialect):
         write_haystack()
         w.write(") > 0")
 
+    def write_substring_int(
+        self, w: StringIO, write_expr: WriteFunc, *, grouped: bool
+    ) -> None:
+        # SUBSTRING takes only integer, and a CEL int is bigint (a BIGINT
+        # column, or an int bound as int8), which does not convert implicitly:
+        # "function substring(text, bigint, bigint) does not exist". The cast
+        # also keeps the value in one piece, so no parentheses are needed.
+        w.write("CAST(")
+        write_expr()
+        w.write(" AS INTEGER)")
+
     def write_split(
         self, w: StringIO, write_str: WriteFunc, write_delim: WriteFunc
     ) -> None:
@@ -331,9 +342,14 @@ class PostgresDialect(Dialect):
         write_array: Callable[[bool], None],
         iter_var: str,
         is_jsonb: bool,
+        elements_as_json: bool = False,
     ) -> None:
-        # UNNEST takes no JSON; the elements are taken as text.
-        self.write_json_array_elements(w, is_jsonb, True, lambda: write_array(True))
+        # UNNEST takes no JSON; the elements are taken as text, or as JSON
+        # values for an array of objects. The functions follow the column:
+        # a jsonb_ function does not take json.
+        self.write_json_array_elements(
+            w, is_jsonb, not elements_as_json, lambda: write_array(True)
+        )
         w.write(f" AS {iter_var}")
 
     def write_array_subquery_open(self, w: StringIO) -> None:

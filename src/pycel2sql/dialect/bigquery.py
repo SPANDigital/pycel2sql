@@ -357,10 +357,12 @@ class BigQueryDialect(Dialect):
         write_array: Callable[[bool], None],
         iter_var: str,
         is_jsonb: bool,
+        elements_as_json: bool = False,
     ) -> None:
         # UNNEST takes an ARRAY, not JSON. JSON_VALUE_ARRAY gives the strings;
-        # JSON_QUERY_ARRAY would give them as JSON text, quotes included.
-        w.write("UNNEST(JSON_VALUE_ARRAY(")
+        # JSON_QUERY_ARRAY gives JSON values, which an array of objects needs.
+        func = "JSON_QUERY_ARRAY" if elements_as_json else "JSON_VALUE_ARRAY"
+        w.write(f"UNNEST({func}(")
         write_array(True)
         w.write(f")) AS {iter_var}")
 

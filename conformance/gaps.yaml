@@ -25,7 +25,8 @@
 # 8.4.13, SQLite 3.53.1 and DuckDB 1.4.4, 1.4.5, 1.5.6 and 2.0.0; they still
 # match. (Every entry the v0.4.0 sync added has since been fixed and removed, and so has every
 # entry the v0.5.0 sync added except the BigQuery COALESCE of
-# json/json_int_compared_with_expression.)
+# json/json_int_compared_with_expression, and every entry the v0.6.0 sync
+# added.)
 # "Rows match" means the SQL this library generates selected
 # the ids the case lists on each of those versions, and "values match" that
 # SELECT id, (<generated SQL>) and SELECT id, (<suite SQL>) gave the same value
@@ -90,79 +91,3 @@
     Text only. birthday + INTERVAL (1) MONTH > DATE('2000-01-01') is emitted where the suite
     expects INTERVAL 1 MONTH without parentheses. Rows and values match on DuckDB 1.4.4, 1.4.5,
     1.5.6 and 2.0.0.
-
-# Added by the v0.6.0 sync. Rows were run on PostgreSQL 16.12 and 17.8, MySQL
-# 8.0.46 and 8.4.13, SQLite 3.53.1 and DuckDB 1.4.4.
-
-- id: strings/last_index_of_offset_at_match
-  dialects: [postgresql, mysql, duckdb, bigquery, spark]
-  reason: >-
-    Real defect. The offset of lastIndexOf(sub, offset) is ignored: the SQL searches the whole
-    string, as without an offset. Here the last match happens to start at the offset, so rows
-    match on every tested engine, but the SQL means something else (see
-    strings/last_index_of_offset_skips_later_match).
-
-- id: strings/last_index_of_offset_match_spans_offset
-  dialects: [postgresql, mysql, duckdb, bigquery, spark]
-  reason: >-
-    Real defect, as strings/last_index_of_offset_at_match: the offset is ignored. Rows match by
-    coincidence.
-
-- id: strings/last_index_of_offset_skips_later_match
-  dialects: [postgresql, mysql, duckdb, bigquery, spark]
-  reason: >-
-    Real defect. The offset is ignored, so a match after the offset is found: the condition
-    selects no rows on PostgreSQL 16 and 17, MySQL 8.0 and 8.4 and DuckDB 1.4.4, where the case
-    wants [3, 7, 17, 26].
-
-- id: strings/last_index_of_offset_no_match
-  dialects: [postgresql, mysql, duckdb, bigquery, spark]
-  reason: >-
-    Real defect, as strings/last_index_of_offset_at_match: the offset is ignored. Rows match by
-    coincidence.
-
-- id: strings/last_index_of_offset_beyond_length
-  dialects: [postgresql, mysql, duckdb, bigquery, spark]
-  reason: >-
-    Real defect. The offset is ignored, so an offset at or past the end finds a match instead of
-    giving -1: no rows on PostgreSQL 16 and 17, MySQL 8.0 and 8.4 and DuckDB 1.4.4, where the
-    case wants [2, 3, 14, 17, 22, 26].
-
-- id: strings/last_index_of_negative_offset
-  dialects: [postgresql, mysql, duckdb, bigquery, spark]
-  reason: >-
-    Real defect. A literal negative offset converts (and is ignored) where the suite expects
-    invalid-arguments.
-
-- id: strings/substring_expression_start
-  dialects: [postgresql]
-  reason: >-
-    Text only. SUBSTRING(name, LENGTH(name) - 2 + 1, LENGTH(name) - (LENGTH(name) - 2)) is
-    emitted where the suite expects each non-literal bound as CAST(x AS INTEGER). Rows match on
-    PostgreSQL 16 and 17, since LENGTH() is integer.
-
-- id: strings/substring_expression_end
-  reason: >-
-    Text only. A literal start is subtracted in parentheses, LENGTH(name) - (1), where the suite
-    expects LENGTH(name) - 1 (CHAR_LENGTH on MySQL), and on PostgreSQL the non-literal end is not
-    CAST(x AS INTEGER). Rows match on every tested version of the four engines.
-
-- id: json/json_array_objects_has_nested
-  dialects: [postgresql, mysql, sqlite, duckdb]
-  reason: >-
-    Real defect. has() on a field of an object element of a JSON array is emitted as a column
-    path of the iteration variable, i.sku.code IS NOT NULL, over the elements taken as text. It
-    fails on every engine: PostgreSQL "missing FROM-clause entry for table sku", MySQL 1064
-    syntax error, SQLite "near '.': syntax error", DuckDB "Referenced table i not found".
-
-- id: json/json_array_objects_has_nested_json_column
-  dialects: [postgresql, mysql, sqlite, duckdb]
-  reason: >-
-    Real defect, as json/json_array_objects_has_nested, on a json column; on PostgreSQL the
-    elements must also be read with json_array_elements.
-
-- id: json/json_dyn_nested_list_membership_json_column
-  dialects: [postgresql]
-  reason: >-
-    Real defect. jsonb_array_elements_text is used on a path into a json column: "function
-    jsonb_array_elements_text(json) does not exist" on PostgreSQL 16 and 17.
