@@ -7,6 +7,7 @@ try:
 except ModuleNotFoundError:  # editable install without VCS metadata
     __version__ = "0.0.0.dev0"
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -45,6 +46,11 @@ __all__ = [
 
 _parser = CELParser()
 
+JsonVariables = set[str] | frozenset[str] | list[str] | Mapping[str, str]
+"""The ``json_variables`` option: the names of CEL variables held in JSON
+columns, or a mapping from each name to the CEL type of its values, such as
+``"int"``, ``"string"`` or ``"list<string>"``."""
+
 
 @dataclass(frozen=True)
 class Result:
@@ -62,7 +68,7 @@ def convert(
     max_depth: int | None = None,
     max_output_length: int | None = None,
     validate_schema: bool = False,
-    json_variables: set[str] | frozenset[str] | list[str] | None = None,
+    json_variables: JsonVariables | None = None,
     column_aliases: dict[str, str] | None = None,
 ) -> str:
     """Convert a CEL expression to an inline SQL WHERE clause string.
@@ -78,7 +84,11 @@ def convert(
         json_variables: CEL variable names that correspond to flat JSONB
             columns. Field access (dot or bracket notation) against these
             variables emits dialect-specific JSON extraction instead of
-            plain dot notation.
+            plain dot notation. Given as a mapping from name to the CEL type
+            of the variable's values (``map<string, V>`` gives ``V``), a
+            number type (``"int"``, ``"uint"``, ``"double"``) makes a value
+            a number in SQL, and a list type (``"list<string>"``) makes
+            ``size()`` count its elements.
         column_aliases: Map CEL identifier names to SQL column names. When a
             CEL identifier matches a key, the alias is emitted (and validated
             against the dialect's identifier rules).
@@ -115,7 +125,7 @@ def _build_kwargs(
     max_depth: int | None = None,
     max_output_length: int | None = None,
     validate_schema: bool = False,
-    json_variables: set[str] | frozenset[str] | list[str] | None = None,
+    json_variables: JsonVariables | None = None,
     column_aliases: dict[str, str] | None = None,
     param_start_index: int | None = None,
 ) -> dict[str, Any]:
@@ -129,7 +139,11 @@ def _build_kwargs(
     if validate_schema:
         kwargs["validate_schema"] = validate_schema
     if json_variables is not None:
-        kwargs["json_variables"] = frozenset(json_variables)
+        kwargs["json_variables"] = (
+            dict(json_variables)
+            if isinstance(json_variables, Mapping)
+            else frozenset(json_variables)
+        )
     if column_aliases is not None:
         kwargs["column_aliases"] = dict(column_aliases)
     if param_start_index is not None:
@@ -145,7 +159,7 @@ def convert_parameterized(
     max_depth: int | None = None,
     max_output_length: int | None = None,
     validate_schema: bool = False,
-    json_variables: set[str] | frozenset[str] | list[str] | None = None,
+    json_variables: JsonVariables | None = None,
     column_aliases: dict[str, str] | None = None,
     param_start_index: int | None = None,
 ) -> Result:
@@ -166,7 +180,8 @@ def convert_parameterized(
         max_output_length: Maximum SQL output length. Defaults to 50000.
         validate_schema: If True, raise InvalidSchemaError for unrecognized
             table or field references. Requires schemas to be provided.
-        json_variables: CEL variable names that correspond to flat JSONB columns.
+        json_variables: CEL variable names that correspond to flat JSONB columns,
+            or a mapping from name to the CEL type of the values (see ``convert``).
         column_aliases: Map CEL identifier names to SQL column names.
         param_start_index: First placeholder index. Defaults to 1. Useful when
             embedding the generated fragment in a larger parameterized query.
@@ -216,7 +231,7 @@ def analyze(
     max_depth: int | None = None,
     max_output_length: int | None = None,
     validate_schema: bool = False,
-    json_variables: set[str] | frozenset[str] | list[str] | None = None,
+    json_variables: JsonVariables | None = None,
     column_aliases: dict[str, str] | None = None,
 ) -> AnalysisResult:
     """Analyze a CEL expression for SQL conversion and index recommendations.
@@ -229,7 +244,8 @@ def analyze(
         max_output_length: Maximum SQL output length.
         validate_schema: If True, raise InvalidSchemaError for unrecognized
             table or field references. Requires schemas to be provided.
-        json_variables: CEL variable names that correspond to flat JSONB columns.
+        json_variables: CEL variable names that correspond to flat JSONB columns,
+            or a mapping from name to the CEL type of the values (see ``convert``).
         column_aliases: Map CEL identifier names to SQL column names.
 
     Returns:

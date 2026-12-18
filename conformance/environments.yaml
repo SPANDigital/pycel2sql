@@ -25,6 +25,8 @@ default:
     scores: list<int>
     page: map<string,string>
     string_int_map: map<string,int>
+    pattern: string
+    doc: map<string,list<string>>
   # Conversions CEL does not define, which cel2sql translates to a SQL CAST.
   functions:
     - bool(int) -> bool
@@ -66,3 +68,7 @@ product:
       - { name: metadata, type: jsonb, json: true, jsonb: true }
       - { name: attributes, type: json, json: true }
       - { name: tags, type: jsonb, json: true, jsonb: true, repeated: true, element_type: text }
+      - { name: items, type: jsonb, json: true, jsonb: true, repeated: true, element_type: jsonb }
+      - { name: parts, type: json, json: true, repeated: true, element_type: json }
+      - { name: keywords, type: jsonb, json: true, jsonb: true, repeated: true }
+      - { name: aliases, type: json, json: true, repeated: true }

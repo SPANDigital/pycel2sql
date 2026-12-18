@@ -16,6 +16,7 @@ empty recommendation list.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from io import StringIO
 
 from pycel2sql._errors import (
@@ -306,6 +307,13 @@ class SparkDialect(Dialect):
         w.write(" RLIKE ")
         self.write_string_literal(w, pattern)
 
+    def write_regex_match_expr(
+        self, w: StringIO, write_target: WriteFunc, write_pattern: WriteFunc
+    ) -> None:
+        write_target()
+        w.write(" RLIKE ")
+        write_pattern()
+
     def write_like_escape(self, w: StringIO) -> None:
         w.write(" ESCAPE '\\\\'")
 
@@ -466,6 +474,24 @@ class SparkDialect(Dialect):
                 write_tz()
             w.write(") - 1)")
             return
+        if part == "SECOND":
+            # EXTRACT(SECOND ...) is "the seconds field, including fractional
+            # parts" on Spark; second() is the whole second, CEL's getSeconds().
+            w.write("second(")
+            write_expr()
+            if write_tz is not None:
+                w.write(" AT TIME ZONE ")
+                write_tz()
+            w.write(")")
+            return
+        if part == "MILLISECONDS":
+            # Spark's EXTRACT has no millisecond field (its fields end at
+            # SECOND), and no other form has been run on Spark. Refuse rather
+            # than emit SQL that is not known to work.
+            raise UnsupportedDialectFeatureError(
+                "getMilliseconds() is not supported by Spark dialect",
+                "Spark EXTRACT has no millisecond field",
+            )
         w.write(f"EXTRACT({part} FROM ")
         write_expr()
         if write_tz is not None:
@@ -533,6 +559,21 @@ class SparkDialect(Dialect):
         w.write("EXPLODE(")
         write_source()
         w.write(")")
+
+    def write_json_array_comprehension_source(
+        self,
+        w: StringIO,
+        write_array: Callable[[bool], None],
+        iter_var: str,
+        is_jsonb: bool,
+        elements_as_json: bool = False,
+    ) -> None:
+        # EXPLODE takes an array, not the JSON string get_json_object gives.
+        # An element that is an object comes out of ARRAY<STRING> as its JSON
+        # text, which get_json_object reads, so elements_as_json changes
+        # nothing.
+        self.write_json_array_elements(w, is_jsonb, True, lambda: write_array(True))
+        w.write(f" AS {iter_var}")
 
     def write_array_subquery_open(self, w: StringIO) -> None:
         # Spark has no ARRAY(SELECT ...) constructor; collect_list() is the

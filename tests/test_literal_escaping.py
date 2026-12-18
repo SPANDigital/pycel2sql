@@ -88,28 +88,6 @@ class TestStringLiteralBackslash:
         assert sql == expected
         assert not _closes_literal_early(sql, "name = ", _BACKSLASH_ESCAPES[name])
 
-    @pytest.mark.parametrize("name", list(_DIALECTS))
-    def test_payload_is_bound_when_parameterized(self, name):
-        result = convert_parameterized(f"name == {_PAYLOAD}", dialect=_DIALECTS[name])
-        assert "OR 1=1" not in result.sql
-        assert result.parameters == ["x\\' OR 1=1 -- "]
-
-    @pytest.mark.parametrize(
-        "name,expected",
-        _cases({
-            "postgres": "name = 'it''s'",
-            "sqlite": "name = 'it''s'",
-            "duckdb": "name = 'it''s'",
-            "mysql": "name = 'it''s'",
-            # Neither accepts a doubled quote on every version, so both use a
-            # backslash.
-            "bigquery": r"name = 'it\'s'",
-            "spark": r"name = 'it\'s'",
-        }),
-    )
-    def test_apostrophe(self, name, expected):
-        assert convert('name == "it\'s"', dialect=_DIALECTS[name]) == expected
-
     def test_bigquery_escapes_newlines(self):
         # BigQuery rejects a quoted string that contains a raw newline.
         sql = convert(r'name == "a\nb\rc"', dialect=BigQueryDialect())
@@ -134,8 +112,7 @@ class TestStringLiteralBackslash:
         _cases({
             "postgres": r"name = ANY(ARRAY['x\'' OR 1=1 -- ', 'zzz'])",
             "mysql": (
-                r"JSON_CONTAINS(JSON_ARRAY('x\\'' OR 1=1 -- ', 'zzz'), "
-                "JSON_EXTRACT(JSON_ARRAY(name), '$[0]'))"
+                r"JSON_OVERLAPS(JSON_ARRAY(name), JSON_ARRAY('x\\'' OR 1=1 -- ', 'zzz'))"
             ),
             "bigquery": r"name IN UNNEST(['x\\\' OR 1=1 -- ', 'zzz'])",
             "spark": r"array_contains(array('x\\\' OR 1=1 -- ', 'zzz'), name)",

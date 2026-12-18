@@ -7,6 +7,7 @@ import re
 from pycel2sql._errors import (
     InvalidFieldNameError,
     InvalidRegexPatternError,
+    UnsupportedExpressionError,
 )
 
 MAX_POSTGRESQL_IDENTIFIER_LENGTH = 63
@@ -133,6 +134,82 @@ _REDOS_NESTED_QUANTIFIER = re.compile(
 _REDOS_QUANTIFIED_ALTERNATION = re.compile(
     r"\([^)]*\|[^)]*\)[+*?]"
 )
+
+
+# CEL's one-character escapes (cel-spec langdef.md, "String and Bytes Values").
+_SIMPLE_ESCAPES = {
+    "a": 0x07, "b": 0x08, "f": 0x0C, "n": 0x0A, "r": 0x0D, "t": 0x09, "v": 0x0B,
+    "\\": 0x5C, "?": 0x3F, '"': 0x22, "'": 0x27, "`": 0x60,
+}
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+
+
+def decode_bytes_literal(token: str) -> bytes:
+    r"""The bytes a CEL bytes literal denotes, from its source text.
+
+    ``token`` is the literal as written, prefix and quotes included, such as
+    ``b"\xc3\xab"``, ``br'...'`` or a triple-quoted ``B'''...'''``. As the CEL language
+    definition gives it, the value is the UTF-8 encoding of the text, except:
+
+    - ``\xHH`` or ``\XHH``, and three octal digits ``\000`` to ``\377``, are one
+      octet each (not a code point);
+    - ``\uHHHH`` is the UTF-8 encoding of that code point;
+    - ``\a \b \f \n \r \t \v`` are the control characters, and
+      ``\\ \? \" \' \``` the character after the backslash.
+
+    A raw literal (``br"..."``) is its text as written. ``\U`` is valid only in
+    string literals, and any other backslash is an error.
+    """
+    body = token[1:]  # the b or B prefix
+    raw = body[:1] in ("r", "R")
+    if raw:
+        body = body[1:]
+    quote_len = 3 if body[:3] in ('"""', "'''") else 1
+    text = body[quote_len:-quote_len]
+    if raw:
+        return text.encode("utf-8")
+
+    def invalid(detail: str) -> UnsupportedExpressionError:
+        return UnsupportedExpressionError("invalid escape sequence in bytes literal", detail)
+
+    out = bytearray()
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch != "\\":
+            out += ch.encode("utf-8")
+            i += 1
+            continue
+        nxt = text[i + 1] if i + 1 < n else ""
+        if nxt in _SIMPLE_ESCAPES:
+            out.append(_SIMPLE_ESCAPES[nxt])
+            i += 2
+        elif nxt in ("x", "X"):
+            digits = text[i + 2 : i + 4]
+            if len(digits) != 2 or not set(digits) <= _HEX_DIGITS:
+                raise invalid(f"\\{nxt} must be followed by two hexadecimal digits")
+            out.append(int(digits, 16))
+            i += 4
+        elif nxt == "u":
+            digits = text[i + 2 : i + 6]
+            if len(digits) != 4 or not set(digits) <= _HEX_DIGITS:
+                raise invalid("\\u must be followed by four hexadecimal digits")
+            code_point = int(digits, 16)
+            if 0xD800 <= code_point <= 0xDFFF:
+                raise invalid(f"\\u{digits} is a UTF-16 surrogate, not a code point")
+            out += chr(code_point).encode("utf-8")
+            i += 6
+        elif nxt == "U":
+            raise invalid("\\U escapes are valid only in string literals")
+        elif nxt in "0123":
+            digits = text[i + 1 : i + 4]
+            if len(digits) != 3 or not all(d in "01234567" for d in digits):
+                raise invalid("an octal escape is three octal digits, 000 to 377")
+            out.append(int(digits, 8))
+            i += 4
+        else:
+            raise invalid(f"\\{nxt} is not a CEL escape sequence")
+    return bytes(out)
 
 
 def convert_re2_to_posix(re2_pattern: str) -> tuple[str, bool]:

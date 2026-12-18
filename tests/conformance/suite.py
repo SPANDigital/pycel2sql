@@ -304,7 +304,9 @@ def build_options(suite: Suite, env_name: str) -> dict[str, Any]:
       dataset name, built from the dataset's columns (or from ``variables``
       when it has no dataset): a ``list<T>`` entry is a repeated field and a
       ``map<K,V>`` entry is a JSON field.
-    - ``json_variables``: every ``map<K,V>`` variable of the environment. SPEC.md
+    - ``json_variables``: every ``map<K,V>`` variable of the environment, mapped
+      to ``V``, the CEL type of its values (so ``map<string,int>`` values are
+      numbers and ``map<string,list<string>>`` values are lists). SPEC.md
       makes this part of building the environment, not a departure from the
       default options.
 
@@ -316,15 +318,19 @@ def build_options(suite: Suite, env_name: str) -> dict[str, Any]:
     - ``is_json`` in the schema is not: JSON detection is
       ``schemas[<root identifier>]``, so a bare ``page.title`` reads as table
       ``page``, which no schema declares. Only ``json_variables`` reaches it.
-    - Scalar types are ignored: ``FieldSchema.type`` is never read. A timestamp
-      is recognised by its name (``created_at``, ``updated_at``, ``timestamp``,
-      ``ts``), not by a declaration.
+    - Scalar types are passed through as the suite's neutral type names, and
+      ``FieldSchema.type`` is read for two of them: ``bool`` and ``bytes``. So
+      ``data: bytes`` is what makes ``size(data)`` count bytes. A timestamp is
+      still recognised by its name (``created_at``, ``updated_at``,
+      ``timestamp``, ``ts``), not by a declaration.
     """
     env = suite.environments[env_name]
     options: dict[str, Any] = {}
-    json_variables = frozenset(
-        name for name, t in env.variables.items() if str(t).strip().startswith("map<")
-    )
+    json_variables = {
+        name: _map_value_type(str(t))
+        for name, t in env.variables.items()
+        if str(t).strip().startswith("map<")
+    }
     if json_variables:
         options["json_variables"] = json_variables
     if env.schemas:
@@ -353,6 +359,12 @@ def build_options(suite: Suite, env_name: str) -> dict[str, Any]:
         table, columns = env_name, env.variables
     options["schemas"] = {table: Schema([_field(name, t) for name, t in columns.items()])}
     return options
+
+
+def _map_value_type(neutral_type: str) -> str:
+    """``V`` of ``map<K,V>``: ``map<string,list<string>>`` gives ``list<string>``."""
+    inner = neutral_type.strip()[len("map<") : -1]
+    return inner.split(",", 1)[1].strip()
 
 
 def _field(name: str, neutral_type: str) -> FieldSchema:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from io import StringIO
 
 from pycel2sql._utils import convert_re2_to_re2_native, validate_sql_field_name
@@ -43,8 +44,19 @@ class DuckDBDialect(Dialect):
     # write_string_literal: inherits the base default (single-quote escaping).
 
     def write_bytes_literal(self, w: StringIO, value: bytes) -> None:
-        hex_str = value.hex().upper()
-        w.write(f"'\\x{hex_str}'")
+        # A string cast to BLOB reads \xHH as one byte and any other character
+        # as itself, so every byte is escaped. Untyped, the literal is text.
+        w.write("'" + "".join(f"\\x{byte:02X}" for byte in value) + "'")
+
+    def write_typed_bytes_literal(self, w: StringIO, value: bytes) -> None:
+        self.write_bytes_literal(w, value)
+        w.write("::BLOB")
+
+    def write_bytes_length(self, w: StringIO, write_expr: WriteFunc) -> None:
+        # DuckDB has no LENGTH for BLOB (a binder error on 1.4 to 2.0).
+        w.write("octet_length(")
+        write_expr()
+        w.write(")")
 
     def write_param_placeholder(self, w: StringIO, param_index: int) -> None:
         w.write(f"${param_index}")
@@ -61,6 +73,17 @@ class DuckDBDialect(Dialect):
         self.write_string_literal(w, pattern)
         if case_insensitive:
             w.write(", 'i'")
+        w.write(")")
+
+    def write_regex_match_expr(
+        self, w: StringIO, write_target: WriteFunc, write_pattern: WriteFunc
+    ) -> None:
+        # regexp_matches finds the pattern anywhere in the string on every
+        # version; ~ matches the whole string before 2.0.
+        w.write("regexp_matches(")
+        write_target()
+        w.write(", ")
+        write_pattern()
         w.write(")")
 
     def write_like_escape(self, w: StringIO) -> None:
@@ -134,6 +157,35 @@ class DuckDBDialect(Dialect):
         else:
             w.write(f"->'{escaped}'")
 
+    def write_json_path(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str]
+    ) -> None:
+        # DuckDB 2.0 parses a->'k'->>'j' = 'v' as a->('k'->>('j' = 'v')), so a
+        # chain of more than one step is parenthesized. A single step is not:
+        # a->>'k' = 'v' reads the same on every version.
+        if len(keys) == 1:
+            super().write_json_path(w, write_base, keys)
+            return
+        w.write("(")
+        super().write_json_path(w, write_base, keys)
+        w.write(")")
+
+    def write_json_path_as_json(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str]
+    ) -> None:
+        # Parenthesized from two steps on, as in write_json_path.
+        if len(keys) == 1:
+            super().write_json_path_as_json(w, write_base, keys)
+            return
+        w.write("(")
+        super().write_json_path_as_json(w, write_base, keys)
+        w.write(")")
+
+    def json_comparison_operand_needs_parentheses(self) -> bool:
+        # Before 2.0, -> and ->> bind more loosely than an operator to their
+        # left (SPEC.md of the conformance suite, "JSON access on DuckDB").
+        return True
+
     def write_json_existence(
         self, w: StringIO, is_jsonb: bool, field_name: str, write_base: WriteFunc
     ) -> None:
@@ -141,6 +193,14 @@ class DuckDBDialect(Dialect):
         w.write("json_exists(")
         write_base()
         w.write(f", '$.{escaped}')")
+
+    def write_json_path_existence(
+        self, w: StringIO, is_jsonb: bool, write_base: WriteFunc, keys: list[str]
+    ) -> None:
+        path = ".".join(key.replace("'", "''") for key in keys)
+        w.write("json_exists(")
+        write_base()
+        w.write(f", '$.{path}')")
 
     def write_json_array_elements(
         self, w: StringIO, is_jsonb: bool, as_text: bool, write_expr: WriteFunc
@@ -157,18 +217,24 @@ class DuckDBDialect(Dialect):
     def write_json_array_membership(
         self, w: StringIO, json_func: str, write_elem: WriteFunc, write_array: WriteFunc
     ) -> None:
+        # json_each's value is JSON: compared with a string, the string is cast
+        # to JSON and fails to parse ("Malformed JSON"). Compare the element
+        # as text instead.
         w.write("EXISTS (SELECT 1 FROM json_each(")
         write_array()
-        w.write(") WHERE value = ")
+        w.write(") WHERE json_extract_string(value, '$') = ")
         write_elem()
         w.write(")")
 
     def write_nested_json_array_membership(
         self, w: StringIO, write_elem: WriteFunc, write_array: WriteFunc
     ) -> None:
+        # json_each's value is JSON: compared with a string, the string is cast
+        # to JSON and fails to parse ("Malformed JSON"). Compare the element
+        # as text instead.
         w.write("EXISTS (SELECT 1 FROM json_each(")
         write_array()
-        w.write(") WHERE value = ")
+        w.write(") WHERE json_extract_string(value, '$') = ")
         write_elem()
         w.write(")")
 
@@ -204,6 +270,9 @@ class DuckDBDialect(Dialect):
             w.write(" AT TIME ZONE ")
             write_tz()
         w.write(")")
+        if part == "MILLISECONDS":
+            # DuckDB's field includes the seconds (7123 for 15:25:07.123).
+            w.write(" % 1000")
 
     # write_timestamp_arithmetic: inherits the base infix `<ts> <op> <dur>` default.
 
@@ -269,6 +338,27 @@ class DuckDBDialect(Dialect):
         # so a = 'x' is a cast error; the column-alias form binds the value.
         self.write_unnest(w, write_source)
         w.write(f" AS _t({iter_var})")
+
+    def write_json_array_comprehension_source(
+        self,
+        w: StringIO,
+        write_array: Callable[[bool], None],
+        iter_var: str,
+        is_jsonb: bool,
+        elements_as_json: bool = False,
+    ) -> None:
+        # The JSON array cast to VARCHAR[] is a list of its elements as text,
+        # unquoted (1.4.5, 1.5.6, 2.0.0); cast to JSON[], a list of JSON
+        # values, for an array of objects. json_each(x) AS t names the row, a
+        # struct, and UNNEST of the ->> text fails.
+        list_type = "JSON[]" if elements_as_json else "VARCHAR[]"
+
+        def write_list() -> None:
+            w.write("CAST(")
+            write_array(True)
+            w.write(f" AS {list_type})")
+
+        self.write_comprehension_source(w, write_list, iter_var)
 
     def write_array_subquery_open(self, w: StringIO) -> None:
         w.write("ARRAY(SELECT ")

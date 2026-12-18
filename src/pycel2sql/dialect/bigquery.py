@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from io import StringIO
 
 from pycel2sql._utils import convert_re2_to_re2_native, validate_sql_field_name
@@ -98,6 +99,15 @@ class BigQueryDialect(Dialect):
         self.write_string_literal(w, f"(?i){pattern}" if case_insensitive else pattern)
         w.write(")")
 
+    def write_regex_match_expr(
+        self, w: StringIO, write_target: WriteFunc, write_pattern: WriteFunc
+    ) -> None:
+        w.write("REGEXP_CONTAINS(")
+        write_target()
+        w.write(", ")
+        write_pattern()
+        w.write(")")
+
     def write_like_escape(self, w: StringIO) -> None:
         pass  # BigQuery uses backslash as default escape
 
@@ -115,6 +125,10 @@ class BigQueryDialect(Dialect):
         w.write("CAST(")
         write_expr()
         w.write(" AS FLOAT64)")
+
+    def write_json_number(self, w: StringIO, write_access: WriteFunc) -> None:
+        # GoogleSQL has no :: cast.
+        self.write_cast_to_numeric(w, write_access)
 
     def write_epoch_extract(self, w: StringIO, write_expr: WriteFunc) -> None:
         w.write("UNIX_SECONDS(")
@@ -190,9 +204,9 @@ class BigQueryDialect(Dialect):
         w.write("))")
 
     def write_json_array_length(self, w: StringIO, write_expr: WriteFunc) -> None:
-        w.write("COALESCE(ARRAY_LENGTH(JSON_QUERY_ARRAY(")
+        w.write("ARRAY_LENGTH(JSON_QUERY_ARRAY(")
         write_expr()
-        w.write(")), 0)")
+        w.write("))")
 
     def write_json_array_membership(
         self, w: StringIO, json_func: str, write_elem: WriteFunc, write_array: WriteFunc
@@ -220,14 +234,22 @@ class BigQueryDialect(Dialect):
         write_expr: WriteFunc,
         write_tz: WriteFunc | None,
     ) -> None:
-        if part == "DOW":
-            part = "DAYOFWEEK"
+        # BigQuery's names: DAYOFWEEK (1 = Sunday, so CEL's value is one less),
+        # DAYOFYEAR and MILLISECOND (the milliseconds within the second).
+        day_of_week = part == "DOW"
+        part = {"DOW": "DAYOFWEEK", "DOY": "DAYOFYEAR", "MILLISECONDS": "MILLISECOND"}.get(
+            part, part
+        )
+        if day_of_week:
+            w.write("(")
         w.write(f"EXTRACT({part} FROM ")
         write_expr()
         if write_tz is not None:
             w.write(" AT TIME ZONE ")
             write_tz()
         w.write(")")
+        if day_of_week:
+            w.write(" - 1)")
 
     def write_timestamp_arithmetic(
         self,
@@ -249,6 +271,20 @@ class BigQueryDialect(Dialect):
             write_dur()
             w.write(")")
 
+    def write_date_arithmetic(
+        self,
+        w: StringIO,
+        op: str,
+        write_date: WriteFunc,
+        write_dur: WriteFunc,
+    ) -> None:
+        # TIMESTAMP_ADD takes only a TIMESTAMP (a DATE is not coerced to one)
+        # and units up to DAY. DATE and DATETIME take the + and - operators
+        # with any INTERVAL, giving a DATETIME.
+        write_date()
+        w.write(f" {op} ")
+        write_dur()
+
     # --- String Functions ---
 
     def write_contains(
@@ -259,6 +295,16 @@ class BigQueryDialect(Dialect):
         w.write(", ")
         write_needle()
         w.write(") > 0")
+
+    def write_string_position(
+        self, w: StringIO, write_needle: WriteFunc, write_haystack: WriteFunc
+    ) -> None:
+        # GoogleSQL has no POSITION(x IN y).
+        w.write("STRPOS(")
+        write_haystack()
+        w.write(", ")
+        write_needle()
+        w.write(")")
 
     def write_split(
         self, w: StringIO, write_str: WriteFunc, write_delim: WriteFunc
@@ -304,6 +350,21 @@ class BigQueryDialect(Dialect):
         w.write("UNNEST(")
         write_source()
         w.write(")")
+
+    def write_json_array_comprehension_source(
+        self,
+        w: StringIO,
+        write_array: Callable[[bool], None],
+        iter_var: str,
+        is_jsonb: bool,
+        elements_as_json: bool = False,
+    ) -> None:
+        # UNNEST takes an ARRAY, not JSON. JSON_VALUE_ARRAY gives the strings;
+        # JSON_QUERY_ARRAY gives JSON values, which an array of objects needs.
+        func = "JSON_QUERY_ARRAY" if elements_as_json else "JSON_VALUE_ARRAY"
+        w.write(f"UNNEST({func}(")
+        write_array(True)
+        w.write(f")) AS {iter_var}")
 
     def write_array_subquery_open(self, w: StringIO) -> None:
         w.write("ARRAY(SELECT ")

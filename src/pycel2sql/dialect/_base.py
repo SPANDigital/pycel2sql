@@ -8,6 +8,8 @@ from collections.abc import Callable
 from io import StringIO
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
+from pycel2sql._errors import UnsupportedDialectFeatureError
+
 if TYPE_CHECKING:
     from pycel2sql._analysis_types import (
         IndexPattern,
@@ -58,7 +60,22 @@ class Dialect(ABC):
         w.write(f"'{escaped}'")
 
     @abstractmethod
-    def write_bytes_literal(self, w: StringIO, value: bytes) -> None: ...
+    def write_bytes_literal(self, w: StringIO, value: bytes) -> None:
+        """Write ``value`` as a binary literal.
+
+        Used where something else gives the literal its type, such as the other
+        operand of a comparison. Where the dialect's form is an untyped string
+        (PostgreSQL, DuckDB), override ``write_typed_bytes_literal`` too.
+        """
+
+    def write_typed_bytes_literal(self, w: StringIO, value: bytes) -> None:
+        """Write ``value`` as a literal that is binary without any context.
+
+        Used where nothing else gives the literal a type, as in ``size(b"...")``.
+        Default: ``write_bytes_literal``, for dialects whose form is binary
+        already (``X'..'``, ``b"..."``).
+        """
+        self.write_bytes_literal(w, value)
 
     @abstractmethod
     def write_param_placeholder(self, w: StringIO, param_index: int) -> None: ...
@@ -73,10 +90,65 @@ class Dialect(ABC):
         w.write(" || ")
         write_rhs()
 
+    def write_list_concat(
+        self, w: StringIO, write_lhs: WriteFunc, write_rhs: WriteFunc
+    ) -> None:
+        """Concatenation of two lists (CEL ``list + list``).
+
+        Default: ``lhs || rhs``, which PostgreSQL, DuckDB, BigQuery and Spark
+        define on arrays. Override where lists are not arrays (MySQL's JSON
+        arrays: ``JSON_MERGE_PRESERVE``).
+        """
+        write_lhs()
+        w.write(" || ")
+        write_rhs()
+
+    def json_concat_right_operand_needs_parentheses(self) -> bool:
+        """Whether a JSON access on the right of string concatenation is parenthesized.
+
+        PostgreSQL gives ``||`` and ``->>`` the same precedence, left to right,
+        so ``'x' || page->>'title'`` is ``('x' || page)->>'title'``. Default:
+        False.
+        """
+        return False
+
+    def write_like_pattern_concat(
+        self, w: StringIO, write_lhs: WriteFunc, write_rhs: WriteFunc
+    ) -> None:
+        """Join the parts of a ``LIKE`` pattern built from an expression, such
+        as the escaped prefix of ``startsWith`` and ``'%'``.
+
+        Default: ``lhs || rhs``. Override where ``||`` is not concatenation
+        (MySQL, where it is logical OR).
+        """
+        write_lhs()
+        w.write(" || ")
+        write_rhs()
+
     @abstractmethod
     def write_regex_match(
         self, w: StringIO, write_target: WriteFunc, pattern: str, case_insensitive: bool
-    ) -> None: ...
+    ) -> None:
+        """``target`` matches the literal ``pattern``, already converted by
+        ``convert_regex`` (which validated it and took off a leading ``(?i)``,
+        reported as ``case_insensitive``)."""
+        ...
+
+    def write_regex_match_expr(
+        self, w: StringIO, write_target: WriteFunc, write_pattern: WriteFunc
+    ) -> None:
+        """``target`` matches a pattern that is not a literal, such as a column.
+
+        The pattern is only known when the query runs, so it is passed to the
+        engine unchanged: nothing translates it from RE2, validates it, or
+        reads a ``(?i)`` flag in it. Use the operator the dialect uses for a
+        literal pattern. Default: raise ``UnsupportedDialectFeatureError``, so a
+        dialect written before this hook existed refuses rather than guesses.
+        """
+        raise UnsupportedDialectFeatureError(
+            "matches() with a non-literal pattern is not supported by this dialect",
+            f"{type(self).__name__} does not implement write_regex_match_expr",
+        )
 
     @abstractmethod
     def write_like_escape(self, w: StringIO) -> None: ...
@@ -91,9 +163,81 @@ class Dialect(ABC):
     @abstractmethod
     def write_cast_to_numeric(self, w: StringIO, write_expr: WriteFunc) -> None: ...
 
+    def write_json_number(self, w: StringIO, write_access: WriteFunc) -> None:
+        """A JSON value whose CEL type is a number, extracted as text, made a number.
+
+        Written the same way wherever it appears (comparison, arithmetic).
+        Default: the access in parentheses, then ``write_cast_to_numeric``
+        (PostgreSQL ``(x->>'k')::numeric``, MySQL ``(x->>'$.k') + 0``).
+        Override where the cast is a function (BigQuery).
+        """
+
+        def write_parenthesized() -> None:
+            w.write("(")
+            write_access()
+            w.write(")")
+
+        self.write_cast_to_numeric(w, write_parenthesized)
+
     def write_type_name(self, w: StringIO, cel_type_name: str) -> None:
         """Default: look up ``TYPE_MAP``, falling back to the upper-cased CEL name."""
         w.write(self.TYPE_MAP.get(cel_type_name, cel_type_name.upper()))
+
+    def write_bool_to_int_cast(
+        self, w: StringIO, cel_type_name: str, write_expr: WriteFunc
+    ) -> None:
+        """``int(x)`` / ``uint(x)`` where ``x`` is known to be boolean.
+
+        Default: the ordinary cast. Override where the dialect's integer type
+        cannot be cast from a boolean (PostgreSQL's ``BIGINT``).
+        """
+        w.write("CAST(")
+        write_expr()
+        w.write(" AS ")
+        self.write_type_name(w, cel_type_name)
+        w.write(")")
+
+    def write_bool_to_string_cast(
+        self,
+        w: StringIO,
+        write_expr: WriteFunc,
+        write_negated: WriteFunc,
+        nullable: bool,
+    ) -> None:
+        """``string(x)`` where ``x`` is known to be boolean; CEL gives ``"true"`` / ``"false"``.
+
+        ``write_negated`` writes ``NOT x``. ``nullable`` is False only when ``x``
+        is a boolean literal, which cannot be NULL.
+
+        Default: the ordinary cast, which gives NULL for NULL. Override where
+        the dialect has no boolean type and the cast would give ``'1'`` / ``'0'``
+        (MySQL, SQLite); the override must still give NULL for NULL.
+        """
+        w.write("CAST(")
+        write_expr()
+        w.write(" AS ")
+        self.write_type_name(w, "string")
+        w.write(")")
+
+    def write_string_length(self, w: StringIO, write_expr: WriteFunc) -> None:
+        """Length of a string in characters, which is what CEL's ``size()`` counts.
+
+        Default: ``LENGTH(expr)``. Override where ``LENGTH`` counts bytes (MySQL).
+        Not used for bytes values, whose length is a byte count.
+        """
+        w.write("LENGTH(")
+        write_expr()
+        w.write(")")
+
+    def write_bytes_length(self, w: StringIO, write_expr: WriteFunc) -> None:
+        """Length of a bytes value in bytes, which is what CEL's ``size()`` counts.
+
+        Default: ``LENGTH(expr)``. Override where ``LENGTH`` takes no binary
+        value (DuckDB).
+        """
+        w.write("LENGTH(")
+        write_expr()
+        w.write(")")
 
     @abstractmethod
     def write_epoch_extract(self, w: StringIO, write_expr: WriteFunc) -> None: ...
@@ -124,6 +268,18 @@ class Dialect(ABC):
         self, w: StringIO, write_array: WriteFunc, index: int
     ) -> None: ...
 
+    def subscript_needs_parentheses(self) -> bool:
+        """Whether a subscripted list must be parenthesized unless it is a column.
+
+        PostgreSQL subscripts a column reference directly (``col[1]``) but any
+        other expression, such as ``ARRAY[1, 2]``, ``ARRAY(SELECT ...)`` or a
+        function call, only in parentheses: ``(ARRAY[1, 2])[1]``. When this is
+        True the converter wraps every subscripted operand that is not a column
+        reference before passing it to ``write_list_index`` /
+        ``write_list_index_const``. Default: False.
+        """
+        return False
+
     @abstractmethod
     def write_empty_typed_array(self, w: StringIO, type_name: str) -> None: ...
 
@@ -134,10 +290,74 @@ class Dialect(ABC):
         self, w: StringIO, write_base: WriteFunc, field_name: str, is_final: bool
     ) -> None: ...
 
+    def write_json_path(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str]
+    ) -> None:
+        """Access ``keys`` (at least one) in turn inside the JSON value ``write_base``.
+
+        The result is the last value as text. Default: one
+        ``write_json_field_access`` per key, the last with ``is_final=True``.
+        Override where a chain of single steps is not valid SQL: MySQL allows
+        ``->``/``->>`` only after a column, and DuckDB 2.0 parses
+        ``a->'k'->>'j' = 'v'`` as ``a->('k'->>('j' = 'v'))``.
+        """
+        base = write_base
+        for key in keys[:-1]:
+            def step(prev: WriteFunc = base, k: str = key) -> None:
+                self.write_json_field_access(w, prev, k, False)
+            base = step
+        self.write_json_field_access(w, base, keys[-1], True)
+
+    def write_json_path_as_json(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str]
+    ) -> None:
+        """Access ``keys`` (at least one) inside the JSON value ``write_base``,
+        keeping the last value as JSON rather than text.
+
+        Used where the value is a JSON array that a function reads as JSON,
+        such as the list of a ``x in doc.labels`` membership test: as text it
+        is not an array (``jsonb_array_elements_text(doc->>'labels')`` does not
+        exist on PostgreSQL, and BigQuery's ``JSON_VALUE`` of an array is NULL).
+        Default: one ``write_json_field_access`` per key, every one with
+        ``is_final=False`` (PostgreSQL ``doc->'labels'``, BigQuery
+        ``JSON_QUERY(doc, '$.labels')``).
+        """
+        base = write_base
+        for key in keys[:-1]:
+            def step(prev: WriteFunc = base, k: str = key) -> None:
+                self.write_json_field_access(w, prev, k, False)
+            base = step
+        self.write_json_field_access(w, base, keys[-1], False)
+
+    def json_comparison_operand_needs_parentheses(self) -> bool:
+        """Whether a one-step JSON access is parenthesized as a comparison operand.
+
+        DuckDB before 2.0 parses ``->``/``->>`` with lower precedence than
+        whatever stands to their left: ``age > 30 AND page->>'t' = 'x'`` reads
+        ``age > 30 AND page`` as the left operand of ``->>``, and
+        ``'x' = page->>'t'`` reads as ``('x' = page)->>'t'``. When this is True
+        the converter writes such an access in parentheses, except as the left
+        operand of a comparison that nothing can precede: the whole condition,
+        or the whole of a parenthesized group. Default: False.
+        """
+        return False
+
     @abstractmethod
     def write_json_existence(
         self, w: StringIO, is_jsonb: bool, field_name: str, write_base: WriteFunc
     ) -> None: ...
+
+    def write_json_path_existence(
+        self, w: StringIO, is_jsonb: bool, write_base: WriteFunc, keys: list[str]
+    ) -> None:
+        """``has()`` of a path of two or more ``keys`` inside the JSON value
+        ``write_base``. A key whose value is JSON null is present.
+
+        Default: the path as text ``IS NOT NULL``, which misses a JSON null.
+        Override with a test of the path itself.
+        """
+        self.write_json_path(w, write_base, keys)
+        w.write(" IS NOT NULL")
 
     @abstractmethod
     def write_json_array_elements(
@@ -201,12 +421,70 @@ class Dialect(ABC):
         w.write(f" {op} ")
         write_dur()
 
+    def write_date_arithmetic(
+        self,
+        w: StringIO,
+        op: str,
+        write_date: WriteFunc,
+        write_dur: WriteFunc,
+    ) -> None:
+        """``<date> <op> <duration or interval>`` where the left operand is a
+        DATE or DATETIME, not a TIMESTAMP.
+
+        Default: ``write_timestamp_arithmetic``. Override where the timestamp
+        form does not take a date (BigQuery's ``TIMESTAMP_ADD`` takes only a
+        TIMESTAMP, and units up to DAY).
+        """
+        self.write_timestamp_arithmetic(w, op, write_date, write_dur)
+
     # --- String Functions ---
 
     @abstractmethod
     def write_contains(
         self, w: StringIO, write_haystack: WriteFunc, write_needle: WriteFunc
     ) -> None: ...
+
+    def write_string_position(
+        self, w: StringIO, write_needle: WriteFunc, write_haystack: WriteFunc
+    ) -> None:
+        """The 1-based position of ``needle`` in ``haystack``, 0 if absent.
+
+        Default: ``POSITION(needle IN haystack)``. Override where that syntax
+        does not exist (SQLite ``INSTR``, BigQuery ``STRPOS``).
+        """
+        w.write("POSITION(")
+        write_needle()
+        w.write(" IN ")
+        write_haystack()
+        w.write(")")
+
+    def write_substring_int(
+        self, w: StringIO, write_expr: WriteFunc, *, grouped: bool
+    ) -> None:
+        """An int argument of ``SUBSTRING`` that is not an integer literal.
+
+        Used for a non-literal position or length bound of ``substring()``,
+        ``charAt()``, ``indexOf()`` and ``lastIndexOf()``. ``grouped`` is true
+        where the value is subtracted, so an expression of more than one term
+        must be kept in one piece: ``LENGTH(name) - (LENGTH(name) - 2)``.
+
+        Default: the expression, in parentheses when ``grouped``. Override
+        where ``SUBSTRING`` does not take the SQL type of a CEL int
+        (PostgreSQL, whose ``SUBSTRING`` takes only ``integer``).
+        """
+        if grouped:
+            w.write("(")
+        write_expr()
+        if grouped:
+            w.write(")")
+
+    def write_reverse(self, w: StringIO, write_expr: WriteFunc) -> None:
+        """A string reversed. Default: ``REVERSE(expr)``. Override to raise
+        ``UnsupportedDialectFeatureError`` where there is no such function
+        (SQLite)."""
+        w.write("REVERSE(")
+        write_expr()
+        w.write(")")
 
     @abstractmethod
     def write_split(
@@ -238,14 +516,55 @@ class Dialect(ABC):
     ) -> None:
         """Write the FROM source of a comprehension subquery, binding iter_var.
 
-        The default binds the unnest alias directly, which is only correct
-        where the source is row-valued (PostgreSQL/BigQuery/Spark UNNEST).
-        Table-valued sources (SQLite json_each, MySQL JSON_TABLE) and
-        DuckDB's struct-producing UNNEST override this to rename the value
-        column to iter_var, so bare references to it resolve.
+        The default binds the unnest alias directly: ``UNNEST(src) AS x``.
+        Where the source is table-valued (SQLite json_each, MySQL JSON_TABLE)
+        the alias names the row, and ``write_comprehension_element`` refers to
+        its value column. DuckDB's UNNEST gives a struct row, so it binds the
+        value with a column alias instead.
         """
         self.write_unnest(w, write_source)
         w.write(f" AS {iter_var}")
+
+    def write_json_array_comprehension_source(
+        self,
+        w: StringIO,
+        write_array: Callable[[bool], None],
+        iter_var: str,
+        is_jsonb: bool,
+        elements_as_json: bool = False,
+    ) -> None:
+        """The FROM source of a comprehension over a JSON array, binding iter_var
+        to each element: as text, or as a JSON value when ``elements_as_json``
+        (an array of objects, whose fields the body reads as from a JSON
+        column).
+
+        ``write_array(as_json)`` writes the array: as JSON when ``as_json``,
+        otherwise as text. ``is_jsonb`` says whether a PostgreSQL column is
+        jsonb rather than json. Default: ``write_comprehension_source`` over the
+        array as JSON.
+        """
+        self.write_comprehension_source(w, lambda: write_array(True), iter_var)
+
+    def write_comprehension_element(self, w: StringIO, iter_var: str) -> None:
+        """A reference to the current element of a comprehension.
+
+        Default: the name bound by ``write_comprehension_source``. Override
+        where that name is a row (MySQL ``x.value``, SQLite ``x.value``).
+        """
+        w.write(iter_var)
+
+    def comprehension_result_as_derived_table(self) -> bool:
+        """Whether a comprehension over the result of ``map()`` or ``filter()``
+        reads that result as a derived table rather than as the list it builds.
+
+        MySQL cannot read the list: in ``JSON_TABLE((SELECT JSON_ARRAYAGG(...)
+        FROM JSON_TABLE(col, ...)), ...)`` the subquery does not see the row's
+        columns ("Unknown column 'col' in 'a table function argument'"). When
+        this is True the converter writes ``(SELECT <element> AS value FROM
+        <source> AS x [WHERE <filter>]) AS y`` as the source, and refers to
+        its elements with ``write_comprehension_element``. Default: False.
+        """
+        return False
 
     def write_comprehension_exists(self, w: StringIO, write_body: WriteFunc) -> None:
         """Wrap a comprehension's existential subquery: EXISTS (SELECT 1 FROM <body>)."""

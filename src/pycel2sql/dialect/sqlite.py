@@ -72,8 +72,7 @@ class SQLiteDialect(Dialect):
     # write_string_literal: inherits the base default (single-quote escaping).
 
     def write_bytes_literal(self, w: StringIO, value: bytes) -> None:
-        hex_str = value.hex().upper()
-        w.write(f"X'{hex_str}'")
+        w.write(f"X'{value.hex()}'")
 
     def write_param_placeholder(self, w: StringIO, param_index: int) -> None:
         w.write("?")
@@ -89,8 +88,27 @@ class SQLiteDialect(Dialect):
             "SQLite does not have built-in regex support",
         )
 
+    def write_regex_match_expr(
+        self, w: StringIO, write_target: WriteFunc, write_pattern: WriteFunc
+    ) -> None:
+        raise UnsupportedDialectFeatureError(
+            "regex not supported by SQLite dialect",
+            "SQLite does not have built-in regex support",
+        )
+
     def write_like_escape(self, w: StringIO) -> None:
         w.write(" ESCAPE '\\'")
+
+    def write_list_concat(
+        self, w: StringIO, write_lhs: WriteFunc, write_rhs: WriteFunc
+    ) -> None:
+        # A list is JSON text, and SQLite has no function that joins two JSON
+        # arrays: || joins the texts, json_array(1) || json_array(2) is
+        # [1][2], which is not JSON.
+        raise UnsupportedDialectFeatureError(
+            "list concatenation is not supported by SQLite",
+            "SQLite has no function that joins two JSON arrays",
+        )
 
     def write_array_membership(
         self, w: StringIO, write_elem: WriteFunc, write_array: WriteFunc
@@ -101,6 +119,26 @@ class SQLiteDialect(Dialect):
         w.write("))")
 
     # --- Type Casting ---
+
+    def write_bool_to_string_cast(
+        self,
+        w: StringIO,
+        write_expr: WriteFunc,
+        write_negated: WriteFunc,
+        nullable: bool,
+    ) -> None:
+        # SQLite has no boolean type: TRUE is the integer 1, and a cast to a string
+        # gives '1', where CEL's string(true) is "true". A NULL must stay NULL
+        # (CEL cannot convert null), so anything but a literal gets a branch
+        # for false and no ELSE.
+        w.write("CASE WHEN ")
+        write_expr()
+        if not nullable:
+            w.write(" THEN 'true' ELSE 'false' END")
+            return
+        w.write(" THEN 'true' WHEN ")
+        write_negated()
+        w.write(" THEN 'false' END")
 
     def write_cast_to_numeric(self, w: StringIO, write_expr: WriteFunc) -> None:
         write_expr()
@@ -167,6 +205,15 @@ class SQLiteDialect(Dialect):
         w.write("json_type(")
         write_base()
         w.write(f", '$.{escaped}') IS NOT NULL")
+
+    def write_json_path_existence(
+        self, w: StringIO, is_jsonb: bool, write_base: WriteFunc, keys: list[str]
+    ) -> None:
+        # json_type is 'null' for a JSON null and SQL NULL only for no value.
+        path = ".".join(key.replace("'", "''") for key in keys)
+        w.write("json_type(")
+        write_base()
+        w.write(f", '$.{path}') IS NOT NULL")
 
     def write_json_array_elements(
         self, w: StringIO, is_jsonb: bool, as_text: bool, write_expr: WriteFunc
@@ -236,11 +283,25 @@ class SQLiteDialect(Dialect):
         write_expr: WriteFunc,
         write_tz: WriteFunc | None,
     ) -> None:
+        if write_tz is not None:
+            # SQLite has no time zone database. Dropping the argument would
+            # silently return the UTC value, so refuse instead.
+            raise UnsupportedDialectFeatureError(
+                "time zone conversion is not supported by SQLite dialect",
+                f"timestamp accessor ({part}) with a time zone argument is not supported by SQLite",
+            )
         fmt = _STRFTIME_MAP.get(part)
         if fmt is None:
             w.write(f"EXTRACT({part} FROM ")
             write_expr()
             w.write(")")
+            return
+        if part == "MILLISECONDS":
+            # %f is the seconds with their fraction, "SS.SSS"; the milliseconds
+            # are the three digits after the point.
+            w.write("CAST(substr(strftime('%f', ")
+            write_expr()
+            w.write("), 4) AS INTEGER)")
             return
         w.write(f"CAST(strftime('{fmt}', ")
         write_expr()
@@ -281,6 +342,22 @@ class SQLiteDialect(Dialect):
         w.write(", ")
         write_needle()
         w.write(") > 0")
+
+    def write_string_position(
+        self, w: StringIO, write_needle: WriteFunc, write_haystack: WriteFunc
+    ) -> None:
+        # SQLite has no POSITION(x IN y): it reads "IN y" as a table.
+        w.write("INSTR(")
+        write_haystack()
+        w.write(", ")
+        write_needle()
+        w.write(")")
+
+    def write_reverse(self, w: StringIO, write_expr: WriteFunc) -> None:
+        raise UnsupportedDialectFeatureError(
+            "reverse() is not supported by SQLite",
+            "SQLite has no REVERSE function",
+        )
 
     def write_split(
         self, w: StringIO, write_str: WriteFunc, write_delim: WriteFunc
@@ -323,14 +400,12 @@ class SQLiteDialect(Dialect):
         write_source()
         w.write(")")
 
-    def write_comprehension_source(
-        self, w: StringIO, write_source: WriteFunc, iter_var: str
-    ) -> None:
-        # json_each is table-valued (rows of key, value, type, ...), so a bare
-        # reference to the alias is "no such column"; rename value to iter_var.
-        w.write(f"(SELECT value AS {iter_var} FROM ")
-        self.write_unnest(w, write_source)
-        w.write(") AS _t")
+    # write_comprehension_source: inherits the base default, json_each(...)
+    # AS x. json_each is table-valued (rows of key, value, type, ...): the
+    # alias names the row, and the element is its value column.
+
+    def write_comprehension_element(self, w: StringIO, iter_var: str) -> None:
+        w.write(f"{iter_var}.value")
 
     def write_array_subquery_open(self, w: StringIO) -> None:
         w.write("(SELECT json_group_array(")

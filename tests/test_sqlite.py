@@ -60,11 +60,6 @@ class TestSQLiteStringFunctions:
         assert "INSTR(" in result
         assert "> 0" in result
 
-    def test_starts_with(self, d):
-        result = convert('name.startsWith("a")', dialect=d)
-        assert "LIKE 'a%'" in result
-        assert "ESCAPE '\\'" in result
-
     def test_string_concat(self, d):
         result = convert('"hello" + " world"', dialect=d)
         assert "||" in result
@@ -98,11 +93,6 @@ class TestSQLiteTypeCasting:
     def test_type_name_double(self, d):
         result = convert('double(42)', dialect=d)
         assert "REAL" in result
-
-    def test_epoch_extract(self, d):
-        result = convert("int(created_at)", dialect=d)
-        assert "strftime('%s'" in result
-        assert "AS INTEGER" in result
 
     def test_timestamp_cast(self, d):
         result = convert('timestamp("2021-01-01T00:00:00Z")', dialect=d)

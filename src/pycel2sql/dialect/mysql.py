@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from io import StringIO
 
 from pycel2sql._errors import UnsupportedDialectFeatureError
@@ -83,8 +84,7 @@ class MySQLDialect(Dialect):
         w.write(f"'{escaped}'")
 
     def write_bytes_literal(self, w: StringIO, value: bytes) -> None:
-        hex_str = value.hex().upper()
-        w.write(f"X'{hex_str}'")
+        w.write(f"X'{value.hex()}'")
 
     def write_param_placeholder(self, w: StringIO, param_index: int) -> None:
         w.write("?")
@@ -103,23 +103,85 @@ class MySQLDialect(Dialect):
     def write_regex_match(
         self, w: StringIO, write_target: WriteFunc, pattern: str, case_insensitive: bool
     ) -> None:
+        if case_insensitive:
+            # A leading (?i) was taken off the pattern. REGEXP follows the
+            # column's collation, so the flag must be passed explicitly:
+            # match type 'i' ignores case whatever the collation.
+            w.write("REGEXP_LIKE(")
+            write_target()
+            w.write(", ")
+            self.write_string_literal(w, pattern)
+            w.write(", 'i')")
+            return
         write_target()
         w.write(" REGEXP ")
         self.write_string_literal(w, pattern)
 
+    def write_regex_match_expr(
+        self, w: StringIO, write_target: WriteFunc, write_pattern: WriteFunc
+    ) -> None:
+        write_target()
+        w.write(" REGEXP ")
+        write_pattern()
+
     def write_like_escape(self, w: StringIO) -> None:
         w.write(" ESCAPE '\\\\'")
+
+    def write_like_pattern_concat(
+        self, w: StringIO, write_lhs: WriteFunc, write_rhs: WriteFunc
+    ) -> None:
+        # || is logical OR on MySQL.
+        self.write_string_concat(w, write_lhs, write_rhs)
+
+    def write_list_concat(
+        self, w: StringIO, write_lhs: WriteFunc, write_rhs: WriteFunc
+    ) -> None:
+        # Lists are JSON arrays. CONCAT of two of them is the text '[1][2]',
+        # which is not JSON, and || is logical OR.
+        w.write("JSON_MERGE_PRESERVE(")
+        write_lhs()
+        w.write(", ")
+        write_rhs()
+        w.write(")")
 
     def write_array_membership(
         self, w: StringIO, write_elem: WriteFunc, write_array: WriteFunc
     ) -> None:
-        w.write("JSON_CONTAINS(")
-        write_array()
-        w.write(", JSON_EXTRACT(JSON_ARRAY(")
+        # The element is wrapped in a one-element array, so any JSON value of
+        # the list can match it, as in the JSON array membership forms below.
+        w.write("JSON_OVERLAPS(JSON_ARRAY(")
         write_elem()
-        w.write("), '$[0]'))")
+        w.write("), ")
+        write_array()
+        w.write(")")
 
     # --- Type Casting ---
+
+    def write_bool_to_string_cast(
+        self,
+        w: StringIO,
+        write_expr: WriteFunc,
+        write_negated: WriteFunc,
+        nullable: bool,
+    ) -> None:
+        # MySQL has no boolean type: TRUE is the integer 1, and a cast to a string
+        # gives '1', where CEL's string(true) is "true". A NULL must stay NULL
+        # (CEL cannot convert null), so anything but a literal gets a branch
+        # for false and no ELSE.
+        w.write("CASE WHEN ")
+        write_expr()
+        if not nullable:
+            w.write(" THEN 'true' ELSE 'false' END")
+            return
+        w.write(" THEN 'true' WHEN ")
+        write_negated()
+        w.write(" THEN 'false' END")
+
+    def write_string_length(self, w: StringIO, write_expr: WriteFunc) -> None:
+        # LENGTH counts bytes on MySQL; CEL's size() counts characters.
+        w.write("CHAR_LENGTH(")
+        write_expr()
+        w.write(")")
 
     def write_cast_to_numeric(self, w: StringIO, write_expr: WriteFunc) -> None:
         write_expr()
@@ -181,6 +243,23 @@ class MySQLDialect(Dialect):
         else:
             w.write(f"->'$.{escaped}'")
 
+    def write_json_path(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str]
+    ) -> None:
+        # -> and ->> take a column on the left, not an expression, so a nested
+        # access is one path: col->>'$.a.b', never col->'$.a'->>'$.b'.
+        write_base()
+        path = ".".join(key.replace("'", "''") for key in keys)
+        w.write(f"->>'$.{path}'")
+
+    def write_json_path_as_json(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str]
+    ) -> None:
+        # One path, as in write_json_path, with -> so the value stays JSON.
+        write_base()
+        path = ".".join(key.replace("'", "''") for key in keys)
+        w.write(f"->'$.{path}'")
+
     def write_json_existence(
         self, w: StringIO, is_jsonb: bool, field_name: str, write_base: WriteFunc
     ) -> None:
@@ -188,6 +267,14 @@ class MySQLDialect(Dialect):
         w.write("JSON_CONTAINS_PATH(")
         write_base()
         w.write(f", 'one', '$.{escaped}')")
+
+    def write_json_path_existence(
+        self, w: StringIO, is_jsonb: bool, write_base: WriteFunc, keys: list[str]
+    ) -> None:
+        path = ".".join(key.replace("'", "''") for key in keys)
+        w.write("JSON_CONTAINS_PATH(")
+        write_base()
+        w.write(f", 'one', '$.{path}')")
 
     def write_json_array_elements(
         self, w: StringIO, is_jsonb: bool, as_text: bool, write_expr: WriteFunc
@@ -229,14 +316,41 @@ class MySQLDialect(Dialect):
         write_expr: WriteFunc,
         write_tz: WriteFunc | None,
     ) -> None:
-        if part == "DOW":
-            # MySQL DAYOFWEEK: 1=Sunday; convert to CEL ISO: 0=Monday
-            w.write("(DAYOFWEEK(")
+        def write_local() -> None:
+            # MySQL has no AT TIME ZONE. CONVERT_TZ converts from UTC, which is
+            # what a DATETIME column is taken to hold. A zone name needs the
+            # server's time zone tables; without them CONVERT_TZ returns NULL.
+            if write_tz is None:
+                write_expr()
+                return
+            w.write("CONVERT_TZ(")
             write_expr()
-            w.write(") + 5) % 7")
+            w.write(", '+00:00', ")
+            write_tz()
+            w.write(")")
+
+        if part == "DOW":
+            # DAYOFWEEK is 1 for Sunday; CEL's getDayOfWeek() is 0 for Sunday.
+            w.write("DAYOFWEEK(")
+            write_local()
+            w.write(") - 1")
+            return
+        if part == "DOY":
+            # EXTRACT has no day-of-year unit. DAYOFYEAR is 1-based; the
+            # converter subtracts one for CEL's zero-based getDayOfYear().
+            w.write("DAYOFYEAR(")
+            write_local()
+            w.write(")")
+            return
+        if part == "MILLISECONDS":
+            # EXTRACT has no millisecond unit; MICROSECOND is the fraction of
+            # the second in microseconds.
+            w.write("EXTRACT(MICROSECOND FROM ")
+            write_local()
+            w.write(") DIV 1000")
             return
         w.write(f"EXTRACT({part} FROM ")
-        write_expr()
+        write_local()
         w.write(")")
 
     # write_timestamp_arithmetic: inherits the base infix `<ts> <op> <dur>` default.
@@ -255,17 +369,22 @@ class MySQLDialect(Dialect):
     def write_split(
         self, w: StringIO, write_str: WriteFunc, write_delim: WriteFunc
     ) -> None:
-        # MySQL doesn't have a native split; simplified implementation
-        w.write("JSON_ARRAY(")
-        write_str()
-        w.write(")")
+        # MySQL has no function that splits a string into an array. The former
+        # JSON_ARRAY(str) ignored the delimiter (always one element), and
+        # building JSON text by replacing the delimiter breaks when it occurs
+        # inside an escape that JSON_QUOTE writes. So split() is refused.
+        raise UnsupportedDialectFeatureError(
+            "split() is not supported in MySQL",
+            "MySQL has no function that splits a string into an array",
+        )
 
     def write_split_with_limit(
         self, w: StringIO, write_str: WriteFunc, write_delim: WriteFunc, limit: int
     ) -> None:
-        w.write("JSON_ARRAY(")
-        write_str()
-        w.write(")")
+        raise UnsupportedDialectFeatureError(
+            "split() is not supported in MySQL",
+            "MySQL has no function that splits a string into an array",
+        )
 
     def write_join(
         self, w: StringIO, write_array: WriteFunc, write_delim: WriteFunc
@@ -289,14 +408,35 @@ class MySQLDialect(Dialect):
         write_source()
         w.write(", '$[*]' COLUMNS(value TEXT PATH '$'))")
 
-    def write_comprehension_source(
-        self, w: StringIO, write_source: WriteFunc, iter_var: str
+    # write_comprehension_source: inherits the base default, JSON_TABLE(...)
+    # AS x. The alias names the row; the element is its value column.
+
+    def write_json_array_comprehension_source(
+        self,
+        w: StringIO,
+        write_array: Callable[[bool], None],
+        iter_var: str,
+        is_jsonb: bool,
+        elements_as_json: bool = False,
     ) -> None:
-        # JSON_TABLE is table-valued, so the value column is renamed to
-        # iter_var through a derived table (JSON_TABLE itself needs an alias).
-        w.write(f"(SELECT value AS {iter_var} FROM ")
-        self.write_unnest(w, write_source)
-        w.write(" AS jt) AS _t")
+        # JSON_TABLE reads the array from its text as well as from JSON. A
+        # TEXT column is NULL for an element that is an object, so an array of
+        # objects gives a JSON column.
+        if not elements_as_json:
+            self.write_comprehension_source(w, lambda: write_array(False), iter_var)
+            return
+        w.write("JSON_TABLE(")
+        write_array(False)
+        w.write(f", '$[*]' COLUMNS(value JSON PATH '$')) AS {iter_var}")
+
+    def write_comprehension_element(self, w: StringIO, iter_var: str) -> None:
+        w.write(f"{iter_var}.value")
+
+    def comprehension_result_as_derived_table(self) -> bool:
+        # JSON_TABLE((SELECT JSON_ARRAYAGG(...) FROM JSON_TABLE(col, ...)), ...)
+        # fails: the subquery does not see the row's columns ("Unknown column
+        # 'col' in 'a table function argument'", 8.0 and 8.4).
+        return True
 
     def write_comprehension_exists(self, w: StringIO, write_body: WriteFunc) -> None:
         # Not EXISTS: the MySQL 8.x optimizer turns a correlated EXISTS into a

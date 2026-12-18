@@ -91,9 +91,9 @@ Placeholder styles per dialect:
 
 ### What is bound and what is inlined
 
-`convert_parameterized()` binds the string, number and bytes literals of the CEL expression. A few arguments must be literals in the generated SQL and are always inlined, by `convert()` and `convert_parameterized()` alike:
+`convert_parameterized()` binds the string, number and bytes literals of the CEL expression (a bytes literal as the bytes it denotes: `b"\xc3\xab"` binds `b'\xc3\xab'`). A few arguments must be literals in the generated SQL and are always inlined, by `convert()` and `convert_parameterized()` alike:
 
-- the pattern of `matches()`
+- the pattern of `matches()` when it is a string literal (a pattern from a column or another expression is written as that expression)
 - the prefix or suffix of `startsWith()` / `endsWith()` (written as a `LIKE` pattern)
 - the format string of `format()`
 - the value of `duration()` and the unit of `interval()`
@@ -129,6 +129,27 @@ sql = convert('context["host"] == "a"', json_variables={"context"})
 # Nested paths: intermediate keys use ->, final key uses ->>
 sql = convert("tags.corpus.section == 'x'", json_variables={"tags"})
 # => tags->'corpus'->>'section' = 'x'
+# MySQL:  tags->>'$.corpus.section' = 'x'
+# DuckDB: (tags->'corpus'->>'section') = 'x'
+```
+
+Give `json_variables` as a mapping from each name to the CEL type of the variable's values (for `map<string, V>`, `V`) when the values are not strings. A number type (`"int"`, `"uint"`, `"double"`) makes each value a number in SQL, wherever it appears; a list type (`"list<string>"`) makes `size()` count the list's elements. A set of names, as above, leaves every value text.
+
+```python
+jv = {"counts": "int", "doc": "list<string>", "page": "string"}
+
+convert("counts.views + 1 > 10", json_variables=jv)
+# => (counts->>'views')::numeric + 1 > 10
+# MySQL:    (counts->>'$.views') + 0 + 1 > 10
+# SQLite:   (json_extract(counts, '$.views')) + 0 + 1 > 10
+# DuckDB:   (counts->>'views')::DOUBLE + 1 > 10
+# BigQuery: CAST(JSON_VALUE(counts, '$.views') AS FLOAT64) + 1 > 10
+
+convert("size(doc.labels) == 2", json_variables=jv)
+# => COALESCE(jsonb_array_length(doc->'labels'), 0) = 2
+
+convert('doc.labels.exists(l, l == "x")', json_variables=jv)
+# => EXISTS (SELECT 1 FROM jsonb_array_elements_text(doc->'labels') AS l WHERE l = 'x')
 ```
 
 `json_variables` takes precedence over schema-declared JSON. Comprehension iter vars shadow `json_variables` (collisions are not treated as JSON inside the comprehension body).
@@ -269,15 +290,97 @@ All five JDBC-style dialects are supported: `introspect_postgres`, `introspect_d
 - **Comparisons**: `==`, `!=`, `<`, `<=`, `>`, `>=`
 - **Logic**: `&&`, `||`, `!`
 - **Arithmetic**: `+`, `-`, `*`, `/`, `%`
-- **String functions**: `contains()`, `startsWith()`, `endsWith()`, `matches()`, `size()`, `split()`, `join()`
+- **String functions**: `contains()`, `startsWith()`, `endsWith()`, `matches()`, `size()`, `split()` (not on MySQL or SQLite), `join()`
 - **Type casting**: `int()`, `uint()`, `double()`, `string()`, `bool()`, `bytes()`, `timestamp()`, `duration()`
-- **Collections**: `in` operator, list literals, `size()`, index access
-- **Timestamps & durations**: arithmetic, `getFullYear()`, `getMonth()`, `getDayOfMonth()`, `getHours()`, `getMinutes()`, `getSeconds()`
+- **Collections**: `in` operator, list literals, list concatenation (`+`), `size()`, index access
+- **Timestamps & durations**: arithmetic, and the ten accessors `getFullYear()`, `getMonth()`, `getDate()`, `getDayOfMonth()`, `getDayOfWeek()`, `getDayOfYear()`, `getHours()`, `getMinutes()`, `getSeconds()`, `getMilliseconds()`, each optionally with a time zone name (see [Timestamp accessors](#timestamp-accessors))
 - **Macros**: `exists()`, `all()`, `exists_one()`, `map()`, `filter()`
 - **Ternary**: conditional expressions
 - **JSON**: field access, `has()` existence checks, nested paths
-- **Regex**: `matches()` with RE2 syntax
+- **Regex**: `matches()` with RE2 syntax; the pattern can be a literal or any string expression, such as a column (see [Regular expressions](#regular-expressions))
 - **Structs**: struct construction
+
+### Where the dialect or the operand's type changes the SQL
+
+pycel2sql parses CEL but does not type-check it. It knows an operand's type only from the expression itself (a literal, a comparison, `&&` / `||` / `!`, `in`, a function such as `startsWith()` or `has()` whose result is boolean) or from a schema field whose `type` says so (`FieldSchema("adult", type="boolean")`). A bare identifier with no schema is not recognised and gets the plain form.
+
+| CEL | Dialect | SQL |
+|---|---|---|
+| `int(true)`, `int(age > 18)`, `int(adult)` with a boolean schema field | PostgreSQL | `CAST(TRUE AS INTEGER)`: PostgreSQL cannot cast boolean to `BIGINT`. Other operands keep `CAST(x AS BIGINT)`. |
+| `string(true)` | MySQL, SQLite | `CASE WHEN TRUE THEN 'true' ELSE 'false' END`: there is no boolean type, and a cast gives `'1'`. |
+| `string(adult)`, `string(age > 18)` | MySQL, SQLite | `CASE WHEN adult THEN 'true' WHEN NOT adult THEN 'false' END`: anything but a literal can be NULL, and NULL must stay NULL, as it does with the cast on the other dialects. A compound operand is negated in parentheses, `NOT (age > 18)`. |
+| `size(name)`, `"abc".size()` | MySQL | `CHAR_LENGTH(name)`: `LENGTH` counts bytes there. A bytes value (`b"..."`, `bytes(x)`, a schema field typed `bytes`/`blob`/`binary`) keeps `LENGTH`. |
+| `size(data)` with a bytes schema field, `size(b"...")` | DuckDB | `octet_length(data)`: DuckDB has no `LENGTH` for `BLOB`. The other dialects use `LENGTH`, which counts bytes for a binary value. |
+| `size(b"\xc3\xab")` | all | The literal is the bytes it denotes, C3 AB, and nothing else gives it a type, so it is written as a binary value: PostgreSQL `LENGTH('\xc3ab'::bytea)`, MySQL and SQLite `LENGTH(X'c3ab')`, DuckDB `octet_length('\xC3\xAB'::BLOB)`, BigQuery `LENGTH(b"\303\253")`, Spark `LENGTH(X'C3AB')`. |
+| `data == b"test"` | PostgreSQL, DuckDB | `data = '\x74657374'` (DuckDB `'\x74\x65\x73\x74'`): beside a comparison the other operand gives the literal its type, so it is written untyped. Two bytes literals compared with each other are both typed. |
+| `ts.getHours("Asia/Tokyo")` and every other accessor given a time zone | MySQL | `EXTRACT(HOUR FROM CONVERT_TZ(ts, '+00:00', 'Asia/Tokyo'))`. The column is taken to hold UTC. A zone name needs the server's time zone tables; without them `CONVERT_TZ` returns `NULL`. |
+| the same | SQLite | Raises `UnsupportedDialectFeatureError`: SQLite has no time zone data. Without the argument the accessor converts as before. |
+| the same | PostgreSQL, DuckDB, BigQuery, Spark | `EXTRACT(HOUR FROM ts AT TIME ZONE 'Asia/Tokyo')` |
+| `[1] + [2]`, `tags + string_list` (list literals, list columns, `split()`/`map()`/`filter()`) | PostgreSQL, DuckDB, BigQuery, Spark | `ARRAY[1] \|\| ARRAY[2]`, `tags \|\| string_list` |
+| the same | MySQL | `JSON_MERGE_PRESERVE(JSON_ARRAY(1), JSON_ARRAY(2))`: lists are JSON arrays, `CONCAT` would give the text `[1][2]`, and `\|\|` is logical OR. |
+| `x in [1, 2]`, `"a" in tags` | MySQL | `JSON_OVERLAPS(JSON_ARRAY(x), JSON_ARRAY(1, 2))` (MySQL 8.0.17 or later) |
+| `"x" in doc.labels` where `doc` is a `json_variables` entry or a schema JSON field | all | The list inside the JSON value is extracted as JSON, not as text: PostgreSQL `jsonb_array_elements_text(doc->'labels')`, MySQL `doc->'$.labels'`, DuckDB `json_each(doc->'labels')`, BigQuery `JSON_VALUE_ARRAY(JSON_QUERY(doc, '$.labels'))`. |
+| `age > 30 && page.title == "x"`, `"x" == page.title` (a one-step JSON access) | DuckDB | `age > 30 AND (page->>'title') = 'x'`, `'x' = (page->>'title')`: before 2.0 DuckDB gives `->>` lower precedence than whatever stands to its left. The access stays bare only as the left operand of a comparison (or `LIKE`) that is the whole condition or the whole of a parenthesized group: `page->>'title' = 'x'`, `NOT (page->>'title' = 'x')`. The condition of a comprehension's subquery counts as a whole condition: `... AS _t(v) WHERE v->>'color' = 'red'`, `WHERE NOT (v->>'color' = 'red')` (up to 0.9.0 these were parenthesized; both forms give the same rows). As the left operand of `= ANY` (`page.title in ["a"]`) it is parenthesized even then. As an operand of `\|\|` or arithmetic it is always parenthesized, and as a function argument never. |
+| `l.exists(x, ...)` over a list held in JSON (`doc.labels` on a `json_variables` entry, a schema JSON column such as `t.tags`, or a path in one) | all | The elements are taken as text: PostgreSQL `jsonb_array_elements_text(doc->'labels') AS x`, MySQL `JSON_TABLE(doc->>'$.labels', ...) AS x`, SQLite `json_each(json_extract(doc, '$.labels')) AS x`, DuckDB `UNNEST(CAST(doc->'labels' AS VARCHAR[])) AS _t(x)`, BigQuery `UNNEST(JSON_VALUE_ARRAY(JSON_QUERY(doc, '$.labels'))) AS x`, Spark `EXPLODE(from_json(..., 'ARRAY<STRING>')) AS x`. `size()` of such a list (a `json_variables` value typed `list<...>`, or a schema JSON column declared `repeated`) counts its elements: `COALESCE(jsonb_array_length(doc->'labels'), 0)`. |
+| any comprehension | MySQL, SQLite | The list's rows are bound by alias and the element is their value column: `FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE x.value = 'a'`, `FROM json_each(string_list) AS x WHERE x.value = 'a'`. |
+| `l.map(x, x + "!").exists(y, ...)`, `l.filter(...).all(...)` | MySQL | The mapped or filtered elements are a derived table, `(SELECT CONCAT(x.value, '!') AS value FROM JSON_TABLE(l, ...) AS x) AS y`: a subquery in the argument of `JSON_TABLE` does not see the row's columns. |
+| `has(obj.a.b)`, `has(t.meta.a.b)` (a path of two or more keys in JSON) | PostgreSQL, MySQL, SQLite, DuckDB | The path itself is tested, so a key whose value is JSON null is present: `jsonb_extract_path(obj, 'a', 'b') IS NOT NULL` (a `json` column: `t.meta->'a'->'b' IS NOT NULL`), `JSON_CONTAINS_PATH(obj, 'one', '$.a.b')`, `json_type(obj, '$.a.b') IS NOT NULL`, `json_exists(obj, '$.a.b')`. BigQuery and Spark keep `JSON_VALUE(...) IS NOT NULL` / `get_json_object(...) IS NOT NULL`, which miss a JSON null. |
+| `"x" + page.title` | PostgreSQL | `'x' \|\| (page->>'title')`: `\|\|` and `->>` have the same precedence, left to right. |
+| `name.startsWith(p)`, `name.endsWith(p)` where `p` is not a literal | all | The value's `\`, `%` and `_` are escaped in SQL: `name LIKE REPLACE(REPLACE(REPLACE(p, '\', '\\'), '%', '\%'), '_', '\_') \|\| '%' ESCAPE ...` (MySQL `CONCAT(..., '%')`). |
+| `name.indexOf("o")`, `name.lastIndexOf("o")` | SQLite, BigQuery | `INSTR(name, 'o')`, `STRPOS(name, 'o')`: neither has `POSITION(x IN y)`. |
+| `name.reverse()`, `name.lastIndexOf(...)` | SQLite | Raises `UnsupportedDialectFeatureError`: SQLite has no `REVERSE`. |
+| `name.indexOf("o", 3)` | all | The position in `SUBSTRING(name, 4)`, the literal offset folded in. A literal negative offset raises `InvalidArgumentsError`, as it is an error in CEL; up to 0.9.0 it converted (to `SUBSTRING(name, 0)`). An offset at or past the end gives -1. |
+| `name.lastIndexOf("o", 3)` | all but SQLite | The last match that starts at or before the offset: the search is over the prefix where a match starting at the offset would end, and an offset at or past the end gives -1: `CASE WHEN LENGTH(name) > 3 AND POSITION(REVERSE('o') IN REVERSE(SUBSTRING(name, 1, 3 + LENGTH('o')))) > 0 THEN LENGTH(SUBSTRING(...)) - POSITION(...) - LENGTH('o') + 1 ELSE -1 END`. A literal negative offset raises `InvalidArgumentsError`, as it is an error in CEL. Up to 0.8.0 the offset was ignored, and a negative one converted. |
+| `name.substring(size(name) - 2, size(name))`, `name.charAt(i)`, `name.indexOf("o", i)` (a bound that is not an integer literal) | PostgreSQL | Each such bound of `SUBSTRING` is `CAST(x AS INTEGER)`: `SUBSTRING(name, CAST(LENGTH(name) - 2 AS INTEGER) + 1, CAST(LENGTH(name) AS INTEGER) - CAST(LENGTH(name) - 2 AS INTEGER))`. PostgreSQL's `SUBSTRING` takes only `integer`, and a CEL int is `bigint` (a `BIGINT` column, or an int parameter sent as `int8`), which fails ("function substring(text, bigint, bigint) does not exist"). A value beyond the range of `integer` fails. The other dialects write a start that is not a literal in parentheses where it is subtracted, `LENGTH(name) - (LENGTH(name) - 2)`, and a literal start as a number, `LENGTH(name) - 1`. |
+| `t.items.exists(i, has(i.sku.code))`, `t.items.exists(i, i.sku.code == "A1")` where `items` is a JSON array column whose `FieldSchema.element_type` is `"json"` or `"jsonb"` | PostgreSQL, MySQL, SQLite, DuckDB, BigQuery | Each element is a JSON value, and a field of the iteration variable is read from it as from a JSON column: PostgreSQL `jsonb_array_elements(t.items) AS i WHERE jsonb_extract_path(i, 'sku', 'code') IS NOT NULL` (`json_array_elements` and `i->'sku'->'code'` on a `json` column), MySQL `JSON_TABLE(t.items, '$[*]' COLUMNS(value JSON PATH '$')) AS i WHERE JSON_CONTAINS_PATH(i.value, 'one', '$.sku.code')`, SQLite `json_type(i.value, '$.sku.code') IS NOT NULL`, DuckDB `UNNEST(CAST(t.items AS JSON[])) AS _t(i) WHERE json_exists(i, '$.sku.code')`, BigQuery `UNNEST(JSON_QUERY_ARRAY(t.items))`. The same holds for a list whose type says nothing of its elements, a `dyn` list under a JSON column (`t.meta.variants.exists(v, v.color == "red")`) or a list under a `json_variables` entry, as soon as the comprehension reads a field of the iteration variable (`v.color`, `v["color"]`, `has(v.sku)`): PostgreSQL `jsonb_array_elements(t.meta->'variants') AS v WHERE v->>'color' = 'red'`, MySQL `JSON_TABLE(t.meta->>'$.variants', '$[*]' COLUMNS(value JSON PATH '$')) AS v WHERE v.value->>'$.color' = 'red'`, Spark `get_json_object(v, '$.color')`; up to 0.9.0 its elements were text and `v.color` a column path. Elements of any other array (text, or no `element_type`, and no field read) are taken as text, as above. Up to 0.8.0 `i.sku.code` was written as a column path, which no engine accepts. |
+| `t.items.exists(i, i.qty > 5)`, `t.items.exists(i, i.qty * 1.5 > 14.5)`, `t.meta.qty * 1.5 > 5` (a field of an element of a JSON list of objects, or of a JSON column) | all | The field is a JSON value of type `dyn` read as text, and it is written as a number when it is compared with a number, is an operand of `+`/`-` with one, or is an operand of `*`, `/` or unary minus: PostgreSQL `(i->>'qty')::numeric > 5`, MySQL `(i.value->>'$.qty') + 0 > 5`, SQLite `(json_extract(i.value, '$.qty')) + 0 > 5`, DuckDB `(i->>'qty')::DOUBLE > 5`, BigQuery `CAST(JSON_VALUE(i, '$.qty') AS FLOAT64) > 5`, Spark `(get_json_object(i, '$.qty')) + 0 > 5`. As an operand of `*`, `/` or unary minus the number is parenthesized on every dialect, `((i->>'qty')::numeric) * 1.5`, as is a `json_variables` number (`((counts->>'views')::numeric) * 2`). Compared with a string, or with another JSON value, the field stays text. Up to 0.10.0 an element's field was never cast (`i->>'qty' > 5`, an error on PostgreSQL and DuckDB), a JSON column's field was cast only when compared with a numeric literal (BigQuery `CAST((JSON_VALUE(...)) AS FLOAT64)`), and a `json_variables` number under `*` was parenthesized only on MySQL, SQLite and Spark. |
+| `"x" in t.meta.a.b` where `t.meta` is a `json` (not `jsonb`) column | PostgreSQL | `'x' = ANY(ARRAY(SELECT json_array_elements_text(t.meta->'a'->'b')))`: the functions follow the column. Up to 0.8.0 `jsonb_array_elements_text` was used, which does not take `json`. |
+| `[1] + [2]`, `tags + string_list` | SQLite | Raises `UnsupportedDialectFeatureError`: a list is JSON text, and SQLite has no function that joins two JSON arrays (`\|\|` gives `[1][2]`, which is not JSON). Up to 0.7.0, `a \|\| b` was emitted. |
+| `name.split(",")` | MySQL | Raises `UnsupportedDialectFeatureError`: MySQL has no function that splits a string into an array. (Up to 0.6.0, `JSON_ARRAY(name)` was emitted, which ignores the delimiter.) `split(d, 0)` and `split(d, 1)`, which split nothing, still convert. |
+
+### Regular expressions
+
+A string literal pattern is RE2. It is translated for the dialect (PostgreSQL gets POSIX classes, `(?:` becomes `(`) and checked before any SQL is written: length (500), nesting depth, group count, nested quantifiers (ReDoS), lookahead/lookbehind and named groups raise `InvalidRegexPatternError`. A leading `(?i)` becomes the dialect's case-insensitive form: PostgreSQL `name ~* 'p'`, MySQL `REGEXP_LIKE(name, 'p', 'i')`, DuckDB `regexp_matches(name, 'p', 'i')`; BigQuery and Spark read `(?i)` themselves and get the pattern unchanged.
+
+A pattern that is not a literal, such as a column (`name.matches(pattern)`), is only known when the query runs. It is passed to the engine as it is: PostgreSQL `name ~ pattern`, MySQL `name REGEXP pattern`, DuckDB `regexp_matches(name, pattern)`, BigQuery `REGEXP_CONTAINS(name, pattern)`, Spark `name RLIKE pattern`; anything but a plain column is parenthesized. **None of the checks above apply to it**: nothing translates it from RE2, validates it, limits it, or reads a `(?i)` in it, and it runs with the engine's own syntax and cost. Allow it only where the column's values are trusted. SQLite raises `UnsupportedDialectFeatureError`, as for a literal. A custom `Dialect` supports it by overriding `write_regex_match_expr`; the default raises `UnsupportedDialectFeatureError`.
+
+### Timestamp accessors
+
+The accessors return what the CEL language definition says, on every dialect:
+
+| Accessor | Result |
+|---|---|
+| `getFullYear()` | the year |
+| `getMonth()` | 0 to 11, 0 for January |
+| `getDate()` | day of the month, 1 to 31 |
+| `getDayOfMonth()` | day of the month, 0 to 30 |
+| `getDayOfWeek()` | 0 to 6, 0 for Sunday |
+| `getDayOfYear()` | 0 to 365 |
+| `getHours()`, `getMinutes()`, `getSeconds()` | whole numbers; a fraction of a second is dropped |
+| `getMilliseconds()` | the milliseconds within the second, 0 to 999 |
+
+Where a dialect's own field counts differently, the SQL adjusts:
+
+| Accessor | Dialect | SQL |
+|---|---|---|
+| `getMonth()`, `getDayOfMonth()`, `getDayOfYear()` | all | the 1-based field `- 1` |
+| `getDayOfWeek()` | MySQL | `DAYOFWEEK(ts) - 1` |
+| | BigQuery | `(EXTRACT(DAYOFWEEK FROM ts) - 1)` |
+| | Spark | `(dayofweek(ts) - 1)` |
+| `getDayOfYear()` | MySQL | `DAYOFYEAR(ts) - 1` |
+| | BigQuery | `EXTRACT(DAYOFYEAR FROM ts) - 1` |
+| `getSeconds()` | PostgreSQL | `FLOOR(EXTRACT(SECOND FROM ts))`: the field keeps the fraction there |
+| | Spark | `second(ts)`: Spark documents `EXTRACT(SECOND ...)` as keeping the fraction |
+| `getMilliseconds()` | PostgreSQL | `FLOOR(EXTRACT(MILLISECONDS FROM ts)) % 1000` |
+| | DuckDB | `EXTRACT(MILLISECONDS FROM ts) % 1000` |
+| | MySQL | `EXTRACT(MICROSECOND FROM ts) DIV 1000` |
+| | SQLite | `CAST(substr(strftime('%f', ts), 4) AS INTEGER)` |
+| | BigQuery | `EXTRACT(MILLISECOND FROM ts)` |
+| | Spark | raises `UnsupportedDialectFeatureError`: Spark's `EXTRACT` has no millisecond field |
+
+An accessor whose SQL is more than one term is put in parentheses when it is an operand of `+`, `-`, `*`, `/` or unary minus: `ts.getMonth() * 2` is `(EXTRACT(MONTH FROM ts) - 1) * 2` and `-ts.getMonth()` is `-(EXTRACT(MONTH FROM ts) - 1)`. A one-term accessor, one already in parentheses (the day of the week on BigQuery and Spark), and one beside a comparison get none. `%` is written `MOD(a, b)`, whose arguments need none.
+
+Spark and BigQuery output is not executed by the test suite.
 
 ## Index Analysis
 
@@ -305,7 +408,7 @@ sql = convert(
 )
 ```
 
-Additional built-in limits: comprehension nesting (3 levels), regex pattern length (500 chars), field name length (63 chars), byte array size (10,000).
+Additional built-in limits: comprehension nesting (3 levels), regex pattern length (500 chars, for a literal pattern; see [Regular expressions](#regular-expressions)), field name length (63 chars), byte array size (10,000).
 
 ## Development
 
