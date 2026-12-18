@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from io import StringIO
 
 from pycel2sql._utils import convert_re2_to_re2_native, validate_sql_field_name
@@ -125,6 +126,10 @@ class BigQueryDialect(Dialect):
         write_expr()
         w.write(" AS FLOAT64)")
 
+    def write_json_number(self, w: StringIO, write_access: WriteFunc) -> None:
+        # GoogleSQL has no :: cast.
+        self.write_cast_to_numeric(w, write_access)
+
     def write_epoch_extract(self, w: StringIO, write_expr: WriteFunc) -> None:
         w.write("UNIX_SECONDS(")
         write_expr()
@@ -199,9 +204,9 @@ class BigQueryDialect(Dialect):
         w.write("))")
 
     def write_json_array_length(self, w: StringIO, write_expr: WriteFunc) -> None:
-        w.write("COALESCE(ARRAY_LENGTH(JSON_QUERY_ARRAY(")
+        w.write("ARRAY_LENGTH(JSON_QUERY_ARRAY(")
         write_expr()
-        w.write(")), 0)")
+        w.write("))")
 
     def write_json_array_membership(
         self, w: StringIO, json_func: str, write_elem: WriteFunc, write_array: WriteFunc
@@ -291,6 +296,16 @@ class BigQueryDialect(Dialect):
         write_needle()
         w.write(") > 0")
 
+    def write_string_position(
+        self, w: StringIO, write_needle: WriteFunc, write_haystack: WriteFunc
+    ) -> None:
+        # GoogleSQL has no POSITION(x IN y).
+        w.write("STRPOS(")
+        write_haystack()
+        w.write(", ")
+        write_needle()
+        w.write(")")
+
     def write_split(
         self, w: StringIO, write_str: WriteFunc, write_delim: WriteFunc
     ) -> None:
@@ -335,6 +350,19 @@ class BigQueryDialect(Dialect):
         w.write("UNNEST(")
         write_source()
         w.write(")")
+
+    def write_json_array_comprehension_source(
+        self,
+        w: StringIO,
+        write_array: Callable[[bool], None],
+        iter_var: str,
+        is_jsonb: bool,
+    ) -> None:
+        # UNNEST takes an ARRAY, not JSON. JSON_VALUE_ARRAY gives the strings;
+        # JSON_QUERY_ARRAY would give them as JSON text, quotes included.
+        w.write("UNNEST(JSON_VALUE_ARRAY(")
+        write_array(True)
+        w.write(f")) AS {iter_var}")
 
     def write_array_subquery_open(self, w: StringIO) -> None:
         w.write("ARRAY(SELECT ")

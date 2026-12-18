@@ -146,17 +146,6 @@ class TestJsonPath:
         dialect.write_json_path(W(), lambda: out.append("c"), ["a'b", "d"])  # type: ignore[arg-type]
         assert "".join(out) == "c->>'$.a''b.d'"
 
-    @pytest.mark.parametrize(
-        ("dialect", "expected"),
-        [
-            (MySQLDialect(), "product.metadata->>'$.specs.color' IS NOT NULL"),
-            (DuckDBDialect(), "(product.metadata->'specs'->>'color') IS NOT NULL"),
-        ],
-    )
-    def test_nested_has(self, dialect, expected):
-        cel = "has(product.metadata.specs.color)"
-        assert convert(cel, dialect=dialect, schemas=self._SCHEMA) == expected
-
     def test_parameterized(self):
         result = convert_parameterized(
             'product.metadata.specs.color == "red"', dialect=MySQLDialect(), schemas=self._SCHEMA

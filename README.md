@@ -133,6 +133,25 @@ sql = convert("tags.corpus.section == 'x'", json_variables={"tags"})
 # DuckDB: (tags->'corpus'->>'section') = 'x'
 ```
 
+Give `json_variables` as a mapping from each name to the CEL type of the variable's values (for `map<string, V>`, `V`) when the values are not strings. A number type (`"int"`, `"uint"`, `"double"`) makes each value a number in SQL, wherever it appears; a list type (`"list<string>"`) makes `size()` count the list's elements. A set of names, as above, leaves every value text.
+
+```python
+jv = {"counts": "int", "doc": "list<string>", "page": "string"}
+
+convert("counts.views + 1 > 10", json_variables=jv)
+# => (counts->>'views')::numeric + 1 > 10
+# MySQL:    (counts->>'$.views') + 0 + 1 > 10
+# SQLite:   (json_extract(counts, '$.views')) + 0 + 1 > 10
+# DuckDB:   (counts->>'views')::DOUBLE + 1 > 10
+# BigQuery: CAST(JSON_VALUE(counts, '$.views') AS FLOAT64) + 1 > 10
+
+convert("size(doc.labels) == 2", json_variables=jv)
+# => COALESCE(jsonb_array_length(doc->'labels'), 0) = 2
+
+convert('doc.labels.exists(l, l == "x")', json_variables=jv)
+# => EXISTS (SELECT 1 FROM jsonb_array_elements_text(doc->'labels') AS l WHERE l = 'x')
+```
+
 `json_variables` takes precedence over schema-declared JSON. Comprehension iter vars shadow `json_variables` (collisions are not treated as JSON inside the comprehension body).
 
 ### `column_aliases`
@@ -301,7 +320,16 @@ pycel2sql parses CEL but does not type-check it. It knows an operand's type only
 | the same | MySQL | `JSON_MERGE_PRESERVE(JSON_ARRAY(1), JSON_ARRAY(2))`: lists are JSON arrays, `CONCAT` would give the text `[1][2]`, and `\|\|` is logical OR. |
 | `x in [1, 2]`, `"a" in tags` | MySQL | `JSON_OVERLAPS(JSON_ARRAY(x), JSON_ARRAY(1, 2))` (MySQL 8.0.17 or later) |
 | `"x" in doc.labels` where `doc` is a `json_variables` entry or a schema JSON field | all | The list inside the JSON value is extracted as JSON, not as text: PostgreSQL `jsonb_array_elements_text(doc->'labels')`, MySQL `doc->'$.labels'`, DuckDB `json_each(doc->'labels')`, BigQuery `JSON_VALUE_ARRAY(JSON_QUERY(doc, '$.labels'))`. |
-| `age > 30 && page.title == "x"`, `"x" == page.title` (a one-step JSON access) | DuckDB | `age > 30 AND (page->>'title') = 'x'`, `'x' = (page->>'title')`: before 2.0 DuckDB gives `->>` lower precedence than whatever stands to its left. The access stays bare only as the left operand of a comparison (or `LIKE`) that is the whole condition or the whole of a parenthesized group: `page->>'title' = 'x'`, `NOT (page->>'title' = 'x')`. As an operand of `\|\|` or arithmetic it is always parenthesized, and as a function argument never. |
+| `age > 30 && page.title == "x"`, `"x" == page.title` (a one-step JSON access) | DuckDB | `age > 30 AND (page->>'title') = 'x'`, `'x' = (page->>'title')`: before 2.0 DuckDB gives `->>` lower precedence than whatever stands to its left. The access stays bare only as the left operand of a comparison (or `LIKE`) that is the whole condition or the whole of a parenthesized group: `page->>'title' = 'x'`, `NOT (page->>'title' = 'x')`; as the left operand of `= ANY` (`page.title in ["a"]`) it is parenthesized even then. As an operand of `\|\|` or arithmetic it is always parenthesized, and as a function argument never. |
+| `l.exists(x, ...)` over a list held in JSON (`doc.labels` on a `json_variables` entry, a schema JSON column such as `t.tags`, or a path in one) | all | The elements are taken as text: PostgreSQL `jsonb_array_elements_text(doc->'labels') AS x`, MySQL `JSON_TABLE(doc->>'$.labels', ...) AS x`, SQLite `json_each(json_extract(doc, '$.labels')) AS x`, DuckDB `UNNEST(CAST(doc->'labels' AS VARCHAR[])) AS _t(x)`, BigQuery `UNNEST(JSON_VALUE_ARRAY(JSON_QUERY(doc, '$.labels'))) AS x`, Spark `EXPLODE(from_json(..., 'ARRAY<STRING>')) AS x`. `size()` of such a list (a `json_variables` value typed `list<...>`, or a schema JSON column declared `repeated`) counts its elements: `COALESCE(jsonb_array_length(doc->'labels'), 0)`. |
+| any comprehension | MySQL, SQLite | The list's rows are bound by alias and the element is their value column: `FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE x.value = 'a'`, `FROM json_each(string_list) AS x WHERE x.value = 'a'`. |
+| `l.map(x, x + "!").exists(y, ...)`, `l.filter(...).all(...)` | MySQL | The mapped or filtered elements are a derived table, `(SELECT CONCAT(x.value, '!') AS value FROM JSON_TABLE(l, ...) AS x) AS y`: a subquery in the argument of `JSON_TABLE` does not see the row's columns. |
+| `has(obj.a.b)`, `has(t.meta.a.b)` (a path of two or more keys in JSON) | PostgreSQL, MySQL, SQLite, DuckDB | The path itself is tested, so a key whose value is JSON null is present: `jsonb_extract_path(obj, 'a', 'b') IS NOT NULL` (a `json` column: `t.meta->'a'->'b' IS NOT NULL`), `JSON_CONTAINS_PATH(obj, 'one', '$.a.b')`, `json_type(obj, '$.a.b') IS NOT NULL`, `json_exists(obj, '$.a.b')`. BigQuery and Spark keep `JSON_VALUE(...) IS NOT NULL` / `get_json_object(...) IS NOT NULL`, which miss a JSON null. |
+| `"x" + page.title` | PostgreSQL | `'x' \|\| (page->>'title')`: `\|\|` and `->>` have the same precedence, left to right. |
+| `name.startsWith(p)`, `name.endsWith(p)` where `p` is not a literal | all | The value's `\`, `%` and `_` are escaped in SQL: `name LIKE REPLACE(REPLACE(REPLACE(p, '\', '\\'), '%', '\%'), '_', '\_') \|\| '%' ESCAPE ...` (MySQL `CONCAT(..., '%')`). |
+| `name.indexOf("o")`, `name.lastIndexOf("o")` | SQLite, BigQuery | `INSTR(name, 'o')`, `STRPOS(name, 'o')`: neither has `POSITION(x IN y)`. |
+| `name.reverse()`, `name.lastIndexOf(...)` | SQLite | Raises `UnsupportedDialectFeatureError`: SQLite has no `REVERSE`. |
+| `[1] + [2]`, `tags + string_list` | SQLite | Raises `UnsupportedDialectFeatureError`: a list is JSON text, and SQLite has no function that joins two JSON arrays (`\|\|` gives `[1][2]`, which is not JSON). Up to 0.7.0, `a \|\| b` was emitted. |
 | `name.split(",")` | MySQL | Raises `UnsupportedDialectFeatureError`: MySQL has no function that splits a string into an array. (Up to 0.6.0, `JSON_ARRAY(name)` was emitted, which ignores the delimiter.) `split(d, 0)` and `split(d, 1)`, which split nothing, still convert. |
 
 ### Regular expressions

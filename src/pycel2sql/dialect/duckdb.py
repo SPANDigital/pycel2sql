@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from io import StringIO
 
 from pycel2sql._utils import convert_re2_to_re2_native, validate_sql_field_name
@@ -193,6 +194,14 @@ class DuckDBDialect(Dialect):
         write_base()
         w.write(f", '$.{escaped}')")
 
+    def write_json_path_existence(
+        self, w: StringIO, is_jsonb: bool, write_base: WriteFunc, keys: list[str]
+    ) -> None:
+        path = ".".join(key.replace("'", "''") for key in keys)
+        w.write("json_exists(")
+        write_base()
+        w.write(f", '$.{path}')")
+
     def write_json_array_elements(
         self, w: StringIO, is_jsonb: bool, as_text: bool, write_expr: WriteFunc
     ) -> None:
@@ -329,6 +338,23 @@ class DuckDBDialect(Dialect):
         # so a = 'x' is a cast error; the column-alias form binds the value.
         self.write_unnest(w, write_source)
         w.write(f" AS _t({iter_var})")
+
+    def write_json_array_comprehension_source(
+        self,
+        w: StringIO,
+        write_array: Callable[[bool], None],
+        iter_var: str,
+        is_jsonb: bool,
+    ) -> None:
+        # The JSON array cast to VARCHAR[] is a list of its elements as text,
+        # unquoted (1.4.5, 1.5.6, 2.0.0). json_each(x) AS t names the row, a
+        # struct, and UNNEST of the ->> text fails.
+        def write_list() -> None:
+            w.write("CAST(")
+            write_array(True)
+            w.write(" AS VARCHAR[])")
+
+        self.write_comprehension_source(w, write_list, iter_var)
 
     def write_array_subquery_open(self, w: StringIO) -> None:
         w.write("ARRAY(SELECT ")
