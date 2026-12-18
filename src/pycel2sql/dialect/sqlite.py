@@ -144,9 +144,6 @@ class SQLiteDialect(Dialect):
         write_expr()
         w.write(" + 0")
 
-    def json_number_binds_as_addition(self) -> bool:
-        return True
-
     def write_epoch_extract(self, w: StringIO, write_expr: WriteFunc) -> None:
         w.write("CAST(strftime('%s', ")
         write_expr()
