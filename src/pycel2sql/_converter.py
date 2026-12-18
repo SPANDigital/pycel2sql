@@ -155,6 +155,14 @@ def _get_literal_token(tree: Branch) -> Token | None:
     return None
 
 
+def _int_literal(tree: Branch) -> int | None:
+    """The value of an int literal, or None if ``tree`` is not one."""
+    tok = _get_literal_token(tree)
+    if tok is not None and _is_int_token(tok):
+        return int(str(tok))
+    return None
+
+
 def _children(node: Branch | None) -> list[Branch]:
     """Return a node's children, or [] for a leaf Token / None."""
     return node.children if isinstance(node, Tree) else []
@@ -226,6 +234,9 @@ class Converter(Interpreter[Token, None]):
         self._parameters: list[Any] = []
         self._param_count = max(1, param_start_index) - 1
         self._comprehension_vars: set[str] = set()
+        # Iteration variables bound to the elements of a JSON array of objects,
+        # each a JSON value, and whether the column is jsonb.
+        self._json_element_vars: dict[str, bool] = {}
         self._validate_schema = validate_schema
         self._json_variables: frozenset[str] = frozenset(json_variables or ())
         # The CEL type of each JSON variable's values, where the caller gave it.
@@ -633,20 +644,19 @@ class Converter(Interpreter[Token, None]):
         if not self._is_field_json(table_name, first_field):
             return False
 
-        # Direct `table.field` (obj is the bare table root) carries the JSONB-ness
-        # via json_func; a deeper chain (`table.json.key`) is nested access.
-        if self._obj_is_bare_root(obj):
-            is_jsonb = self._is_field_jsonb(table_name, first_field)
-            json_func = (
-                "jsonb_array_elements_text" if is_jsonb else "json_array_elements_text"
-            )
-            self._dialect.write_json_array_membership(
-                self._w, json_func, write_elem, write_array
-            )
-        else:
-            self._dialect.write_nested_json_array_membership(
-                self._w, write_elem, write_nested_array
-            )
+        # Direct `table.field` (obj is the bare table root) or a deeper chain
+        # (`table.json.key`, read as JSON). Either way the functions follow the
+        # column: on PostgreSQL a jsonb_ function does not take json.
+        is_jsonb = self._is_field_jsonb(table_name, first_field)
+        json_func = (
+            "jsonb_array_elements_text" if is_jsonb else "json_array_elements_text"
+        )
+        self._dialect.write_json_array_membership(
+            self._w,
+            json_func,
+            write_elem,
+            write_array if self._obj_is_bare_root(obj) else write_nested_array,
+        )
         return True
 
     def _unwrap_to_member_dot(self, tree: Branch) -> TreeT | None:
@@ -1481,18 +1491,24 @@ class Converter(Interpreter[Token, None]):
             return
         self._write_length(arg)
 
+    def _write_substring_int(self, tree: Branch, *, grouped: bool = False) -> None:
+        """A non-literal int argument of SUBSTRING (see
+        ``Dialect.write_substring_int``)."""
+        self._dialect.write_substring_int(
+            self._w, lambda: self._visit_child(tree), grouped=grouped
+        )
+
     def _visit_char_at(self, obj: Branch, args: list[Branch]) -> None:
         if len(args) != 1:
             raise InvalidArgumentsError("charAt() requires exactly 1 argument")
-        idx_literal = _get_literal_token(args[0])
+        idx = _int_literal(args[0])
         self._w.write("SUBSTRING(")
         self._visit_child(obj)
         self._w.write(", ")
-        if idx_literal and _is_int_token(idx_literal):
-            idx = int(str(idx_literal))
+        if idx is not None:
             self._w.write(str(idx + 1))
         else:
-            self._visit_child(args[0])
+            self._write_substring_int(args[0])
             self._w.write(" + 1")
         self._w.write(", 1)")
 
@@ -1520,10 +1536,7 @@ class Converter(Interpreter[Token, None]):
             return
 
         # indexOf(needle, offset): the position in SUBSTRING(str, offset + 1)
-        offset_literal = _get_literal_token(args[1])
-        offset: int | None = None
-        if offset_literal and _is_int_token(offset_literal):
-            offset = int(str(offset_literal))
+        offset = _int_literal(args[1])
 
         def write_tail() -> None:
             self._w.write("SUBSTRING(")
@@ -1532,7 +1545,7 @@ class Converter(Interpreter[Token, None]):
             if offset is not None:
                 self._w.write(f"{offset + 1})")
             else:
-                self._visit_child(args[1])
+                self._write_substring_int(args[1])
                 self._w.write(" + 1)")
 
         self._w.write("CASE WHEN ")
@@ -1547,20 +1560,70 @@ class Converter(Interpreter[Token, None]):
             self._w.write(" - 1 ELSE -1 END")
 
     def _visit_last_index_of(self, obj: Branch, args: list[Branch]) -> None:
-        if len(args) < 1:
-            raise InvalidArgumentsError("lastIndexOf() requires at least 1 argument")
+        """lastIndexOf(sub) and lastIndexOf(sub, offset).
 
-        # lastIndexOf(needle) using REVERSE
+        The last match is found by reversing the string and the substring.
+        With an offset, the last match that starts at or before the offset is
+        the last match in the prefix that ends where a match starting at the
+        offset would end, SUBSTRING(s, 1, offset + LENGTH(sub)); an offset at
+        or past the end gives -1, and a negative one is an error (SPEC.md of
+        the conformance suite, "lastIndexOf with an offset").
+        """
+        if len(args) < 1 or len(args) > 2:
+            raise InvalidArgumentsError("lastIndexOf() requires 1 or 2 arguments")
+
+        offset: int | None = None
+        if len(args) == 2:
+            offset = _int_literal(args[1])
+            if offset is not None and offset < 0:
+                raise InvalidArgumentsError(
+                    "lastIndexOf() offset must not be negative",
+                    f"lastIndexOf() offset {offset} is negative",
+                )
+
+        def write_sub() -> None:
+            self._visit_child(args[0])
+
+        def write_offset() -> None:
+            if offset is not None:
+                self._w.write(str(offset))
+            else:
+                self._visit_child(args[1])
+
+        def write_str() -> None:
+            if len(args) == 1:
+                self._visit_child(obj)
+                return
+            # The prefix that ends where a match starting at the offset would.
+            self._w.write("SUBSTRING(")
+            self._visit_child(obj)
+            self._w.write(", 1, ")
+            if offset is not None:
+                self._w.write(str(offset))
+            else:
+                self._write_substring_int(args[1])
+            self._w.write(" + ")
+            self._dialect.write_string_length(self._w, write_sub)
+            self._w.write(")")
+
         def write_rev_needle() -> None:
-            self._dialect.write_reverse(self._w, lambda: self._visit_child(args[0]))
+            self._dialect.write_reverse(self._w, write_sub)
 
         def write_rev_str() -> None:
-            self._dialect.write_reverse(self._w, lambda: self._visit_child(obj))
+            self._dialect.write_reverse(self._w, write_str)
 
         self._w.write("CASE WHEN ")
+        if len(args) == 2:
+            self._write_length(obj)
+            self._w.write(" > ")
+            write_offset()
+            self._w.write(" AND ")
         self._write_position(write_rev_needle, write_rev_str)
         self._w.write(" > 0 THEN ")
-        self._write_length(obj)
+        if len(args) == 1:
+            self._write_length(obj)
+        else:
+            self._dialect.write_string_length(self._w, write_str)
         self._w.write(" - ")
         self._write_position(write_rev_needle, write_rev_str)
         self._w.write(" - ")
@@ -1568,45 +1631,41 @@ class Converter(Interpreter[Token, None]):
         self._w.write(" + 1 ELSE -1 END")
 
     def _visit_substring(self, obj: Branch, args: list[Branch]) -> None:
+        """substring(start[, end]) is SUBSTRING(s, start + 1[, end - start]).
+
+        Integer literals are folded. A start that is not one is subtracted in
+        one piece; on PostgreSQL every bound that is not a literal is cast to
+        integer (``Dialect.write_substring_int``).
+        """
         if len(args) < 1 or len(args) > 2:
             raise InvalidArgumentsError("substring() requires 1 or 2 arguments")
+
+        start = _int_literal(args[0])
+        end = _int_literal(args[1]) if len(args) == 2 else None
 
         self._w.write("SUBSTRING(")
         self._visit_child(obj)
         self._w.write(", ")
-
-        start_literal = _get_literal_token(args[0])
-
-        if len(args) == 1:
-            # substring(start) - from start to end
-            if start_literal and _is_int_token(start_literal):
-                start = int(str(start_literal))
-                self._w.write(str(start + 1))
-            else:
-                self._visit_child(args[0])
-                self._w.write(" + 1")
-            self._w.write(")")
+        if start is not None:
+            self._w.write(str(start + 1))
         else:
-            # substring(start, end) - from start to end
-            end_literal = _get_literal_token(args[1])
-            if start_literal and _is_int_token(start_literal):
-                start = int(str(start_literal))
-                self._w.write(str(start + 1))
-                self._w.write(", ")
-                if end_literal and _is_int_token(end_literal):
-                    end = int(str(end_literal))
-                    self._w.write(str(end - start))
-                else:
-                    self._visit_child(args[1])
-                    self._w.write(f" - ({start})")
+            self._write_substring_int(args[0])
+            self._w.write(" + 1")
+        if len(args) == 2:
+            self._w.write(", ")
+            if start is not None and end is not None:
+                self._w.write(str(end - start))
             else:
-                self._visit_child(args[0])
-                self._w.write(" + 1, ")
-                self._visit_child(args[1])
-                self._w.write(" - (")
-                self._visit_child(args[0])
-                self._w.write(")")
-            self._w.write(")")
+                if end is not None:
+                    self._w.write(str(end))
+                else:
+                    self._write_substring_int(args[1])
+                self._w.write(" - ")
+                if start is not None:
+                    self._w.write(str(start))
+                else:
+                    self._write_substring_int(args[0], grouped=True)
+        self._w.write(")")
 
     def _visit_replace(self, obj: Branch, args: list[Branch]) -> None:
         if len(args) < 2 or len(args) > 3:
@@ -1760,7 +1819,7 @@ class Converter(Interpreter[Token, None]):
                 operand = member_dot.children[0]
                 self._dialect.write_json_existence(
                     self._w,
-                    True,
+                    self._json_root_is_jsonb(table_name),
                     field_name,
                     lambda: self._visit_child(operand),
                 )
@@ -1768,9 +1827,13 @@ class Converter(Interpreter[Token, None]):
             # A path of two or more keys on a JSON variable: a key whose value
             # is JSON null is present, so the path itself is tested.
             root_node, parts = self._collect_json_chain(member_dot)
-            if self._is_json_variable_root(self._get_root_ident(root_node)) and len(parts) >= 2:
+            root_name = self._get_root_ident(root_node)
+            if self._is_json_variable_root(root_name) and len(parts) >= 2:
                 self._dialect.write_json_path_existence(
-                    self._w, True, lambda: self._visit_json_root(root_node), parts
+                    self._w,
+                    self._json_root_is_jsonb(root_name),
+                    lambda: self._visit_json_root(root_node),
+                    parts,
                 )
                 return
             # Check if the parent object (not the field itself) is a JSON field
@@ -2219,9 +2282,14 @@ class Converter(Interpreter[Token, None]):
         json_source = self._json_array_source(source)
         if json_source is not None:
             write_array, is_jsonb = json_source
-            self._dialect.write_json_array_comprehension_source(
-                self._w, write_array, iter_var, is_jsonb
-            )
+            if iter_var in self._json_element_vars:
+                self._dialect.write_json_array_comprehension_source(
+                    self._w, write_array, iter_var, is_jsonb, elements_as_json=True
+                )
+            else:
+                self._dialect.write_json_array_comprehension_source(
+                    self._w, write_array, iter_var, is_jsonb
+                )
             return
         self._dialect.write_comprehension_source(
             self._w, lambda: self._visit_child(source), iter_var
@@ -2253,7 +2321,7 @@ class Converter(Interpreter[Token, None]):
         else:
             element = args[1]
         self._comprehension_depth += 1
-        self._comprehension_vars.add(inner_var)
+        self._bind_iter_var(inner_var, call.children[0])
         try:
             self._w.write("(SELECT ")
             if element is None:
@@ -2267,8 +2335,56 @@ class Converter(Interpreter[Token, None]):
                 self._visit_child(predicate)
             self._w.write(f") AS {iter_var}")
         finally:
-            self._comprehension_vars.discard(inner_var)
+            self._unbind_iter_var(inner_var)
             self._comprehension_depth -= 1
+
+    def _bind_iter_var(self, iter_var: str, source: Branch) -> None:
+        """Bind a comprehension's iteration variable over ``source``.
+
+        Over a JSON array whose schema says its elements are objects
+        (``element_type`` json or jsonb), each element is a JSON value, and a
+        field of the variable is read from it as from a JSON column.
+        """
+        is_jsonb = self._json_object_array_is_jsonb(source)
+        self._comprehension_vars.add(iter_var)
+        if is_jsonb is None:
+            self._json_element_vars.pop(iter_var, None)
+        else:
+            self._json_element_vars[iter_var] = is_jsonb
+
+    def _unbind_iter_var(self, iter_var: str) -> None:
+        self._comprehension_vars.discard(iter_var)
+        self._json_element_vars.pop(iter_var, None)
+
+    def _json_object_array_is_jsonb(self, source: Branch) -> bool | None:
+        """For ``table.col``, a repeated JSON column whose elements are
+        objects, whether the column is jsonb; None for any other source."""
+        node = self._unwrap_precedence(source)
+        if not isinstance(node, Tree) or node.data != "member_dot":
+            return None
+        table = self._get_root_ident(node.children[0])
+        if not table or not self._obj_is_bare_root(node.children[0]):
+            return None
+        if self._is_comprehension_var(table) or self._is_json_variable_root(table):
+            return None
+        schema = self._schemas.get(table)
+        field = schema.find_field(str(node.children[1])) if schema else None
+        if (
+            field is None
+            or not field.is_json
+            or not field.repeated
+            or field.element_type.lower() not in ("json", "jsonb")
+        ):
+            return None
+        return field.is_jsonb
+
+    def _json_root_is_jsonb(self, name: str | None) -> bool:
+        """Whether the root of a JSON path, a JSON variable or an iteration
+        variable over JSON objects, is jsonb on PostgreSQL. JSON variables
+        are."""
+        if name is None:
+            return True
+        return self._json_element_vars.get(name, True)
 
     def _visit_comp_all(self, source: Branch, args: list[Branch]) -> None:
         """all(x, pred) -> NOT EXISTS (SELECT 1 FROM UNNEST(src) AS x WHERE NOT (pred))"""
@@ -2276,7 +2392,7 @@ class Converter(Interpreter[Token, None]):
             raise InvalidArgumentsError("all() requires exactly 2 arguments")
         iter_var = self._get_ident_name(args[0])
         pred = args[1]
-        self._comprehension_vars.add(iter_var)
+        self._bind_iter_var(iter_var, source)
         try:
             def _body() -> None:
                 self._write_unnest_source(source, iter_var)
@@ -2286,7 +2402,7 @@ class Converter(Interpreter[Token, None]):
 
             self._dialect.write_comprehension_not_exists(self._w, _body)
         finally:
-            self._comprehension_vars.discard(iter_var)
+            self._unbind_iter_var(iter_var)
 
     def _visit_comp_exists(self, source: Branch, args: list[Branch]) -> None:
         """exists(x, pred) -> EXISTS (SELECT 1 FROM UNNEST(src) AS x WHERE pred)"""
@@ -2294,7 +2410,7 @@ class Converter(Interpreter[Token, None]):
             raise InvalidArgumentsError("exists() requires exactly 2 arguments")
         iter_var = self._get_ident_name(args[0])
         pred = args[1]
-        self._comprehension_vars.add(iter_var)
+        self._bind_iter_var(iter_var, source)
         try:
             def _body() -> None:
                 self._write_unnest_source(source, iter_var)
@@ -2303,7 +2419,7 @@ class Converter(Interpreter[Token, None]):
 
             self._dialect.write_comprehension_exists(self._w, _body)
         finally:
-            self._comprehension_vars.discard(iter_var)
+            self._unbind_iter_var(iter_var)
 
     def _visit_comp_exists_one(self, source: Branch, args: list[Branch]) -> None:
         """exists_one(x, pred) -> (SELECT COUNT(*) FROM UNNEST(src) AS x WHERE pred) = 1"""
@@ -2311,7 +2427,7 @@ class Converter(Interpreter[Token, None]):
             raise InvalidArgumentsError("exists_one() requires exactly 2 arguments")
         iter_var = self._get_ident_name(args[0])
         pred = args[1]
-        self._comprehension_vars.add(iter_var)
+        self._bind_iter_var(iter_var, source)
         try:
             self._w.write("(SELECT COUNT(*) FROM ")
             self._write_unnest_source(source, iter_var)
@@ -2319,7 +2435,7 @@ class Converter(Interpreter[Token, None]):
             self._visit_child(pred)
             self._w.write(") = 1")
         finally:
-            self._comprehension_vars.discard(iter_var)
+            self._unbind_iter_var(iter_var)
 
     def _visit_comp_map(self, source: Branch, args: list[Branch]) -> None:
         """map(x, transform) -> ARRAY(SELECT transform FROM UNNEST(src) AS x)"""
@@ -2327,7 +2443,7 @@ class Converter(Interpreter[Token, None]):
             raise InvalidArgumentsError("map() requires exactly 2 arguments")
         iter_var = self._get_ident_name(args[0])
         transform = args[1]
-        self._comprehension_vars.add(iter_var)
+        self._bind_iter_var(iter_var, source)
         try:
             self._dialect.write_array_subquery_open(self._w)
             self._visit_child(transform)
@@ -2336,14 +2452,14 @@ class Converter(Interpreter[Token, None]):
             self._write_unnest_source(source, iter_var)
             self._w.write(")")
         finally:
-            self._comprehension_vars.discard(iter_var)
+            self._unbind_iter_var(iter_var)
 
     def _visit_comp_map_filter(self, source: Branch, args: list[Branch]) -> None:
         """map(x, filter, transform) -> ARRAY(SELECT transform FROM UNNEST(src) AS x WHERE filter)"""
         iter_var = self._get_ident_name(args[0])
         filter_pred = args[1]
         transform = args[2]
-        self._comprehension_vars.add(iter_var)
+        self._bind_iter_var(iter_var, source)
         try:
             self._dialect.write_array_subquery_open(self._w)
             self._visit_child(transform)
@@ -2354,7 +2470,7 @@ class Converter(Interpreter[Token, None]):
             self._visit_child(filter_pred)
             self._w.write(")")
         finally:
-            self._comprehension_vars.discard(iter_var)
+            self._unbind_iter_var(iter_var)
 
     def _visit_comp_filter(self, source: Branch, args: list[Branch]) -> None:
         """filter(x, pred) -> ARRAY(SELECT x FROM UNNEST(src) AS x WHERE pred)"""
@@ -2362,7 +2478,7 @@ class Converter(Interpreter[Token, None]):
             raise InvalidArgumentsError("filter() requires exactly 2 arguments")
         iter_var = self._get_ident_name(args[0])
         pred = args[1]
-        self._comprehension_vars.add(iter_var)
+        self._bind_iter_var(iter_var, source)
         try:
             self._dialect.write_array_subquery_open(self._w)
             self._dialect.write_comprehension_element(self._w, iter_var)
@@ -2373,7 +2489,7 @@ class Converter(Interpreter[Token, None]):
             self._visit_child(pred)
             self._w.write(")")
         finally:
-            self._comprehension_vars.discard(iter_var)
+            self._unbind_iter_var(iter_var)
 
     # ---- JSON support ----
 
@@ -2387,7 +2503,9 @@ class Converter(Interpreter[Token, None]):
         if not name:
             return False
         if self._is_comprehension_var(name):
-            return False
+            # An iteration variable over a JSON array of objects is read as
+            # a JSON column; any other shadows a JSON variable of its name.
+            return name in self._json_element_vars
         return name in self._json_variables
 
     def _is_field_json(self, table_name: str, field_name: str) -> bool:
@@ -2477,7 +2595,7 @@ class Converter(Interpreter[Token, None]):
         if self._is_json_variable_root(root):
             if require_list and not (self._json_value_type(root, parts) or "").startswith("list"):
                 return None
-            root_is_column, is_jsonb = True, True
+            root_is_column, is_jsonb = True, self._json_root_is_jsonb(root)
         elif not self._is_comprehension_var(root) and self._is_field_json(root, parts[0]):
             if require_list and not (len(parts) == 1 and self._is_field_array(root, parts[0])):
                 return None

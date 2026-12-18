@@ -2,8 +2,9 @@
 
 import pytest
 
-from pycel2sql import convert
-from pycel2sql._errors import UnsupportedOperationError
+from pycel2sql import convert, convert_parameterized
+from pycel2sql._errors import InvalidArgumentsError, UnsupportedOperationError
+from pycel2sql.dialect import DuckDBDialect, MySQLDialect, PostgresDialect, SQLiteDialect
 
 
 class TestLowerAscii:
@@ -43,6 +44,11 @@ class TestCharAt:
 
     def test_dynamic_index(self):
         result = convert("person.name.charAt(person.position) == 'x'")
+        # PostgreSQL's SUBSTRING takes only integer; a CEL int is bigint.
+        assert result == "SUBSTRING(person.name, CAST(person.position AS INTEGER) + 1, 1) = 'x'"
+
+    def test_dynamic_index_other_dialects(self):
+        result = convert("person.name.charAt(person.position) == 'x'", dialect=MySQLDialect())
         assert result == "SUBSTRING(person.name, person.position + 1, 1) = 'x'"
 
 
@@ -61,6 +67,53 @@ class TestLastIndexOf:
         result = convert("person.path.lastIndexOf('/') > 0")
         assert result == "CASE WHEN POSITION(REVERSE('/') IN REVERSE(person.path)) > 0 THEN LENGTH(person.path) - POSITION(REVERSE('/') IN REVERSE(person.path)) - LENGTH('/') + 1 ELSE -1 END > 0"
 
+    def test_dynamic_offset(self):
+        # The prefix that ends where a match starting at the offset would end;
+        # on PostgreSQL the offset in SUBSTRING is cast to integer.
+        prefix = "SUBSTRING(person.path, 1, CAST(person.pos AS INTEGER) + LENGTH('/'))"
+        result = convert("person.path.lastIndexOf('/', person.pos) > 0")
+        assert result == (
+            f"CASE WHEN LENGTH(person.path) > person.pos AND POSITION(REVERSE('/') IN REVERSE({prefix})) > 0 "
+            f"THEN LENGTH({prefix}) - POSITION(REVERSE('/') IN REVERSE({prefix})) - LENGTH('/') + 1 "
+            "ELSE -1 END > 0"
+        )
+
+    def test_dynamic_offset_mysql(self):
+        prefix = "SUBSTRING(person.path, 1, person.pos + CHAR_LENGTH('/'))"
+        result = convert("person.path.lastIndexOf('/', person.pos) > 0", dialect=MySQLDialect())
+        assert result == (
+            f"CASE WHEN CHAR_LENGTH(person.path) > person.pos AND POSITION(REVERSE('/') IN REVERSE({prefix})) > 0 "
+            f"THEN CHAR_LENGTH({prefix}) - POSITION(REVERSE('/') IN REVERSE({prefix})) - CHAR_LENGTH('/') + 1 "
+            "ELSE -1 END > 0"
+        )
+
+    def test_negative_offset_is_invalid(self):
+        for dialect in (PostgresDialect(), MySQLDialect(), DuckDBDialect(), SQLiteDialect()):
+            with pytest.raises(InvalidArgumentsError, match="lastIndexOf"):
+                convert("person.path.lastIndexOf('/', -1) > 0", dialect=dialect)
+            with pytest.raises(InvalidArgumentsError, match="lastIndexOf"):
+                convert_parameterized("person.path.lastIndexOf('/', -1) > 0", dialect=dialect)
+
+    def test_too_many_arguments(self):
+        with pytest.raises(InvalidArgumentsError, match="lastIndexOf"):
+            convert("person.path.lastIndexOf('/', 1, 2) > 0")
+
+    def test_parameterized_literal_offset_is_folded(self):
+        result = convert_parameterized("person.path.lastIndexOf('/', 3) == 1")
+        assert "SUBSTRING(person.path, 1, 3 + LENGTH($" in result.sql
+        assert "LENGTH(person.path) > 3 AND" in result.sql
+        assert 3 not in result.parameters
+
+
+class TestIndexOfDynamicOffset:
+    def test_postgres_casts_substring_position(self):
+        result = convert("person.path.indexOf('/', person.pos) > 0")
+        assert result == (
+            "CASE WHEN POSITION('/' IN SUBSTRING(person.path, CAST(person.pos AS INTEGER) + 1)) > 0 "
+            "THEN POSITION('/' IN SUBSTRING(person.path, CAST(person.pos AS INTEGER) + 1)) + person.pos - 1 "
+            "ELSE -1 END > 0"
+        )
+
 
 class TestSubstring:
     def test_start_only_constant(self):
@@ -73,7 +126,52 @@ class TestSubstring:
 
     def test_dynamic_start(self):
         result = convert("person.name.substring(person.startpos, person.endpos) == 'test'")
-        assert result == "SUBSTRING(person.name, person.startpos + 1, person.endpos - (person.startpos)) = 'test'"
+        assert result == (
+            "SUBSTRING(person.name, CAST(person.startpos AS INTEGER) + 1, "
+            "CAST(person.endpos AS INTEGER) - CAST(person.startpos AS INTEGER)) = 'test'"
+        )
+
+    def test_dynamic_start_other_dialects(self):
+        # A start that is not a literal is subtracted in one piece.
+        result = convert(
+            "person.name.substring(person.startpos, person.endpos) == 'test'",
+            dialect=DuckDBDialect(),
+        )
+        assert result == (
+            "SUBSTRING(person.name, person.startpos + 1, person.endpos - (person.startpos)) = 'test'"
+        )
+
+    def test_literal_start_dynamic_end(self):
+        # A literal start is subtracted as a number, without parentheses.
+        assert convert("person.name.substring(1, person.endpos) == 'x'", dialect=SQLiteDialect()) == (
+            "SUBSTRING(person.name, 2, person.endpos - 1) = 'x'"
+        )
+        assert convert("person.name.substring(1, person.endpos) == 'x'") == (
+            "SUBSTRING(person.name, 2, CAST(person.endpos AS INTEGER) - 1) = 'x'"
+        )
+
+    def test_dynamic_start_literal_end(self):
+        assert convert("person.name.substring(person.startpos, 4) == 'x'") == (
+            "SUBSTRING(person.name, CAST(person.startpos AS INTEGER) + 1, "
+            "4 - CAST(person.startpos AS INTEGER)) = 'x'"
+        )
+        assert convert(
+            "person.name.substring(person.startpos, 4) == 'x'", dialect=MySQLDialect()
+        ) == "SUBSTRING(person.name, person.startpos + 1, 4 - (person.startpos)) = 'x'"
+
+    def test_dynamic_start_only(self):
+        assert convert("person.name.substring(person.startpos) == 'x'") == (
+            "SUBSTRING(person.name, CAST(person.startpos AS INTEGER) + 1) = 'x'"
+        )
+
+    def test_parameterized_bounds_postgres(self):
+        # A bound int parameter is int8 for most drivers; on PostgreSQL every
+        # bound that is not folded is cast to integer.
+        result = convert_parameterized("person.name.substring(person.startpos, person.endpos) == 'x'")
+        assert result.sql == (
+            "SUBSTRING(person.name, CAST(person.startpos AS INTEGER) + 1, "
+            "CAST(person.endpos AS INTEGER) - CAST(person.startpos AS INTEGER)) = $1"
+        )
 
 
 class TestReplace:

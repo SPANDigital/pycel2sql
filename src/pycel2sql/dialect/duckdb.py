@@ -345,14 +345,18 @@ class DuckDBDialect(Dialect):
         write_array: Callable[[bool], None],
         iter_var: str,
         is_jsonb: bool,
+        elements_as_json: bool = False,
     ) -> None:
         # The JSON array cast to VARCHAR[] is a list of its elements as text,
-        # unquoted (1.4.5, 1.5.6, 2.0.0). json_each(x) AS t names the row, a
+        # unquoted (1.4.5, 1.5.6, 2.0.0); cast to JSON[], a list of JSON
+        # values, for an array of objects. json_each(x) AS t names the row, a
         # struct, and UNNEST of the ->> text fails.
+        list_type = "JSON[]" if elements_as_json else "VARCHAR[]"
+
         def write_list() -> None:
             w.write("CAST(")
             write_array(True)
-            w.write(" AS VARCHAR[])")
+            w.write(f" AS {list_type})")
 
         self.write_comprehension_source(w, write_list, iter_var)
 

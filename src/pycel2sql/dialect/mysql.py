@@ -420,9 +420,17 @@ class MySQLDialect(Dialect):
         write_array: Callable[[bool], None],
         iter_var: str,
         is_jsonb: bool,
+        elements_as_json: bool = False,
     ) -> None:
-        # JSON_TABLE reads the array from its text as well as from JSON.
-        self.write_comprehension_source(w, lambda: write_array(False), iter_var)
+        # JSON_TABLE reads the array from its text as well as from JSON. A
+        # TEXT column is NULL for an element that is an object, so an array of
+        # objects gives a JSON column.
+        if not elements_as_json:
+            self.write_comprehension_source(w, lambda: write_array(False), iter_var)
+            return
+        w.write("JSON_TABLE(")
+        write_array(False)
+        w.write(f", '$[*]' COLUMNS(value JSON PATH '$')) AS {iter_var}")
 
     def write_comprehension_element(self, w: StringIO, iter_var: str) -> None:
         w.write(f"{iter_var}.value")

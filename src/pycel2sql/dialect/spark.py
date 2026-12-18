@@ -569,8 +569,12 @@ class SparkDialect(Dialect):
         write_array: Callable[[bool], None],
         iter_var: str,
         is_jsonb: bool,
+        elements_as_json: bool = False,
     ) -> None:
         # EXPLODE takes an array, not the JSON string get_json_object gives.
+        # An element that is an object comes out of ARRAY<STRING> as its JSON
+        # text, which get_json_object reads, so elements_as_json changes
+        # nothing.
         self.write_json_array_elements(w, is_jsonb, True, lambda: write_array(True))
         w.write(f" AS {iter_var}")
 

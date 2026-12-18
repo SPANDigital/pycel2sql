@@ -465,6 +465,26 @@ class Dialect(ABC):
         write_haystack()
         w.write(")")
 
+    def write_substring_int(
+        self, w: StringIO, write_expr: WriteFunc, *, grouped: bool
+    ) -> None:
+        """An int argument of ``SUBSTRING`` that is not an integer literal.
+
+        Used for a non-literal position or length bound of ``substring()``,
+        ``charAt()``, ``indexOf()`` and ``lastIndexOf()``. ``grouped`` is true
+        where the value is subtracted, so an expression of more than one term
+        must be kept in one piece: ``LENGTH(name) - (LENGTH(name) - 2)``.
+
+        Default: the expression, in parentheses when ``grouped``. Override
+        where ``SUBSTRING`` does not take the SQL type of a CEL int
+        (PostgreSQL, whose ``SUBSTRING`` takes only ``integer``).
+        """
+        if grouped:
+            w.write("(")
+        write_expr()
+        if grouped:
+            w.write(")")
+
     def write_reverse(self, w: StringIO, write_expr: WriteFunc) -> None:
         """A string reversed. Default: ``REVERSE(expr)``. Override to raise
         ``UnsupportedDialectFeatureError`` where there is no such function
@@ -518,9 +538,12 @@ class Dialect(ABC):
         write_array: Callable[[bool], None],
         iter_var: str,
         is_jsonb: bool,
+        elements_as_json: bool = False,
     ) -> None:
         """The FROM source of a comprehension over a JSON array, binding iter_var
-        to each element as text.
+        to each element: as text, or as a JSON value when ``elements_as_json``
+        (an array of objects, whose fields the body reads as from a JSON
+        column).
 
         ``write_array(as_json)`` writes the array: as JSON when ``as_json``,
         otherwise as text. ``is_jsonb`` says whether a PostgreSQL column is
