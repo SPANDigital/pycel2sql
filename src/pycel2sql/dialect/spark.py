@@ -16,6 +16,7 @@ empty recommendation list.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from io import StringIO
 
 from pycel2sql._errors import (
@@ -255,13 +256,26 @@ def _convert_re2_to_spark(pattern: str) -> tuple[str, bool]:
     return pattern, False
 
 
+# An optionally signed run of digits, as the converter writes an integer literal.
+_INTEGER_LITERAL_RE = re.compile(r"-?[0-9]+")
+
 class SparkDialect(Dialect):
     """Apache Spark SQL dialect for CEL-to-SQL conversion."""
 
     TYPE_MAP = _TYPE_MAP
 
     # --- Literals ---
-    # write_string_literal: inherits the base default (single-quote escaping).
+
+    def write_string_literal(self, w: StringIO, value: str) -> None:
+        # Spark SQL treats a backslash inside a quoted string as an escape
+        # character unless spark.sql.parser.escapedStringLiterals is set, which
+        # it is not by default. The quote is written with a backslash and not
+        # by doubling it: before Spark 4.1 two adjacent quotes end one literal
+        # and begin another, which silently drops the apostrophe. Backslashes
+        # are doubled first, so a value ending in a backslash cannot swallow
+        # the closing quote.
+        escaped = value.replace("\\", "\\\\").replace("'", "\\'")
+        w.write(f"'{escaped}'")
 
     def write_bytes_literal(self, w: StringIO, value: bytes) -> None:
         hex_str = value.hex().upper()
@@ -290,8 +304,15 @@ class SparkDialect(Dialect):
         # the engine, so the case_insensitive flag is always False here (folded
         # into the pattern by _convert_re2_to_spark).
         write_target()
-        escaped = pattern.replace("'", "''")
-        w.write(f" RLIKE '{escaped}'")
+        w.write(" RLIKE ")
+        self.write_string_literal(w, pattern)
+
+    def write_regex_match_expr(
+        self, w: StringIO, write_target: WriteFunc, write_pattern: WriteFunc
+    ) -> None:
+        write_target()
+        w.write(" RLIKE ")
+        write_pattern()
 
     def write_like_escape(self, w: StringIO) -> None:
         w.write(" ESCAPE '\\\\'")
@@ -418,7 +439,23 @@ class SparkDialect(Dialect):
         w.write(")")
 
     # --- Timestamps ---
-    # write_duration / write_interval: inherit the base `INTERVAL <n> <unit>` defaults.
+    # write_duration: inherits the base `INTERVAL <n> <unit>` default.
+
+    def write_interval(
+        self, w: StringIO, write_value: WriteFunc, unit: str
+    ) -> None:
+        # Spark accepts `INTERVAL <n> <unit>` only when the quantity is a
+        # literal; `INTERVAL n HOUR` with a column or expression does not
+        # parse. Any other expression is multiplied by a one-unit interval.
+        start = w.tell()
+        write_value()
+        quantity = w.getvalue()[start:]
+        w.seek(start)
+        w.truncate()
+        if _INTEGER_LITERAL_RE.fullmatch(quantity):
+            w.write(f"INTERVAL {quantity} {unit}")
+        else:
+            w.write(f"({quantity}) * INTERVAL 1 {unit}")
 
     def write_extract(
         self,
@@ -437,6 +474,24 @@ class SparkDialect(Dialect):
                 write_tz()
             w.write(") - 1)")
             return
+        if part == "SECOND":
+            # EXTRACT(SECOND ...) is "the seconds field, including fractional
+            # parts" on Spark; second() is the whole second, CEL's getSeconds().
+            w.write("second(")
+            write_expr()
+            if write_tz is not None:
+                w.write(" AT TIME ZONE ")
+                write_tz()
+            w.write(")")
+            return
+        if part == "MILLISECONDS":
+            # Spark's EXTRACT has no millisecond field (its fields end at
+            # SECOND), and no other form has been run on Spark. Refuse rather
+            # than emit SQL that is not known to work.
+            raise UnsupportedDialectFeatureError(
+                "getMilliseconds() is not supported by Spark dialect",
+                "Spark EXTRACT has no millisecond field",
+            )
         w.write(f"EXTRACT({part} FROM ")
         write_expr()
         if write_tz is not None:
@@ -504,6 +559,21 @@ class SparkDialect(Dialect):
         w.write("EXPLODE(")
         write_source()
         w.write(")")
+
+    def write_json_array_comprehension_source(
+        self,
+        w: StringIO,
+        write_array: Callable[[bool], None],
+        iter_var: str,
+        is_jsonb: bool,
+        elements_as_json: bool = False,
+    ) -> None:
+        # EXPLODE takes an array, not the JSON string get_json_object gives.
+        # An element that is an object comes out of ARRAY<STRING> as its JSON
+        # text, which get_json_object reads, so elements_as_json changes
+        # nothing.
+        self.write_json_array_elements(w, is_jsonb, True, lambda: write_array(True))
+        w.write(f" AS {iter_var}")
 
     def write_array_subquery_open(self, w: StringIO) -> None:
         # Spark has no ARRAY(SELECT ...) constructor; collect_list() is the

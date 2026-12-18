@@ -1,0 +1,93 @@
+# Cases of the conformance suite that this library is known to fail.
+#
+# The runner (tests/conformance/, tests/integration/test_conformance_rows.py)
+# fails when a case fails and is not listed here, and when a case is listed
+# here and passes. So close a gap by fixing the library and removing its entry
+# in the same change.
+#
+# Each entry: id, dialects (optional; without it the gap covers every dialect),
+# reason, and optionally issue. One case on one dialect is one unit: the entry
+# covers its text, parameter and rows checks together.
+#
+# Each reason starts with what kind of gap it is:
+#
+# - "Text only": the SQL differs from the suite's text, but it is valid and
+#   means the same.
+# - "Real defect": the SQL is wrong (a database error or the wrong rows), or
+#   the conversion fails where the suite expects SQL, or succeeds where the
+#   suite expects an error.
+#
+# The entries up to the v0.3.0 sync were checked by execution with the suite at
+# v0.3.0 and its own fixtures, on every engine version SPEC.md lists under
+# "Tested engines": PostgreSQL 16.12 and 17.8, MySQL 8.0.45 and 8.4.8, SQLite
+# 3.53.1 (Python's sqlite3), DuckDB 1.4.4, 1.4.5, 1.5.6 and 2.0.0. With the
+# suite at v0.4.0 their rows were checked again on PostgreSQL 16.12, MySQL
+# 8.4.13, SQLite 3.53.1 and DuckDB 1.4.4, 1.4.5, 1.5.6 and 2.0.0; they still
+# match. (Every entry the v0.4.0 sync added has since been fixed and removed, and so has every
+# entry the v0.5.0 sync added except the BigQuery COALESCE of
+# json/json_int_compared_with_expression, and every entry the v0.6.0,
+# v0.7.0 and v0.8.0 syncs added.)
+# "Rows match" means the SQL this library generates selected
+# the ids the case lists on each of those versions, and "values match" that
+# SELECT id, (<generated SQL>) and SELECT id, (<suite SQL>) gave the same value
+# for every row of the dataset. BigQuery and Spark cannot be executed here;
+# their entries were checked against the vendor's documentation.
+#
+# A gap is for a difference in behaviour, never for a mistake in the suite:
+# report those to https://github.com/SPANDigital/cel2sql-conformance instead.
+#
+# This file belongs to this repository. scripts/sync-conformance.sh never
+# touches it.
+
+- id: arrays/size_list
+  dialects: [bigquery]
+  reason: >-
+    Text only. size() of a list is emitted as COALESCE(ARRAY_LENGTH(string_list), 0); the suite
+    expects the bare ARRAY_LENGTH(string_list). The two differ only for a NULL array, which a
+    BigQuery table cannot hold: the GoogleSQL data types reference says "When you write a NULL
+    array to a table, it's converted to an empty array". Not executed.
+
+- id: arrays/size_list_comparison
+  dialects: [bigquery]
+  reason: >-
+    Text only, as arrays/size_list: COALESCE(ARRAY_LENGTH(string_list), 0) > 0 is emitted where
+    the suite expects ARRAY_LENGTH(string_list) > 0. For a NULL array both forms leave the row
+    out (FALSE against NULL). Not executed.
+
+- id: comprehensions/filter_size
+  dialects: [bigquery]
+  reason: >-
+    Text only. COALESCE(ARRAY_LENGTH(ARRAY(SELECT x FROM UNNEST(string_list) AS x WHERE x !=
+    'bad')), 0) = 1 is emitted where the suite expects the ARRAY_LENGTH without COALESCE, as in
+    arrays/size_list; ARRAY(subquery) is never NULL, so the COALESCE changes nothing. Not
+    executed.
+
+- id: json/json_int_compared_with_expression
+  dialects: [bigquery]
+  reason: >-
+    Text only, as arrays/size_list: COALESCE(ARRAY_LENGTH(string_list), 0) = CAST(JSON_VALUE(...)
+    AS FLOAT64) is emitted where the suite expects ARRAY_LENGTH(string_list) without COALESCE.
+    A BigQuery table cannot hold a NULL array. Not executed.
+
+- id: parameterized/double_equality
+  reason: >-
+    Text only. The inline conversion copies a double literal as it is written in the CEL
+    source: salary == 50000.50 is emitted as salary = 50000.50 on every dialect, where the suite
+    expects the shortest form, salary = 50000.5. Both literals are the same number. The
+    parameterized conversion matches (salary = $1 with the double 50000.5). Rows match, inline
+    and parameterized, on every tested version of the four engines.
+
+- id: timestamps/interval_month
+  dialects: [sqlite, duckdb]
+  reason: >-
+    Text only; interval(1, MONTH) differs in spelling. SQLite: '+' || 1 || ' months' is emitted
+    where the suite expects '+'||1||' months'. DuckDB: INTERVAL (1) MONTH is emitted where the
+    suite expects INTERVAL 1 MONTH. The case is not a condition, so there are no rows; values
+    match on SQLite 3.53.1 and on DuckDB 1.4.4, 1.4.5, 1.5.6 and 2.0.0.
+
+- id: timestamps/date_plus_interval
+  dialects: [duckdb]
+  reason: >-
+    Text only. birthday + INTERVAL (1) MONTH > DATE('2000-01-01') is emitted where the suite
+    expects INTERVAL 1 MONTH without parentheses. Rows and values match on DuckDB 1.4.4, 1.4.5,
+    1.5.6 and 2.0.0.
