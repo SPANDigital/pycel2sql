@@ -93,7 +93,7 @@ Placeholder styles per dialect:
 
 `convert_parameterized()` binds the string, number and bytes literals of the CEL expression (a bytes literal as the bytes it denotes: `b"\xc3\xab"` binds `b'\xc3\xab'`). A few arguments must be literals in the generated SQL and are always inlined, by `convert()` and `convert_parameterized()` alike:
 
-- the pattern of `matches()`
+- the pattern of `matches()` when it is a string literal (a pattern from a column or another expression is written as that expression)
 - the prefix or suffix of `startsWith()` / `endsWith()` (written as a `LIKE` pattern)
 - the format string of `format()`
 - the value of `duration()` and the unit of `interval()`
@@ -271,14 +271,14 @@ All five JDBC-style dialects are supported: `introspect_postgres`, `introspect_d
 - **Comparisons**: `==`, `!=`, `<`, `<=`, `>`, `>=`
 - **Logic**: `&&`, `||`, `!`
 - **Arithmetic**: `+`, `-`, `*`, `/`, `%`
-- **String functions**: `contains()`, `startsWith()`, `endsWith()`, `matches()`, `size()`, `split()`, `join()`
+- **String functions**: `contains()`, `startsWith()`, `endsWith()`, `matches()`, `size()`, `split()` (not on MySQL or SQLite), `join()`
 - **Type casting**: `int()`, `uint()`, `double()`, `string()`, `bool()`, `bytes()`, `timestamp()`, `duration()`
-- **Collections**: `in` operator, list literals, `size()`, index access
+- **Collections**: `in` operator, list literals, list concatenation (`+`), `size()`, index access
 - **Timestamps & durations**: arithmetic, and the ten accessors `getFullYear()`, `getMonth()`, `getDate()`, `getDayOfMonth()`, `getDayOfWeek()`, `getDayOfYear()`, `getHours()`, `getMinutes()`, `getSeconds()`, `getMilliseconds()`, each optionally with a time zone name (see [Timestamp accessors](#timestamp-accessors))
 - **Macros**: `exists()`, `all()`, `exists_one()`, `map()`, `filter()`
 - **Ternary**: conditional expressions
 - **JSON**: field access, `has()` existence checks, nested paths
-- **Regex**: `matches()` with RE2 syntax
+- **Regex**: `matches()` with RE2 syntax; the pattern can be a literal or any string expression, such as a column (see [Regular expressions](#regular-expressions))
 - **Structs**: struct construction
 
 ### Where the dialect or the operand's type changes the SQL
@@ -297,6 +297,18 @@ pycel2sql parses CEL but does not type-check it. It knows an operand's type only
 | `ts.getHours("Asia/Tokyo")` and every other accessor given a time zone | MySQL | `EXTRACT(HOUR FROM CONVERT_TZ(ts, '+00:00', 'Asia/Tokyo'))`. The column is taken to hold UTC. A zone name needs the server's time zone tables; without them `CONVERT_TZ` returns `NULL`. |
 | the same | SQLite | Raises `UnsupportedDialectFeatureError`: SQLite has no time zone data. Without the argument the accessor converts as before. |
 | the same | PostgreSQL, DuckDB, BigQuery, Spark | `EXTRACT(HOUR FROM ts AT TIME ZONE 'Asia/Tokyo')` |
+| `[1] + [2]`, `tags + string_list` (list literals, list columns, `split()`/`map()`/`filter()`) | PostgreSQL, DuckDB, BigQuery, Spark | `ARRAY[1] \|\| ARRAY[2]`, `tags \|\| string_list` |
+| the same | MySQL | `JSON_MERGE_PRESERVE(JSON_ARRAY(1), JSON_ARRAY(2))`: lists are JSON arrays, `CONCAT` would give the text `[1][2]`, and `\|\|` is logical OR. |
+| `x in [1, 2]`, `"a" in tags` | MySQL | `JSON_OVERLAPS(JSON_ARRAY(x), JSON_ARRAY(1, 2))` (MySQL 8.0.17 or later) |
+| `"x" in doc.labels` where `doc` is a `json_variables` entry or a schema JSON field | all | The list inside the JSON value is extracted as JSON, not as text: PostgreSQL `jsonb_array_elements_text(doc->'labels')`, MySQL `doc->'$.labels'`, DuckDB `json_each(doc->'labels')`, BigQuery `JSON_VALUE_ARRAY(JSON_QUERY(doc, '$.labels'))`. |
+| `age > 30 && page.title == "x"`, `"x" == page.title` (a one-step JSON access) | DuckDB | `age > 30 AND (page->>'title') = 'x'`, `'x' = (page->>'title')`: before 2.0 DuckDB gives `->>` lower precedence than whatever stands to its left. The access stays bare only as the left operand of a comparison (or `LIKE`) that is the whole condition or the whole of a parenthesized group: `page->>'title' = 'x'`, `NOT (page->>'title' = 'x')`. As an operand of `\|\|` or arithmetic it is always parenthesized, and as a function argument never. |
+| `name.split(",")` | MySQL | Raises `UnsupportedDialectFeatureError`: MySQL has no function that splits a string into an array. (Up to 0.6.0, `JSON_ARRAY(name)` was emitted, which ignores the delimiter.) `split(d, 0)` and `split(d, 1)`, which split nothing, still convert. |
+
+### Regular expressions
+
+A string literal pattern is RE2. It is translated for the dialect (PostgreSQL gets POSIX classes, `(?:` becomes `(`) and checked before any SQL is written: length (500), nesting depth, group count, nested quantifiers (ReDoS), lookahead/lookbehind and named groups raise `InvalidRegexPatternError`. A leading `(?i)` becomes the dialect's case-insensitive form: PostgreSQL `name ~* 'p'`, MySQL `REGEXP_LIKE(name, 'p', 'i')`, DuckDB `regexp_matches(name, 'p', 'i')`; BigQuery and Spark read `(?i)` themselves and get the pattern unchanged.
+
+A pattern that is not a literal, such as a column (`name.matches(pattern)`), is only known when the query runs. It is passed to the engine as it is: PostgreSQL `name ~ pattern`, MySQL `name REGEXP pattern`, DuckDB `regexp_matches(name, pattern)`, BigQuery `REGEXP_CONTAINS(name, pattern)`, Spark `name RLIKE pattern`; anything but a plain column is parenthesized. **None of the checks above apply to it**: nothing translates it from RE2, validates it, limits it, or reads a `(?i)` in it, and it runs with the engine's own syntax and cost. Allow it only where the column's values are trusted. SQLite raises `UnsupportedDialectFeatureError`, as for a literal. A custom `Dialect` supports it by overriding `write_regex_match_expr`; the default raises `UnsupportedDialectFeatureError`.
 
 ### Timestamp accessors
 
@@ -362,7 +374,7 @@ sql = convert(
 )
 ```
 
-Additional built-in limits: comprehension nesting (3 levels), regex pattern length (500 chars), field name length (63 chars), byte array size (10,000).
+Additional built-in limits: comprehension nesting (3 levels), regex pattern length (500 chars, for a literal pattern; see [Regular expressions](#regular-expressions)), field name length (63 chars), byte array size (10,000).
 
 ## Development
 

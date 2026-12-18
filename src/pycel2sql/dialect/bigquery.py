@@ -98,6 +98,15 @@ class BigQueryDialect(Dialect):
         self.write_string_literal(w, f"(?i){pattern}" if case_insensitive else pattern)
         w.write(")")
 
+    def write_regex_match_expr(
+        self, w: StringIO, write_target: WriteFunc, write_pattern: WriteFunc
+    ) -> None:
+        w.write("REGEXP_CONTAINS(")
+        write_target()
+        w.write(", ")
+        write_pattern()
+        w.write(")")
+
     def write_like_escape(self, w: StringIO) -> None:
         pass  # BigQuery uses backslash as default escape
 

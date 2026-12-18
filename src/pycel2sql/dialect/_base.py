@@ -8,6 +8,8 @@ from collections.abc import Callable
 from io import StringIO
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
+from pycel2sql._errors import UnsupportedDialectFeatureError
+
 if TYPE_CHECKING:
     from pycel2sql._analysis_types import (
         IndexPattern,
@@ -88,10 +90,43 @@ class Dialect(ABC):
         w.write(" || ")
         write_rhs()
 
+    def write_list_concat(
+        self, w: StringIO, write_lhs: WriteFunc, write_rhs: WriteFunc
+    ) -> None:
+        """Concatenation of two lists (CEL ``list + list``).
+
+        Default: ``lhs || rhs``, which PostgreSQL, DuckDB, BigQuery and Spark
+        define on arrays. Override where lists are not arrays (MySQL's JSON
+        arrays: ``JSON_MERGE_PRESERVE``).
+        """
+        write_lhs()
+        w.write(" || ")
+        write_rhs()
+
     @abstractmethod
     def write_regex_match(
         self, w: StringIO, write_target: WriteFunc, pattern: str, case_insensitive: bool
-    ) -> None: ...
+    ) -> None:
+        """``target`` matches the literal ``pattern``, already converted by
+        ``convert_regex`` (which validated it and took off a leading ``(?i)``,
+        reported as ``case_insensitive``)."""
+        ...
+
+    def write_regex_match_expr(
+        self, w: StringIO, write_target: WriteFunc, write_pattern: WriteFunc
+    ) -> None:
+        """``target`` matches a pattern that is not a literal, such as a column.
+
+        The pattern is only known when the query runs, so it is passed to the
+        engine unchanged: nothing translates it from RE2, validates it, or
+        reads a ``(?i)`` flag in it. Use the operator the dialect uses for a
+        literal pattern. Default: raise ``UnsupportedDialectFeatureError``, so a
+        dialect written before this hook existed refuses rather than guesses.
+        """
+        raise UnsupportedDialectFeatureError(
+            "matches() with a non-literal pattern is not supported by this dialect",
+            f"{type(self).__name__} does not implement write_regex_match_expr",
+        )
 
     @abstractmethod
     def write_like_escape(self, w: StringIO) -> None: ...
@@ -234,6 +269,40 @@ class Dialect(ABC):
                 self.write_json_field_access(w, prev, k, False)
             base = step
         self.write_json_field_access(w, base, keys[-1], True)
+
+    def write_json_path_as_json(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str]
+    ) -> None:
+        """Access ``keys`` (at least one) inside the JSON value ``write_base``,
+        keeping the last value as JSON rather than text.
+
+        Used where the value is a JSON array that a function reads as JSON,
+        such as the list of a ``x in doc.labels`` membership test: as text it
+        is not an array (``jsonb_array_elements_text(doc->>'labels')`` does not
+        exist on PostgreSQL, and BigQuery's ``JSON_VALUE`` of an array is NULL).
+        Default: one ``write_json_field_access`` per key, every one with
+        ``is_final=False`` (PostgreSQL ``doc->'labels'``, BigQuery
+        ``JSON_QUERY(doc, '$.labels')``).
+        """
+        base = write_base
+        for key in keys[:-1]:
+            def step(prev: WriteFunc = base, k: str = key) -> None:
+                self.write_json_field_access(w, prev, k, False)
+            base = step
+        self.write_json_field_access(w, base, keys[-1], False)
+
+    def json_comparison_operand_needs_parentheses(self) -> bool:
+        """Whether a one-step JSON access is parenthesized as a comparison operand.
+
+        DuckDB before 2.0 parses ``->``/``->>`` with lower precedence than
+        whatever stands to their left: ``age > 30 AND page->>'t' = 'x'`` reads
+        ``age > 30 AND page`` as the left operand of ``->>``, and
+        ``'x' = page->>'t'`` reads as ``('x' = page)->>'t'``. When this is True
+        the converter writes such an access in parentheses, except as the left
+        operand of a comparison that nothing can precede: the whole condition,
+        or the whole of a parenthesized group. Default: False.
+        """
+        return False
 
     @abstractmethod
     def write_json_existence(

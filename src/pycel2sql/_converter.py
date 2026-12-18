@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from fractions import Fraction
 from io import StringIO
 from typing import Any
@@ -228,6 +229,11 @@ class Converter(Interpreter[Token, None]):
         self._validate_schema = validate_schema
         self._json_variables: frozenset[str] = json_variables or frozenset()
         self._column_aliases: dict[str, str] = column_aliases or {}
+        # Nodes (by id) that nothing can precede in the SQL: the whole
+        # condition, or the whole of a parenthesized group. See
+        # _write_json_safe_operand.
+        self._whole_nodes: set[int] = set()
+        self._started = False
         if self._validate_schema and not self._schemas:
             raise InvalidSchemaError(
                 ERR_MSG_SCHEMA_VALIDATION_FAILED,
@@ -278,7 +284,20 @@ class Converter(Interpreter[Token, None]):
             # but handle gracefully
             self._w.write(str(tree))
             return None
+        if not self._started:
+            # The root of the expression: a comparison that is all of it is
+            # the whole condition.
+            self._started = True
+            self._mark_whole(tree)
         return super().visit(tree)
+
+    def _mark_whole(self, tree: Branch) -> None:
+        """Record the node that ``tree`` consists of, below its wrappers, as
+        one that nothing precedes: a comparison or a predicate call such as
+        ``startsWith`` that is the whole condition or the whole group."""
+        node = self._unwrap_precedence(tree)
+        if isinstance(node, Tree):
+            self._whole_nodes.add(id(node))
 
     # ---- expr: top-level, potentially ternary ----
 
@@ -359,9 +378,13 @@ class Converter(Interpreter[Token, None]):
         op_name = op_node.data
         lhs = op_node.children[0]  # left operand is inside the prefix node
 
+        # Nothing precedes the operand written first when the comparison is
+        # the whole condition or the whole of a parenthesized group.
+        whole = id(tree) in self._whole_nodes
+
         # Check for IN operator
         if op_name == "relation_in":
-            self._visit_in(lhs, rhs)
+            self._visit_in(lhs, rhs, whole=whole)
             return
 
         # Check for NULL comparisons
@@ -371,17 +394,17 @@ class Converter(Interpreter[Token, None]):
         if op_name in NULL_AWARE_OPS:
             # NULL comparisons
             if rhs_literal and _is_null_token(rhs_literal):
-                self._visit_child(lhs)
+                self._write_comparison_operand(lhs, rhs, bare_json=whole)
                 self._w.write(" IS NULL" if op_name == "relation_eq" else " IS NOT NULL")
                 return
             if lhs_literal and _is_null_token(lhs_literal):
-                self._visit_child(rhs)
+                self._write_comparison_operand(rhs, lhs, bare_json=whole)
                 self._w.write(" IS NULL" if op_name == "relation_eq" else " IS NOT NULL")
                 return
 
             # BOOL comparisons
             if rhs_literal and _is_bool_token(rhs_literal):
-                self._visit_child(lhs)
+                self._write_comparison_operand(lhs, rhs, bare_json=whole)
                 bool_val = str(rhs_literal).lower() == "true"
                 if op_name == "relation_eq":
                     self._w.write(" IS TRUE" if bool_val else " IS FALSE")
@@ -389,7 +412,7 @@ class Converter(Interpreter[Token, None]):
                     self._w.write(" IS NOT TRUE" if bool_val else " IS NOT FALSE")
                 return
             if lhs_literal and _is_bool_token(lhs_literal):
-                self._visit_child(rhs)
+                self._write_comparison_operand(rhs, lhs, bare_json=whole)
                 bool_val = str(lhs_literal).lower() == "true"
                 if op_name == "relation_eq":
                     self._w.write(" IS TRUE" if bool_val else " IS FALSE")
@@ -432,9 +455,69 @@ class Converter(Interpreter[Token, None]):
                 self._dialect.write_cast_to_numeric(self._w, write_rhs_paren)
                 return
 
-        self._visit_comparison_operand(lhs, rhs)
+        self._write_comparison_operand(lhs, rhs, bare_json=whole)
         self._w.write(f" {sql_op} ")
-        self._visit_comparison_operand(rhs, lhs)
+        self._write_comparison_operand(rhs, lhs, bare_json=False)
+
+    def _write_comparison_operand(self, tree: Branch, other: Branch, *, bare_json: bool) -> None:
+        """Write one operand of a comparison whose other operand is ``other``.
+
+        A one-step JSON access is parenthesized where the dialect needs it,
+        unless ``bare_json`` (see ``_write_json_safe_operand``).
+        """
+        self._write_json_safe_operand(
+            tree, lambda: self._visit_comparison_operand(tree, other), bare_json=bare_json
+        )
+
+    def _write_json_safe_operand(
+        self, tree: Branch, write: Callable[[], None], *, bare_json: bool
+    ) -> None:
+        """Write the operand ``tree`` of an operator with ``write``.
+
+        Where the dialect asks for it (DuckDB), a one-step JSON access is put
+        in parentheses unless ``bare_json``: the operand is written first in a
+        comparison (or ``LIKE``) that nothing precedes, the whole condition or
+        the whole of a parenthesized group. DuckDB before 2.0 gives
+        ``->``/``->>`` lower precedence than whatever stands to their left, so
+        ``a AND j->>'k' = 'v'``, ``'v' = j->>'k'`` and ``'v' || j->>'k'`` are
+        misread. A chain of two or more steps is already parenthesized by
+        ``write_json_path``, and a function argument needs none.
+        """
+        if (
+            not bare_json
+            and self._dialect.json_comparison_operand_needs_parentheses()
+            and self._is_single_step_json_access(tree)
+        ):
+            self._w.write("(")
+            write()
+            self._w.write(")")
+            return
+        write()
+
+    def _is_single_step_json_access(self, tree: Branch) -> bool:
+        """True if ``tree`` is written as a JSON access of exactly one key.
+
+        Mirrors the JSON detection of ``member_dot`` and ``member_index``: a
+        path on a ``json_variables`` root (every key a JSON key), or a
+        ``table.json_column.key`` path on a schema-declared JSON column (the
+        first part is the column).
+        """
+        node = self._unwrap_precedence(tree)
+        if not isinstance(node, Tree) or node.data not in ("member_dot", "member_index"):
+            return False
+        if node.data == "member_index":
+            key = _get_literal_token(node.children[1])
+            if key is None or not _is_string_token(key):
+                return False
+        root_node, parts = self._collect_json_chain(node)
+        root = self._get_root_ident(root_node)
+        if self._is_json_variable_root(root):
+            return len(parts) == 1
+        if node.data != "member_dot" or not root:
+            return False
+        if not self._is_field_json(root, self._get_first_field(node.children[0], str(node.children[1]))):
+            return False
+        return len(parts) == 2
 
     # Operator prefix handlers - they just delegate to relation
     def relation_eq(self, tree: TreeT) -> None:
@@ -460,16 +543,21 @@ class Converter(Interpreter[Token, None]):
 
     # ---- IN operator ----
 
-    def _visit_in(self, lhs: Branch, rhs: Branch) -> None:
-        """Handle the 'in' operator: x in [1,2,3], x in arr, or x in t.json_arr."""
+    def _visit_in(self, lhs: Branch, rhs: Branch, *, whole: bool = False) -> None:
+        """Handle the 'in' operator: x in [1,2,3], x in arr, or x in t.json_arr.
+
+        ``whole`` is True when the membership test is the whole condition or
+        the whole of a parenthesized group (see ``_write_comparison_operand``).
+        """
         # x in <JSON array field> routes to a dialect-specific membership
         # predicate; a JSON array can't be tested with plain `= ANY(...)`.
         if not _tree_is_list_literal(rhs) and self._visit_in_json_array(lhs, rhs):
             return
-        # x in [1, 2, 3] / x in arr -> x = ANY(ARRAY[...]) / x = ANY(arr)
+        # x in [1, 2, 3] / x in arr -> x = ANY(ARRAY[...]) / x = ANY(arr).
+        # The element is written first, as the left operand of a comparison.
         self._dialect.write_array_membership(
             self._w,
-            lambda: self._visit_child(lhs),
+            lambda: self._write_comparison_operand(lhs, rhs, bare_json=whole),
             lambda: self._visit_child(rhs),
         )
 
@@ -490,14 +578,34 @@ class Converter(Interpreter[Token, None]):
             return False
 
         def write_elem() -> None:
-            self._visit_child(lhs)
+            # The dialect's predicate compares the element with a value of
+            # the array, so it is never the first thing in the comparison.
+            self._write_comparison_operand(lhs, rhs, bare_json=False)
 
         def write_array() -> None:
             self._visit_child(rhs)
 
+        def write_nested_array() -> None:
+            # A list held inside a JSON value is extracted as JSON, not as
+            # text: a function that reads the array needs JSON.
+            self._depth += 1
+            try:
+                self._check_limits()
+                root_node, parts = self._collect_json_chain(member)
+                self._emit_json_path(
+                    root_node,
+                    parts,
+                    root_is_column=self._is_json_variable_root(self._get_root_ident(root_node)),
+                    as_json=True,
+                )
+            finally:
+                self._depth -= 1
+
         # Flat JSON variable accessed by path (e.g. `x in context.tags`).
         if self._is_json_variable_root(table_name):
-            self._dialect.write_nested_json_array_membership(self._w, write_elem, write_array)
+            self._dialect.write_nested_json_array_membership(
+                self._w, write_elem, write_nested_array
+            )
             return True
 
         if self._is_comprehension_var(table_name):
@@ -518,7 +626,9 @@ class Converter(Interpreter[Token, None]):
                 self._w, json_func, write_elem, write_array
             )
         else:
-            self._dialect.write_nested_json_array_membership(self._w, write_elem, write_array)
+            self._dialect.write_nested_json_array_membership(
+                self._w, write_elem, write_nested_array
+            )
         return True
 
     def _unwrap_to_member_dot(self, tree: Branch) -> TreeT | None:
@@ -581,20 +691,26 @@ class Converter(Interpreter[Token, None]):
                 else:
                     self._write_temporal_arithmetic("+", lhs, rhs)
                 return
-            # Check for string concatenation (only pure string contexts)
-            if _tree_contains_string_literal(lhs) or _tree_contains_string_literal(rhs):
-                self._dialect.write_string_concat(
+            # List concatenation: a list literal, a list column, or a call
+            # that gives a list. Checked before strings, as a list literal
+            # may hold string literals.
+            if self._is_array_expression(lhs) or self._is_array_expression(rhs):
+                self._dialect.write_list_concat(
                     self._w,
                     lambda: self._visit_child(lhs),
                     lambda: self._visit_child(rhs),
                 )
                 return
-            # Check for list concatenation
-            if _tree_is_list_literal(lhs) or _tree_is_list_literal(rhs):
+            # Check for string concatenation (only pure string contexts)
+            if _tree_contains_string_literal(lhs) or _tree_contains_string_literal(rhs):
                 self._dialect.write_string_concat(
                     self._w,
-                    lambda: self._visit_child(lhs),
-                    lambda: self._visit_child(rhs),
+                    lambda: self._write_json_safe_operand(
+                        lhs, lambda: self._visit_child(lhs), bare_json=False
+                    ),
+                    lambda: self._write_json_safe_operand(
+                        rhs, lambda: self._visit_child(rhs), bare_json=False
+                    ),
                 )
                 return
             self._visit_arithmetic_operand(lhs)
@@ -759,10 +875,10 @@ class Converter(Interpreter[Token, None]):
             self._visit_contains(obj, args)
             return
         if method_name == "startsWith":
-            self._visit_starts_with(obj, args)
+            self._visit_starts_with(obj, args, whole=id(tree) in self._whole_nodes)
             return
         if method_name == "endsWith":
-            self._visit_ends_with(obj, args)
+            self._visit_ends_with(obj, args, whole=id(tree) in self._whole_nodes)
             return
         if method_name == "matches":
             self._visit_matches_method(obj, args)
@@ -1008,6 +1124,7 @@ class Converter(Interpreter[Token, None]):
 
     def paren_expr(self, tree: TreeT) -> None:
         """Parenthesized expression."""
+        self._mark_whole(tree.children[0])
         self._w.write("(")
         self._visit_child(tree.children[0])
         self._w.write(")")
@@ -1196,7 +1313,7 @@ class Converter(Interpreter[Token, None]):
                 lambda: self._visit_child(args[0]),
             )
 
-    def _visit_starts_with(self, obj: Branch, args: list[Branch]) -> None:
+    def _visit_starts_with(self, obj: Branch, args: list[Branch], *, whole: bool = False) -> None:
         if len(args) != 1:
             raise InvalidArgumentsError("startsWith() requires exactly 1 argument")
         token = _get_literal_token(args[0])
@@ -1206,12 +1323,13 @@ class Converter(Interpreter[Token, None]):
         if not str(token).startswith(("r'", 'r"', "R'", 'R"')):
             raw = self._process_escapes(raw)
         validate_no_null_bytes(raw, "LIKE patterns")
-        self._visit_child(obj)
+        # The string is the left operand of LIKE, as of a comparison.
+        self._write_json_safe_operand(obj, lambda: self._visit_child(obj), bare_json=whole)
         self._w.write(" LIKE ")
         self._dialect.write_string_literal(self._w, escape_like_pattern(raw) + "%")
         self._dialect.write_like_escape(self._w)
 
-    def _visit_ends_with(self, obj: Branch, args: list[Branch]) -> None:
+    def _visit_ends_with(self, obj: Branch, args: list[Branch], *, whole: bool = False) -> None:
         if len(args) != 1:
             raise InvalidArgumentsError("endsWith() requires exactly 1 argument")
         token = _get_literal_token(args[0])
@@ -1221,7 +1339,8 @@ class Converter(Interpreter[Token, None]):
         if not str(token).startswith(("r'", 'r"', "R'", 'R"')):
             raw = self._process_escapes(raw)
         validate_no_null_bytes(raw, "LIKE patterns")
-        self._visit_child(obj)
+        # The string is the left operand of LIKE, as of a comparison.
+        self._write_json_safe_operand(obj, lambda: self._visit_child(obj), bare_json=whole)
         self._w.write(" LIKE ")
         self._dialect.write_string_literal(self._w, "%" + escape_like_pattern(raw))
         self._dialect.write_like_escape(self._w)
@@ -1229,24 +1348,37 @@ class Converter(Interpreter[Token, None]):
     def _visit_matches_method(self, obj: Branch, args: list[Branch]) -> None:
         if len(args) != 1:
             raise InvalidArgumentsError("matches() requires exactly 1 argument")
-        token = _get_literal_token(args[0])
-        if not token or not _is_string_token(token):
-            raise InvalidArgumentsError("matches() requires a string literal argument")
-        raw = _strip_quotes(str(token))
-        if not str(token).startswith(("r'", 'r"', "R'", 'R"')):
-            raw = self._process_escapes(raw)
-        converted_pattern, case_insensitive = self._dialect.convert_regex(raw)
-        self._dialect.write_regex_match(
-            self._w,
-            lambda: self._visit_child(obj),
-            converted_pattern,
-            case_insensitive,
-        )
+        self._visit_matches_func(obj, args[0])
 
     def _visit_matches_func(self, target: Branch, pattern_expr: Branch) -> None:
+        """``target.matches(pattern)`` and ``matches(target, pattern)``.
+
+        A string literal pattern is translated from RE2 for the dialect and
+        checked (length, nesting, lookaround, nested quantifiers) by
+        ``Dialect.convert_regex``; a leading ``(?i)`` becomes the dialect's
+        case-insensitive form. Any other pattern, such as a column, is known
+        only when the query runs: it is passed to the engine unchanged through
+        ``Dialect.write_regex_match_expr``, and none of those checks apply.
+        """
         token = _get_literal_token(pattern_expr)
-        if not token or not _is_string_token(token):
-            raise InvalidArgumentsError("matches() requires a string literal pattern")
+        if token is None:
+            def write_pattern() -> None:
+                # Anything but a column reference is parenthesized: as the
+                # right operand of an infix operator (~, REGEXP, RLIKE),
+                # name ~ '^' || prefix would read as (name ~ '^') || prefix.
+                if self._is_column_reference(pattern_expr):
+                    self._visit_child(pattern_expr)
+                    return
+                self._w.write("(")
+                self._visit_child(pattern_expr)
+                self._w.write(")")
+
+            self._dialect.write_regex_match_expr(
+                self._w, lambda: self._visit_child(target), write_pattern
+            )
+            return
+        if not _is_string_token(token):
+            raise InvalidArgumentsError("matches() requires a string pattern")
         raw = _strip_quotes(str(token))
         if not str(token).startswith(("r'", 'r"', "R'", 'R"')):
             raw = self._process_escapes(raw)
@@ -1902,7 +2034,7 @@ class Converter(Interpreter[Token, None]):
             finally:
                 self._depth -= 1
             return
-        self._visit_child(tree)
+        self._write_json_safe_operand(tree, lambda: self._visit_child(tree), bare_json=False)
 
     def _parse_duration(self, duration_str: str) -> tuple[int, str]:
         """Parse a Go-style duration string into (value, SQL_UNIT).
@@ -2157,12 +2289,15 @@ class Converter(Interpreter[Token, None]):
         parts: list[str],
         *,
         root_is_column: bool,
+        as_json: bool = False,
     ) -> None:
         """Emit a JSON path expression for a (root, parts) chain.
 
         When root_is_column is True, the root ident IS the JSON column and
         every entry in parts is a JSON key. Otherwise the first entry of parts
         is the JSON column on the table and the remainder are JSON keys.
+
+        The last value is text, unless ``as_json``, where it stays JSON.
         """
         # Bind the root visitor once; visit() already handles bare tokens.
         def visit_root() -> None:
@@ -2193,7 +2328,10 @@ class Converter(Interpreter[Token, None]):
                 write_base()
                 return
 
-        self._dialect.write_json_path(self._w, write_base, key_parts)
+        if as_json:
+            self._dialect.write_json_path_as_json(self._w, write_base, key_parts)
+        else:
+            self._dialect.write_json_path(self._w, write_base, key_parts)
 
     def _is_json_text_extraction(self, tree: Branch) -> bool:
         """Check if a tree represents a JSON text extraction (->>)."""
@@ -2299,6 +2437,15 @@ class Converter(Interpreter[Token, None]):
         # List literal
         if node.data == "list_lit":
             return True
+
+        # A concatenation of lists: [1] + [2] + [3] nests as ([1] + [2]) + [3]
+        if node.data == "addition" and len(node.children) == 2:
+            op_node = node.children[0]
+            if isinstance(op_node, Tree) and op_node.data == "addition_add":
+                return self._is_array_expression(op_node.children[0]) or (
+                    self._is_array_expression(node.children[1])
+                )
+            return False
 
         # Method calls that produce arrays
         if node.data == "member_dot_arg":

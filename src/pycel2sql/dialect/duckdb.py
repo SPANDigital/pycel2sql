@@ -74,6 +74,17 @@ class DuckDBDialect(Dialect):
             w.write(", 'i'")
         w.write(")")
 
+    def write_regex_match_expr(
+        self, w: StringIO, write_target: WriteFunc, write_pattern: WriteFunc
+    ) -> None:
+        # regexp_matches finds the pattern anywhere in the string on every
+        # version; ~ matches the whole string before 2.0.
+        w.write("regexp_matches(")
+        write_target()
+        w.write(", ")
+        write_pattern()
+        w.write(")")
+
     def write_like_escape(self, w: StringIO) -> None:
         w.write(" ESCAPE '\\'" )
 
@@ -157,6 +168,22 @@ class DuckDBDialect(Dialect):
         w.write("(")
         super().write_json_path(w, write_base, keys)
         w.write(")")
+
+    def write_json_path_as_json(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str]
+    ) -> None:
+        # Parenthesized from two steps on, as in write_json_path.
+        if len(keys) == 1:
+            super().write_json_path_as_json(w, write_base, keys)
+            return
+        w.write("(")
+        super().write_json_path_as_json(w, write_base, keys)
+        w.write(")")
+
+    def json_comparison_operand_needs_parentheses(self) -> bool:
+        # Before 2.0, -> and ->> bind more loosely than an operator to their
+        # left (SPEC.md of the conformance suite, "JSON access on DuckDB").
+        return True
 
     def write_json_existence(
         self, w: StringIO, is_jsonb: bool, field_name: str, write_base: WriteFunc

@@ -88,6 +88,14 @@ class SQLiteDialect(Dialect):
             "SQLite does not have built-in regex support",
         )
 
+    def write_regex_match_expr(
+        self, w: StringIO, write_target: WriteFunc, write_pattern: WriteFunc
+    ) -> None:
+        raise UnsupportedDialectFeatureError(
+            "regex not supported by SQLite dialect",
+            "SQLite does not have built-in regex support",
+        )
+
     def write_like_escape(self, w: StringIO) -> None:
         w.write(" ESCAPE '\\'")
 

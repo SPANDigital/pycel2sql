@@ -306,6 +306,13 @@ class SparkDialect(Dialect):
         w.write(" RLIKE ")
         self.write_string_literal(w, pattern)
 
+    def write_regex_match_expr(
+        self, w: StringIO, write_target: WriteFunc, write_pattern: WriteFunc
+    ) -> None:
+        write_target()
+        w.write(" RLIKE ")
+        write_pattern()
+
     def write_like_escape(self, w: StringIO) -> None:
         w.write(" ESCAPE '\\\\'")
 
