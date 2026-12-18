@@ -99,6 +99,17 @@ class SQLiteDialect(Dialect):
     def write_like_escape(self, w: StringIO) -> None:
         w.write(" ESCAPE '\\'")
 
+    def write_list_concat(
+        self, w: StringIO, write_lhs: WriteFunc, write_rhs: WriteFunc
+    ) -> None:
+        # A list is JSON text, and SQLite has no function that joins two JSON
+        # arrays: || joins the texts, json_array(1) || json_array(2) is
+        # [1][2], which is not JSON.
+        raise UnsupportedDialectFeatureError(
+            "list concatenation is not supported by SQLite",
+            "SQLite has no function that joins two JSON arrays",
+        )
+
     def write_array_membership(
         self, w: StringIO, write_elem: WriteFunc, write_array: WriteFunc
     ) -> None:
@@ -132,6 +143,9 @@ class SQLiteDialect(Dialect):
     def write_cast_to_numeric(self, w: StringIO, write_expr: WriteFunc) -> None:
         write_expr()
         w.write(" + 0")
+
+    def json_number_binds_as_addition(self) -> bool:
+        return True
 
     def write_epoch_extract(self, w: StringIO, write_expr: WriteFunc) -> None:
         w.write("CAST(strftime('%s', ")
@@ -194,6 +208,15 @@ class SQLiteDialect(Dialect):
         w.write("json_type(")
         write_base()
         w.write(f", '$.{escaped}') IS NOT NULL")
+
+    def write_json_path_existence(
+        self, w: StringIO, is_jsonb: bool, write_base: WriteFunc, keys: list[str]
+    ) -> None:
+        # json_type is 'null' for a JSON null and SQL NULL only for no value.
+        path = ".".join(key.replace("'", "''") for key in keys)
+        w.write("json_type(")
+        write_base()
+        w.write(f", '$.{path}') IS NOT NULL")
 
     def write_json_array_elements(
         self, w: StringIO, is_jsonb: bool, as_text: bool, write_expr: WriteFunc
@@ -323,6 +346,22 @@ class SQLiteDialect(Dialect):
         write_needle()
         w.write(") > 0")
 
+    def write_string_position(
+        self, w: StringIO, write_needle: WriteFunc, write_haystack: WriteFunc
+    ) -> None:
+        # SQLite has no POSITION(x IN y): it reads "IN y" as a table.
+        w.write("INSTR(")
+        write_haystack()
+        w.write(", ")
+        write_needle()
+        w.write(")")
+
+    def write_reverse(self, w: StringIO, write_expr: WriteFunc) -> None:
+        raise UnsupportedDialectFeatureError(
+            "reverse() is not supported by SQLite",
+            "SQLite has no REVERSE function",
+        )
+
     def write_split(
         self, w: StringIO, write_str: WriteFunc, write_delim: WriteFunc
     ) -> None:
@@ -364,14 +403,12 @@ class SQLiteDialect(Dialect):
         write_source()
         w.write(")")
 
-    def write_comprehension_source(
-        self, w: StringIO, write_source: WriteFunc, iter_var: str
-    ) -> None:
-        # json_each is table-valued (rows of key, value, type, ...), so a bare
-        # reference to the alias is "no such column"; rename value to iter_var.
-        w.write(f"(SELECT value AS {iter_var} FROM ")
-        self.write_unnest(w, write_source)
-        w.write(") AS _t")
+    # write_comprehension_source: inherits the base default, json_each(...)
+    # AS x. json_each is table-valued (rows of key, value, type, ...): the
+    # alias names the row, and the element is its value column.
+
+    def write_comprehension_element(self, w: StringIO, iter_var: str) -> None:
+        w.write(f"{iter_var}.value")
 
     def write_array_subquery_open(self, w: StringIO) -> None:
         w.write("(SELECT json_group_array(")

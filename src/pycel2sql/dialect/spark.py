@@ -16,6 +16,7 @@ empty recommendation list.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from io import StringIO
 
 from pycel2sql._errors import (
@@ -333,6 +334,9 @@ class SparkDialect(Dialect):
         write_expr()
         w.write(" + 0")
 
+    def json_number_binds_as_addition(self) -> bool:
+        return True
+
     def write_epoch_extract(self, w: StringIO, write_expr: WriteFunc) -> None:
         w.write("UNIX_TIMESTAMP(")
         write_expr()
@@ -558,6 +562,17 @@ class SparkDialect(Dialect):
         w.write("EXPLODE(")
         write_source()
         w.write(")")
+
+    def write_json_array_comprehension_source(
+        self,
+        w: StringIO,
+        write_array: Callable[[bool], None],
+        iter_var: str,
+        is_jsonb: bool,
+    ) -> None:
+        # EXPLODE takes an array, not the JSON string get_json_object gives.
+        self.write_json_array_elements(w, is_jsonb, True, lambda: write_array(True))
+        w.write(f" AS {iter_var}")
 
     def write_array_subquery_open(self, w: StringIO) -> None:
         # Spark has no ARRAY(SELECT ...) constructor; collect_list() is the

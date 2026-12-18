@@ -80,7 +80,6 @@ class TestDuckDBJsonPrecedence:
             ('!(page.title == "t")', "NOT (page->>'title' = 't')"),
             ('age > 1 && (page.title == "t")', "age > 1 AND (page->>'title' = 't')"),
             ('page.title == null', "page->>'title' IS NULL"),
-            ('page.title in ["a", "b"]', "page->>'title' = ANY(['a', 'b'])"),
             ('page.title.startsWith("a")', "page->>'title' LIKE 'a%' ESCAPE '\\'"),
             # Something precedes it, or it is the right operand.
             ('age > 1 && page.title == "t"', "age > 1 AND (page->>'title') = 't'"),

@@ -23,7 +23,9 @@
 # 3.53.1 (Python's sqlite3), DuckDB 1.4.4, 1.4.5, 1.5.6 and 2.0.0. With the
 # suite at v0.4.0 their rows were checked again on PostgreSQL 16.12, MySQL
 # 8.4.13, SQLite 3.53.1 and DuckDB 1.4.4, 1.4.5, 1.5.6 and 2.0.0; they still
-# match. (Every entry the v0.4.0 sync added has since been fixed and removed.)
+# match. (Every entry the v0.4.0 sync added has since been fixed and removed, and so has every
+# entry the v0.5.0 sync added except the BigQuery COALESCE of
+# json/json_int_compared_with_expression.)
 # "Rows match" means the SQL this library generates selected
 # the ids the case lists on each of those versions, and "values match" that
 # SELECT id, (<generated SQL>) and SELECT id, (<suite SQL>) gave the same value
@@ -51,74 +53,20 @@
     the suite expects ARRAY_LENGTH(string_list) > 0. For a NULL array both forms leave the row
     out (FALSE against NULL). Not executed.
 
-- id: comprehensions/all
-  dialects: [mysql, sqlite]
-  reason: >-
-    Text only. The iteration variable is bound as a column of a derived table, not as a table
-    alias. MySQL: FROM (SELECT value AS x FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT
-    PATH '$')) AS jt) AS _t WHERE NOT (x != 'bad'), where the suite expects FROM JSON_TABLE(...)
-    AS x WHERE NOT (x.value != 'bad'). SQLite: FROM (SELECT value AS x FROM
-    json_each(string_list)) AS _t WHERE NOT (x != 'bad'), where the suite expects FROM
-    json_each(string_list) AS x WHERE NOT (x.value != 'bad'). Rows and values match on MySQL
-    8.0.45 and 8.4.8 and on SQLite 3.53.1.
-
-- id: comprehensions/exists
-  dialects: [mysql, sqlite]
-  reason: >-
-    Text only; the same shape as comprehensions/all. MySQL: (SELECT COUNT(*) FROM (SELECT value
-    AS x FROM JSON_TABLE(...) AS jt) AS _t WHERE x = 'good') > 0 against the suite's
-    JSON_TABLE(...) AS x WHERE x.value = 'good'. SQLite: FROM (SELECT value AS x FROM
-    json_each(string_list)) AS _t WHERE x = 'good' against json_each(string_list) AS x WHERE
-    x.value = 'good'. Rows and values match on MySQL 8.0.45 and 8.4.8 and on SQLite 3.53.1.
-
-- id: comprehensions/exists_one
-  dialects: [mysql, sqlite]
-  reason: >-
-    Text only; the same shape as comprehensions/all. MySQL: FROM (SELECT value AS x FROM
-    JSON_TABLE(...) AS jt) AS _t WHERE x = 'unique' against the suite's JSON_TABLE(...) AS x
-    WHERE x.value = 'unique'. SQLite: FROM (SELECT value AS x FROM json_each(string_list)) AS _t
-    WHERE x = 'unique' against json_each(string_list) AS x WHERE x.value = 'unique'. Rows and
-    values match on MySQL 8.0.45 and 8.4.8 and on SQLite 3.53.1.
-
-- id: comprehensions/filter
-  dialects: [sqlite]
-  reason: >-
-    Text only. (SELECT json_group_array(x) FROM (SELECT value AS x FROM json_each(string_list))
-    AS _t WHERE x != 'bad') is emitted where the suite expects (SELECT json_group_array(x.value)
-    FROM json_each(string_list) AS x WHERE x.value != 'bad'). The case is not a condition, so
-    there are no rows; values match on SQLite 3.53.1 for every row of the people dataset.
-
 - id: comprehensions/filter_size
-  dialects: [mysql, sqlite, bigquery]
+  dialects: [bigquery]
   reason: >-
-    Text only. MySQL and SQLite: the same derived-table shape as comprehensions/all inside the
-    size(). MySQL emits COALESCE(JSON_LENGTH((SELECT JSON_ARRAYAGG(x) FROM (SELECT value AS x
-    FROM JSON_TABLE(...) AS jt) AS _t WHERE x != 'bad')), 0) = 1 where the suite expects
-    JSON_ARRAYAGG(x.value) FROM JSON_TABLE(...) AS x WHERE x.value != 'bad'. SQLite emits
-    json_group_array(x) FROM (SELECT value AS x FROM json_each(string_list)) AS _t WHERE x !=
-    'bad' where the suite expects json_group_array(x.value) FROM json_each(string_list) AS x.
-    Rows and values match on MySQL 8.0.45 and 8.4.8 and on SQLite 3.53.1. BigQuery:
-    COALESCE(ARRAY_LENGTH(ARRAY(SELECT x FROM UNNEST(string_list) AS x WHERE x != 'bad')), 0) =
-    1 is emitted where the suite expects the ARRAY_LENGTH without COALESCE, as in
+    Text only. COALESCE(ARRAY_LENGTH(ARRAY(SELECT x FROM UNNEST(string_list) AS x WHERE x !=
+    'bad')), 0) = 1 is emitted where the suite expects the ARRAY_LENGTH without COALESCE, as in
     arrays/size_list; ARRAY(subquery) is never NULL, so the COALESCE changes nothing. Not
     executed.
 
-- id: comprehensions/map_transform
-  dialects: [sqlite]
+- id: json/json_int_compared_with_expression
+  dialects: [bigquery]
   reason: >-
-    Text only. (SELECT json_group_array(x || '_suffix') FROM (SELECT value AS x FROM
-    json_each(string_list)) AS _t) is emitted where the suite expects (SELECT
-    json_group_array(x.value || '_suffix') FROM json_each(string_list) AS x). The case is not a
-    condition, so there are no rows; values match on SQLite 3.53.1 for every row of the people
-    dataset.
-
-- id: comprehensions/map_transform_membership
-  dialects: [sqlite]
-  reason: >-
-    Text only. 'good_suffix' IN (SELECT value FROM json_each((SELECT json_group_array(x ||
-    '_suffix') FROM (SELECT value AS x FROM json_each(string_list)) AS _t))) is emitted where the
-    suite expects json_group_array(x.value || '_suffix') FROM json_each(string_list) AS x inside.
-    Rows and values match on SQLite 3.53.1.
+    Text only, as arrays/size_list: COALESCE(ARRAY_LENGTH(string_list), 0) = CAST(JSON_VALUE(...)
+    AS FLOAT64) is emitted where the suite expects ARRAY_LENGTH(string_list) without COALESCE.
+    A BigQuery table cannot hold a NULL array. Not executed.
 
 - id: parameterized/double_equality
   reason: >-

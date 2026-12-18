@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from io import StringIO
 
 from pycel2sql._analysis_types import (
@@ -51,6 +52,11 @@ class PostgresDialect(Dialect):
 
     # --- Operators ---
     # write_string_concat: inherits the base default (`||`).
+
+    def json_concat_right_operand_needs_parentheses(self) -> bool:
+        # || and ->> have the same precedence, left to right: 'x' || j->>'k'
+        # is ('x' || j)->>'k', and 'x' fails to parse as JSON.
+        return True
 
     def write_regex_match(
         self, w: StringIO, write_target: WriteFunc, pattern: str, case_insensitive: bool
@@ -164,6 +170,24 @@ class PostgresDialect(Dialect):
         else:
             write_base()
             w.write(f"->'{escaped}' IS NOT NULL")
+
+    def write_json_path_existence(
+        self, w: StringIO, is_jsonb: bool, write_base: WriteFunc, keys: list[str]
+    ) -> None:
+        # The path as JSON: a key whose value is null gives the JSON value
+        # null, which is not SQL NULL; ->> would give SQL NULL and miss it.
+        if not is_jsonb:
+            # -> takes json and jsonb alike, so a column declared json that is
+            # in fact jsonb still works (json_extract_path takes only json).
+            self.write_json_path_as_json(w, write_base, keys)
+            w.write(" IS NOT NULL")
+            return
+        w.write("jsonb_extract_path(")
+        write_base()
+        for key in keys:
+            escaped = key.replace("'", "''")
+            w.write(f", '{escaped}'")
+        w.write(") IS NOT NULL")
 
     def write_json_array_elements(
         self, w: StringIO, is_jsonb: bool, as_text: bool, write_expr: WriteFunc
@@ -300,6 +324,17 @@ class PostgresDialect(Dialect):
         w.write("UNNEST(")
         write_source()
         w.write(")")
+
+    def write_json_array_comprehension_source(
+        self,
+        w: StringIO,
+        write_array: Callable[[bool], None],
+        iter_var: str,
+        is_jsonb: bool,
+    ) -> None:
+        # UNNEST takes no JSON; the elements are taken as text.
+        self.write_json_array_elements(w, is_jsonb, True, lambda: write_array(True))
+        w.write(f" AS {iter_var}")
 
     def write_array_subquery_open(self, w: StringIO) -> None:
         w.write("ARRAY(SELECT ")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from io import StringIO
 
 from pycel2sql._errors import UnsupportedDialectFeatureError
@@ -126,6 +127,12 @@ class MySQLDialect(Dialect):
     def write_like_escape(self, w: StringIO) -> None:
         w.write(" ESCAPE '\\\\'")
 
+    def write_like_pattern_concat(
+        self, w: StringIO, write_lhs: WriteFunc, write_rhs: WriteFunc
+    ) -> None:
+        # || is logical OR on MySQL.
+        self.write_string_concat(w, write_lhs, write_rhs)
+
     def write_list_concat(
         self, w: StringIO, write_lhs: WriteFunc, write_rhs: WriteFunc
     ) -> None:
@@ -179,6 +186,9 @@ class MySQLDialect(Dialect):
     def write_cast_to_numeric(self, w: StringIO, write_expr: WriteFunc) -> None:
         write_expr()
         w.write(" + 0")
+
+    def json_number_binds_as_addition(self) -> bool:
+        return True
 
     def write_epoch_extract(self, w: StringIO, write_expr: WriteFunc) -> None:
         w.write("UNIX_TIMESTAMP(")
@@ -260,6 +270,14 @@ class MySQLDialect(Dialect):
         w.write("JSON_CONTAINS_PATH(")
         write_base()
         w.write(f", 'one', '$.{escaped}')")
+
+    def write_json_path_existence(
+        self, w: StringIO, is_jsonb: bool, write_base: WriteFunc, keys: list[str]
+    ) -> None:
+        path = ".".join(key.replace("'", "''") for key in keys)
+        w.write("JSON_CONTAINS_PATH(")
+        write_base()
+        w.write(f", 'one', '$.{path}')")
 
     def write_json_array_elements(
         self, w: StringIO, is_jsonb: bool, as_text: bool, write_expr: WriteFunc
@@ -393,14 +411,27 @@ class MySQLDialect(Dialect):
         write_source()
         w.write(", '$[*]' COLUMNS(value TEXT PATH '$'))")
 
-    def write_comprehension_source(
-        self, w: StringIO, write_source: WriteFunc, iter_var: str
+    # write_comprehension_source: inherits the base default, JSON_TABLE(...)
+    # AS x. The alias names the row; the element is its value column.
+
+    def write_json_array_comprehension_source(
+        self,
+        w: StringIO,
+        write_array: Callable[[bool], None],
+        iter_var: str,
+        is_jsonb: bool,
     ) -> None:
-        # JSON_TABLE is table-valued, so the value column is renamed to
-        # iter_var through a derived table (JSON_TABLE itself needs an alias).
-        w.write(f"(SELECT value AS {iter_var} FROM ")
-        self.write_unnest(w, write_source)
-        w.write(" AS jt) AS _t")
+        # JSON_TABLE reads the array from its text as well as from JSON.
+        self.write_comprehension_source(w, lambda: write_array(False), iter_var)
+
+    def write_comprehension_element(self, w: StringIO, iter_var: str) -> None:
+        w.write(f"{iter_var}.value")
+
+    def comprehension_result_as_derived_table(self) -> bool:
+        # JSON_TABLE((SELECT JSON_ARRAYAGG(...) FROM JSON_TABLE(col, ...)), ...)
+        # fails: the subquery does not see the row's columns ("Unknown column
+        # 'col' in 'a table function argument'", 8.0 and 8.4).
+        return True
 
     def write_comprehension_exists(self, w: StringIO, write_body: WriteFunc) -> None:
         # Not EXISTS: the MySQL 8.x optimizer turns a correlated EXISTS into a

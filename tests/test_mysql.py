@@ -151,7 +151,7 @@ class TestMySQLComprehensions:
         assert result.startswith("(SELECT COUNT(*) FROM ")
         assert result.endswith(") > 0")
         assert "JSON_TABLE(" in result
-        assert "value AS x" in result
+        assert ") AS x WHERE x.value > 5)" in result
 
 
 class TestMySQLStruct:
