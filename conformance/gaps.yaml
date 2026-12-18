@@ -26,7 +26,7 @@
 # match. (Every entry the v0.4.0 sync added has since been fixed and removed, and so has every
 # entry the v0.5.0 sync added except the BigQuery COALESCE of
 # json/json_int_compared_with_expression, and every entry the v0.6.0,
-# v0.7.0 and v0.8.0 syncs added.)
+# v0.7.0, v0.8.0 and v0.10.0 syncs added.)
 # "Rows match" means the SQL this library generates selected
 # the ids the case lists on each of those versions, and "values match" that
 # SELECT id, (<generated SQL>) and SELECT id, (<suite SQL>) gave the same value
@@ -69,14 +69,6 @@
     AS FLOAT64) is emitted where the suite expects ARRAY_LENGTH(string_list) without COALESCE.
     A BigQuery table cannot hold a NULL array. Not executed.
 
-- id: parameterized/double_equality
-  reason: >-
-    Text only. The inline conversion copies a double literal as it is written in the CEL
-    source: salary == 50000.50 is emitted as salary = 50000.50 on every dialect, where the suite
-    expects the shortest form, salary = 50000.5. Both literals are the same number. The
-    parameterized conversion matches (salary = $1 with the double 50000.5). Rows match, inline
-    and parameterized, on every tested version of the four engines.
-
 - id: timestamps/interval_month
   dialects: [sqlite, duckdb]
   reason: >-
@@ -92,64 +84,3 @@
     expects INTERVAL 1 MONTH without parentheses. Rows and values match on DuckDB 1.4.4, 1.4.5,
     1.5.6 and 2.0.0.
 
-# Added by the v0.10.0 sync: every new double-literal case but two fails
-# because a double literal is copied as the CEL source spells it, where SPEC.md,
-# "Double literals" fixes the shortest round-trip digits, positional for zero
-# and 1e-4 <= |x| < 1e15, exponent form otherwise.
-
-- id: operators/double_literal_product_large
-  dialects: [duckdb]
-  reason: >-
-    Real defect. salary < 10000000000000000.0 * 10000000000000000.0 is emitted where the suite
-    expects salary < 1e16 * 1e16. With a point the literal is DECIMAL(18,1) on DuckDB and the
-    product fails on 1.4.4, 1.4.5, 1.5.6 and 2.0.0: "Overflow in multiplication of DECIMAL(18)
-    (100000000000000000 * 100000000000000000)".
-
-- id: operators/double_literal_product_large
-  dialects: [postgresql, mysql, sqlite, bigquery, spark]
-  reason: >-
-    Text only. salary < 10000000000000000.0 * 10000000000000000.0 is emitted where the suite
-    expects salary < 1e16 * 1e16. Rows match on PostgreSQL 16.12 and 17.8, MySQL 8.0.46 and
-    8.4.13 and SQLite 3.53.1.
-
-- id: operators/double_literal_product_small
-  dialects: [duckdb, mysql]
-  reason: >-
-    Real defect. salary >= 0.0000000001 * 0.0000000001 * 0.0000000001 * 0.0000000001 is emitted
-    where the suite expects 1e-10 * 1e-10 * 1e-10 * 1e-10. With a point the literals are
-    decimals. DuckDB 1.4.4, 1.4.5, 1.5.6 and 2.0.0 fail: "Needed scale 40 to accurately
-    represent the multiplication result ... Max scale is 38". MySQL 8.0.46 and 8.4.13 keep 30
-    digits after the point, the product is 0, and row 2 (salary 0.0) is selected too.
-
-- id: operators/double_literal_product_small
-  dialects: [postgresql, sqlite, bigquery, spark]
-  reason: >-
-    Text only on PostgreSQL, SQLite and BigQuery: 0.0000000001 * ... is emitted where the suite
-    expects 1e-10 * ...; rows match on PostgreSQL 16.12 and 17.8 and SQLite 3.53.1. On Spark the
-    literal is DECIMAL(10,10), and by Spark's documented decimal precision rules the product
-    would round to 0, so it is probably a real defect there; not executed.
-
-- id: operators/double_literal_large_magnitudes
-  reason: >-
-    Text only. 1.0e7, 100000000000000000000.0, 10000000000000000.0, 1E21 and 1e+22 are copied
-    as written, where the suite expects 10000000.0, 1e20, 1e16, 1e21 and 1e22. Rows match on PostgreSQL 16.12 and 17.8, MySQL 8.0.46
-    and 8.4.13, SQLite 3.53.1 and DuckDB 1.4.4, 1.4.5, 1.5.6 and 2.0.0.
-
-- id: operators/double_literal_small_magnitudes
-  reason: >-
-    Text only. 0.00001 and 0.00009999 are copied as written, where the suite expects 1e-5 and
-    9.999e-5. Rows match on PostgreSQL 16.12 and 17.8, MySQL 8.0.46
-    and 8.4.13, SQLite 3.53.1 and DuckDB 1.4.4, 1.4.5, 1.5.6 and 2.0.0.
-
-- id: operators/double_literal_negative
-  reason: >-
-    Text only. -15000000000000000.0 is copied as written, where the suite expects -1.5e16.
-    Rows match on PostgreSQL 16.12 and 17.8, MySQL 8.0.46
-    and 8.4.13, SQLite 3.53.1 and DuckDB 1.4.4, 1.4.5, 1.5.6 and 2.0.0.
-
-- id: json/json_number_times_large_double
-  reason: >-
-    Text only. 10000000000000000.0 and 20000000000000000.0 are copied as written, where the
-    suite expects 1e16 and 2e16; times the JSON number the product is a DOUBLE (numeric on
-    PostgreSQL). Rows match on PostgreSQL 16.12 and 17.8, MySQL 8.0.46
-    and 8.4.13, SQLite 3.53.1 and DuckDB 1.4.4, 1.4.5, 1.5.6 and 2.0.0.

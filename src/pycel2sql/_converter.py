@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable, Mapping, Sequence
 from fractions import Fraction
@@ -33,6 +34,7 @@ from pycel2sql._operators import COMPARISON_OPERATORS, NULL_AWARE_OPS
 from pycel2sql._utils import (
     decode_bytes_literal,
     escape_like_pattern,
+    format_double,
     validate_field_name,
     validate_no_null_bytes,
 )
@@ -1180,7 +1182,15 @@ class Converter(Interpreter[Token, None]):
             if self._parameterize:
                 idx = self._add_param(fval)
                 self._dialect.write_param_placeholder(self._w, idx)
+            elif math.isfinite(fval):
+                # The shortest digits, positional or exponent form by
+                # magnitude, however the source spells the number (SPEC.md,
+                # "Double literals").
+                self._w.write(format_double(fval))
             else:
+                # A literal beyond the double range (1e400) reads as
+                # infinity; it has no finite text, so it is copied as written,
+                # as it always has been.
                 self._w.write(str(token))
         elif _is_string_token(token):
             raw = _strip_quotes(str(token))

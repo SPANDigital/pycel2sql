@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import math
 import re
+from decimal import Decimal
 
 from pycel2sql._errors import (
     InvalidFieldNameError,
@@ -115,6 +117,41 @@ def escape_json_field_name(field_name: str) -> str:
 def escape_string_literal(value: str) -> str:
     """Escape a string for use as a SQL string literal."""
     return value.replace("'", "''")
+
+
+def format_double(value: float) -> str:
+    """The SQL text of a finite double literal (conformance SPEC.md, "Double literals").
+
+    The digits are the shortest that read back as the same double (Python's
+    ``repr`` gives them). Zero and magnitudes from 1e-4 up to, not including,
+    1e15 are written positionally with a point and at least one digit after
+    it (``0.0``, ``-0.0``, ``50000.5``, ``999999999999999.0``); every other
+    magnitude in exponent form ``d[.ddd]e[-]X`` with a lower-case ``e``, no
+    ``+`` and no leading zeros (``1e15``, ``-1.5e16``, ``9.999e-5``,
+    ``5e-324``). The text never depends on how the source spelled the number,
+    is never a bare integer, and is the same on every dialect.
+    """
+    if not math.isfinite(value):
+        raise ValueError(f"not a finite double: {value!r}")
+    sign = "-" if math.copysign(1.0, value) < 0 else ""
+    magnitude = abs(value)
+    if magnitude == 0.0:
+        return sign + "0.0"
+    # repr gives the shortest round-trip digits (at most 17); Decimal splits
+    # them into a digit string without trailing zeros and a power of ten,
+    # exactly (28-digit context).
+    _, digit_tuple, exponent = Decimal(repr(magnitude)).normalize().as_tuple()
+    assert isinstance(exponent, int)
+    digits = "".join(map(str, digit_tuple))
+    point = len(digits) + exponent  # digits before the decimal point
+    if 1e-4 <= magnitude < 1e15:
+        if point <= 0:
+            return f"{sign}0.{'0' * -point}{digits}"
+        if point >= len(digits):
+            return f"{sign}{digits}{'0' * (point - len(digits))}.0"
+        return f"{sign}{digits[:point]}.{digits[point:]}"
+    mantissa = digits[0] + ("." + digits[1:] if len(digits) > 1 else "")
+    return f"{sign}{mantissa}e{point - 1}"
 
 
 def validate_no_null_bytes(value: str, context: str = "string literals") -> None:
