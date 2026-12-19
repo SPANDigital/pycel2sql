@@ -4,9 +4,16 @@ Ported from cel2sql Go (``dialect/opensearch``). OpenSearch SQL is the query
 language of the OpenSearch SQL plugin (``POST _plugins/_sql``). Its grammar is
 MySQL-flavoured, but it is a search engine, not a relational database: there
 are no array values, no JSON functions, no array-building subqueries and no
-user-managed indexes. Object fields are addressed by dot path (``a.b.c``) and
-nested fields are queried PartiQL-style, with
-``EXISTS (SELECT * FROM parent.nested AS n WHERE ...)``.
+user-managed indexes. Object fields are addressed by dot path (``a.b.c``).
+
+The SQL written is what the plugin's current engine runs (the legacy engine
+it falls back to is not relied on), as settled against OpenSearch 3.5.0 by
+the conformance suite (SPEC.md, "OpenSearch"): ``NOT`` is pushed down to the
+leaves, booleans are compared with ``= true``/``= false``, ``exists()`` is a
+predicate on the multi-valued field or on ``nested(list.field, list)``,
+``REGEXP`` matches the whole string so the pattern is wrapped in
+``[\\s\\S]*(?:p)[\\s\\S]*``, and ``LIKE`` (which ignores case) and ``LENGTH``
+(which counts bytes) are not used.
 
 ``OpenSearchDialect`` does not implement ``IndexAdvisor``: OpenSearch indexes
 every mapped field itself, so ``analyze()`` returns no recommendations.
@@ -90,19 +97,29 @@ def _is_single_paren_group(s: str) -> bool:
     return depth == 0 and not in_string
 
 
+# REGEXP is Java's Pattern.matches, which matches the whole string; CEL's
+# matches() matches any part of it. [\s\S] is any character, a line break
+# included, and the group keeps an alternation (and an inline flag) inside it.
+_REGEX_PREFIX = "[\\s\\S]*(?:"
+_REGEX_SUFFIX = ")[\\s\\S]*"
+
+
 def convert_re2_to_opensearch(re2_pattern: str) -> tuple[str, bool]:
-    """Validate an RE2 pattern for OpenSearch SQL's ``REGEXP``.
+    """Validate an RE2 pattern for OpenSearch SQL's ``REGEXP`` and make it
+    match any part of the string.
 
     The SQL plugin evaluates ``REGEXP`` with ``java.util.regex.Pattern``, a
     superset of the safe RE2 subset accepted here: ``\\d``, ``\\w``, ``\\s``,
-    ``\\b``, ``(?:...)`` and an inline ``(?i)`` all work unchanged, so the
-    pattern passes through as-is. Like Spark, a leading ``(?i)`` stays inline
-    (the Java engine honours it), so ``case_insensitive`` is always False; the
-    flag is only taken off for validation.
+    ``\\b``, ``(?:...)`` and an inline ``(?i)`` all work unchanged. But it
+    matches the whole string, so the pattern ``p`` is returned as
+    ``[\\s\\S]*(?:p)[\\s\\S]*``; ``^`` and ``$`` in ``p`` keep their meaning.
+    Like Spark, a leading ``(?i)`` stays inline (it applies to the rest of
+    the group), so ``case_insensitive`` is always False; the flag is only
+    taken off for validation.
     """
     to_validate = re2_pattern[4:] if re2_pattern.startswith("(?i)") else re2_pattern
     _validate_regex_common(to_validate)
-    return re2_pattern, False
+    return _REGEX_PREFIX + re2_pattern + _REGEX_SUFFIX, False
 
 
 class OpenSearchDialect(Dialect):
@@ -146,27 +163,63 @@ class OpenSearchDialect(Dialect):
         # list on the right of IN, and two of them cannot be joined.
         raise _unsupported("list concatenation")
 
-    def write_regex_match(
-        self, w: StringIO, write_target: WriteFunc, pattern: str, case_insensitive: bool
+    def _write_regex(
+        self, w: StringIO, write_target: WriteFunc, write_pattern: WriteFunc, negated: bool
     ) -> None:
         # The plugin's REGEXP returns an integer, not a boolean, so a bare
         # REGEXP in WHERE fails with "wrong result type instead of boolean";
-        # the comparison makes it a predicate. The pattern keeps any inline
-        # (?i) flag, which the Java regex engine honours.
-        w.write("(")
-        write_target()
-        w.write(" REGEXP ")
-        self.write_string_literal(w, pattern)
-        w.write(") = 1")
-
-    def write_regex_match_expr(
-        self, w: StringIO, write_target: WriteFunc, write_pattern: WriteFunc
-    ) -> None:
+        # the comparison makes it a predicate, and its negation is != 1 (a
+        # missing field is selected by neither).
         w.write("(")
         write_target()
         w.write(" REGEXP ")
         write_pattern()
-        w.write(") = 1")
+        w.write(") != 1" if negated else ") = 1")
+
+    def _write_literal_regex(
+        self, w: StringIO, write_target: WriteFunc, pattern: str, negated: bool
+    ) -> None:
+        # The pattern was wrapped by convert_regex and keeps any inline (?i)
+        # flag, which the Java regex engine honours.
+        self._write_regex(
+            w, write_target, lambda: self.write_string_literal(w, pattern), negated
+        )
+
+    def _write_column_regex(
+        self, w: StringIO, write_target: WriteFunc, write_pattern: WriteFunc, negated: bool
+    ) -> None:
+        # A pattern known only when the query runs is wrapped in SQL, as a
+        # literal one is by convert_regex.
+        def write_wrapped() -> None:
+            w.write("CONCAT(")
+            self.write_string_literal(w, _REGEX_PREFIX)
+            w.write(", ")
+            write_pattern()
+            w.write(", ")
+            self.write_string_literal(w, _REGEX_SUFFIX)
+            w.write(")")
+
+        self._write_regex(w, write_target, write_wrapped, negated)
+
+    def write_regex_match(
+        self, w: StringIO, write_target: WriteFunc, pattern: str, case_insensitive: bool
+    ) -> None:
+        self._write_literal_regex(w, write_target, pattern, False)
+
+    def write_negated_regex_match(
+        self, w: StringIO, write_target: WriteFunc, pattern: str, case_insensitive: bool
+    ) -> None:
+        self._write_literal_regex(w, write_target, pattern, True)
+
+    def write_regex_match_expr(
+        self, w: StringIO, write_target: WriteFunc, write_pattern: WriteFunc
+    ) -> None:
+        self._write_column_regex(w, write_target, write_pattern, False)
+
+    def write_negated_regex_match_expr(
+        self, w: StringIO, write_target: WriteFunc, write_pattern: WriteFunc
+    ) -> None:
+        self._write_column_regex(w, write_target, write_pattern, True)
 
     def write_boolean_field_predicate(self, w: StringIO, write_field: WriteFunc) -> None:
         # The SQL plugin silently ignores a bare boolean column used as a
@@ -174,6 +227,23 @@ class OpenSearchDialect(Dialect):
         # comparison is always spelled out.
         write_field()
         w.write(" = true")
+
+    def write_bool_comparison(
+        self, w: StringIO, write_expr: WriteFunc, value: bool, *, is_not: bool
+    ) -> None:
+        # IS TRUE, IS NOT TRUE and IS FALSE run on the legacy engine only.
+        # NOT x = true is a must_not query, which, like IS NOT TRUE, selects
+        # a document whose x is NULL or missing.
+        if is_not:
+            w.write("NOT ")
+        write_expr()
+        w.write(" = true" if value else " = false")
+
+    def pushes_negation_down(self) -> bool:
+        # NOT c is a must_not query: it selects every document c does not
+        # match, one whose field is missing or null included, where SQL's NOT
+        # selects nothing for a NULL operand.
+        return True
 
     def write_like_escape(self, w: StringIO) -> None:
         # The OpenSearch SQL grammar has no ESCAPE clause. LIKE patterns are
@@ -257,20 +327,14 @@ class OpenSearchDialect(Dialect):
     def write_json_existence(
         self, w: StringIO, is_jsonb: bool, field_name: str, write_base: WriteFunc
     ) -> None:
-        # OpenSearch does not tell a missing field from one set to null.
-        self.validate_field_name(field_name)
-        write_base()
-        w.write(f".{field_name} IS NOT NULL")
+        # OpenSearch does not index a JSON null, so a key whose value is null
+        # cannot be told from a missing one, where CEL's has() is true of it.
+        raise _unsupported("has() on a field of a JSON or map value")
 
     def write_json_path_existence(
         self, w: StringIO, is_jsonb: bool, write_base: WriteFunc, keys: list[str]
     ) -> None:
-        for key in keys:
-            self.validate_field_name(key)
-        write_base()
-        for key in keys:
-            w.write(f".{key}")
-        w.write(" IS NOT NULL")
+        raise _unsupported("has() on a field of a JSON or map value")
 
     def write_json_array_elements(
         self, w: StringIO, is_jsonb: bool, as_text: bool, write_expr: WriteFunc
@@ -355,18 +419,9 @@ class OpenSearchDialect(Dialect):
         write_dur()
         w.write(")")
 
-    def write_date_arithmetic(
-        self,
-        w: StringIO,
-        op: str,
-        write_date: WriteFunc,
-        write_dur: WriteFunc,
-    ) -> None:
-        # A DATE or DATETIME operand keeps the infix form:
-        # birthday + INTERVAL 1 MONTH.
-        write_date()
-        w.write(f" {op} ")
-        write_dur()
+    # write_date_arithmetic is the default, write_timestamp_arithmetic: there
+    # is no + or - between a DATE, TIME or TIMESTAMP and an INTERVAL ("+
+    # function expected {[BYTE,BYTE],...}, but got [DATE,INTERVAL]").
 
     # --- String Functions ---
 
@@ -378,6 +433,69 @@ class OpenSearchDialect(Dialect):
         w.write(", ")
         write_haystack()
         w.write(") > 0")
+
+    def write_negated_contains(
+        self, w: StringIO, write_haystack: WriteFunc, write_needle: WriteFunc
+    ) -> None:
+        # The inverse comparison: LOCATE of a missing field is NULL, which no
+        # comparison selects.
+        w.write("LOCATE(")
+        write_needle()
+        w.write(", ")
+        write_haystack()
+        w.write(") <= 0")
+
+    def affix_match_uses_like(self) -> bool:
+        # LIKE ignores case, on a keyword too (name LIKE 'a%' selects Alice).
+        # LOCATE compares exactly and takes its argument as it is.
+        return False
+
+    def write_starts_with(
+        self, w: StringIO, write_str: WriteFunc, write_prefix: WriteFunc, *, negated: bool
+    ) -> None:
+        w.write("LOCATE(")
+        write_prefix()
+        w.write(", ")
+        write_str()
+        w.write(") != 1" if negated else ") = 1")
+
+    def write_ends_with(
+        self, w: StringIO, write_str: WriteFunc, write_suffix: WriteFunc, *, negated: bool
+    ) -> None:
+        # The suffix is a prefix of the reversed string. REVERSE counts
+        # characters.
+        w.write("LOCATE(REVERSE(")
+        write_suffix()
+        w.write("), REVERSE(")
+        write_str()
+        w.write(")) != 1" if negated else ")) = 1")
+
+    def write_string_length(self, w: StringIO, write_expr: WriteFunc) -> None:
+        # LENGTH counts UTF-8 bytes, and there is no CHAR_LENGTH or
+        # CHARACTER_LENGTH ("unsupported method: CHAR_LENGTH"). So size() of a
+        # string, and lastIndexOf(), which needs the length, are refused.
+        raise _unsupported("the length of a string in characters")
+
+    def write_substring_int(
+        self, w: StringIO, write_expr: WriteFunc, *, grouped: bool
+    ) -> None:
+        # SUBSTRING takes INTEGER positions, and a CEL int is a LONG
+        # ("substring function expected {[STRING,INTEGER],...}, but got
+        # [STRING,LONG]"). The cast also keeps the value in one piece.
+        w.write("CAST(")
+        write_expr()
+        w.write(" AS INT)")
+
+    def casts_index_of_offset_sum(self) -> bool:
+        # The branches of a CASE must have one type ("All result types of CASE
+        # clause must be the same, but found [LONG, INTEGER]").
+        return True
+
+    def write_unary_minus(self, w: StringIO, write_operand: WriteFunc) -> None:
+        # Unary minus of anything but a number literal does not parse ("err
+        # find condition class com.alibaba.druid.sql.ast.expr.SQLUnaryExpr").
+        w.write("0 - ")
+        write_operand()
 
     def write_split(
         self, w: StringIO, write_str: WriteFunc, write_delim: WriteFunc
@@ -403,22 +521,37 @@ class OpenSearchDialect(Dialect):
     # --- Comprehensions ---
 
     def write_unnest(self, w: StringIO, write_source: WriteFunc) -> None:
-        # A nested field is iterated as `parent.field AS alias`, with no table
-        # function.
+        # Unreachable: exists_as_field_predicate() is True, so no comprehension
+        # is written as a subquery.
         write_source()
 
     def write_comprehension_exists(self, w: StringIO, write_body: WriteFunc) -> None:
-        # The form the plugin documents for nested fields and rewrites to a
-        # nested query.
-        w.write("EXISTS (SELECT * FROM ")
-        write_body()
-        w.write(")")
+        # Unreachable; see exists_as_field_predicate. EXISTS (SELECT * FROM
+        # parent.field AS x WHERE ...) runs on the legacy engine only.
+        raise _unsupported("a subquery over a list")
 
     def write_comprehension_not_exists(self, w: StringIO, write_body: WriteFunc) -> None:
-        # NOT EXISTS itself is accepted, but the body of all() is
-        # WHERE NOT (<predicate>), and the plugin's nested-query handler
-        # rejects NOT inside the subquery, so the form can never run.
-        raise _unsupported("all() (NOT inside a nested subquery)")
+        # Unreachable; see exists_as_field_predicate.
+        raise _unsupported("all()")
+
+    def exists_as_field_predicate(self) -> bool:
+        # The plugin has no FROM over a literal list, and EXISTS over a field
+        # runs only on the legacy engine, which rejects it over a multi-valued
+        # field. A comparison of a multi-valued field with a constant matches
+        # a document if any value matches, which is what exists() means.
+        return True
+
+    def write_nested_field(
+        self, w: StringIO, write_field: WriteFunc, write_list: WriteFunc
+    ) -> None:
+        # The second argument names the nested field; without it the plugin
+        # takes the parent of the field to be the nested field, which fails
+        # for a field more than one step down.
+        w.write("nested(")
+        write_field()
+        w.write(", ")
+        write_list()
+        w.write(")")
 
     def supports_subquery_expressions(self) -> bool:
         # The plugin allows a subquery only inside an EXISTS or IN predicate,
