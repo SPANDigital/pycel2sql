@@ -30,6 +30,7 @@ from pycel2sql.dialect._base import Dialect
 from pycel2sql.dialect.bigquery import BigQueryDialect
 from pycel2sql.dialect.duckdb import DuckDBDialect
 from pycel2sql.dialect.mysql import MySQLDialect
+from pycel2sql.dialect.opensearch import OpenSearchDialect
 from pycel2sql.dialect.postgres import PostgresDialect
 from pycel2sql.dialect.spark import SparkDialect
 from pycel2sql.dialect.sqlite import SQLiteDialect
@@ -43,8 +44,8 @@ DIALECT_NAMES = ("postgresql", "mysql", "sqlite", "duckdb", "bigquery", "spark",
 # The subset of dialects whose SQL the suite also executes.
 ENGINE_NAMES = ("postgresql", "mysql", "sqlite", "duckdb")
 
-# The dialects this library implements. The rest (opensearch) are skipped as
-# "dialect not implemented"; that is neither a failure nor a gap.
+# The dialects this library implements: every dialect the suite defines.
+# OpenSearch has no engine, so its units are text, parameter and error checks.
 DIALECTS: dict[str, Callable[[], Dialect]] = {
     "postgresql": PostgresDialect,
     "mysql": MySQLDialect,
@@ -52,6 +53,7 @@ DIALECTS: dict[str, Callable[[], Dialect]] = {
     "duckdb": DuckDBDialect,
     "bigquery": BigQueryDialect,
     "spark": SparkDialect,
+    "opensearch": OpenSearchDialect,
 }
 
 # What this library can do, in the suite's vocabulary. tests/conformance/

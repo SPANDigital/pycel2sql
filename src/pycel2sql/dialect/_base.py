@@ -9,6 +9,7 @@ from io import StringIO
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from pycel2sql._errors import UnsupportedDialectFeatureError
+from pycel2sql._utils import validate_field_name
 
 if TYPE_CHECKING:
     from pycel2sql._analysis_types import (
@@ -25,6 +26,7 @@ class DialectName(enum.StrEnum):
     DUCKDB = "duckdb"
     BIGQUERY = "bigquery"
     SPARK = "spark"
+    OPENSEARCH = "opensearch"
 
 
 WriteFunc = Callable[[], None]
@@ -149,6 +151,16 @@ class Dialect(ABC):
             "matches() with a non-literal pattern is not supported by this dialect",
             f"{type(self).__name__} does not implement write_regex_match_expr",
         )
+
+    def write_boolean_field_predicate(self, w: StringIO, write_field: WriteFunc) -> None:
+        """A boolean column used directly as a predicate: the whole condition,
+        an operand of ``AND``/``OR``/``NOT``, a ``CASE WHEN`` condition or a
+        comprehension's condition.
+
+        Default: the column as is. Override where a bare column is not a
+        predicate (OpenSearch, which ignores one: ``column = true``).
+        """
+        write_field()
 
     @abstractmethod
     def write_like_escape(self, w: StringIO) -> None: ...
@@ -578,6 +590,14 @@ class Dialect(ABC):
         write_body()
         w.write(")")
 
+    def supports_subquery_expressions(self) -> bool:
+        """Whether a subquery can be used as a value, as ``exists_one()``,
+        ``map()`` and ``filter()`` need. When False the converter raises
+        ``UnsupportedDialectFeatureError`` for them. Default: True. OpenSearch
+        allows a subquery only inside ``EXISTS``.
+        """
+        return True
+
     @abstractmethod
     def write_array_subquery_open(self, w: StringIO) -> None: ...
 
@@ -605,6 +625,15 @@ class Dialect(ABC):
 
     @abstractmethod
     def validate_field_name(self, name: str) -> None: ...
+
+    def validate_column_name(self, name: str) -> None:
+        """Validate an identifier or ``table.field`` name written as a column.
+
+        Default: the shared rules of ``pycel2sql._utils.validate_field_name``.
+        Override where the dialect's own rules apply to columns (OpenSearch,
+        whose reserved words differ).
+        """
+        validate_field_name(name)
 
     # --- Capabilities ---
 

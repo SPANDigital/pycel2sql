@@ -222,7 +222,8 @@ def test_runner_unit_rules(tmp_path: Path) -> None:
 
     assert run("t/eq", "postgresql").failures == []
     assert "text differs" in run("t/eq", "mysql").failures[0]
-    assert run("t/eq", "opensearch").skip == "dialect not implemented"
+    opensearch = run("t/eq", "opensearch")
+    assert (opensearch.skip, opensearch.failures, opensearch.rows_applies) == ("", [], False)
     assert run("t/eq", "sqlite").skip == "unsupported by the suite on this dialect"
     assert run("t/eq", "duckdb").skip == "not asserted by the suite on this dialect"
     assert run("t/typed", "postgresql").skip == "missing capability: type-check"
@@ -295,7 +296,7 @@ def test_gaps_file_rules(tmp_path: Path) -> None:
     gaps = """
         - {id: t/nope, reason: r}
         - {id: t/eq, dialects: [oracle], reason: r}
-        - {id: t/eq, dialects: [opensearch], reason: r}
+        - {id: t/eq, dialects: [sqlite], reason: r}
         - {id: t/eq, dialects: [duckdb], reason: r}
         - {id: t/typed, reason: r}
         - {id: t/values, reason: ""}
@@ -304,7 +305,7 @@ def test_gaps_file_rules(tmp_path: Path) -> None:
     problems = "\n".join(cs.check_gaps_file(_tiny_suite(tmp_path, CASES, gaps)))
     assert "'t/nope' is not a case in the suite" in problems
     assert "unknown dialect 'oracle'" in problems
-    assert "t/eq on opensearch, but the case is not run there (dialect not implemented)" in problems
+    assert "t/eq on sqlite, but the case is not run there (unsupported by the suite" in problems
     assert "t/eq on duckdb, but the case is not run there (not asserted" in problems
     assert "'t/typed' (dialects []) matches no asserted case and dialect" in problems
     assert "'t/values' has no reason" in problems

@@ -4,6 +4,7 @@ from pycel2sql.dialect._base import Dialect, DialectName
 from pycel2sql.dialect.bigquery import BigQueryDialect
 from pycel2sql.dialect.duckdb import DuckDBDialect
 from pycel2sql.dialect.mysql import MySQLDialect
+from pycel2sql.dialect.opensearch import OpenSearchDialect
 from pycel2sql.dialect.postgres import PostgresDialect
 from pycel2sql.dialect.spark import SparkDialect
 from pycel2sql.dialect.sqlite import SQLiteDialect
@@ -14,6 +15,7 @@ __all__ = [
     "BigQueryDialect",
     "DuckDBDialect",
     "MySQLDialect",
+    "OpenSearchDialect",
     "PostgresDialect",
     "SparkDialect",
     "SQLiteDialect",
@@ -27,6 +29,7 @@ _REGISTRY: dict[str, type[Dialect]] = {
     DialectName.MYSQL: MySQLDialect,
     DialectName.SPARK: SparkDialect,
     DialectName.SQLITE: SQLiteDialect,
+    DialectName.OPENSEARCH: OpenSearchDialect,
 }
 
 
@@ -34,7 +37,8 @@ def get_dialect(name: str) -> Dialect:
     """Get a dialect instance by name.
 
     Args:
-        name: Dialect name (e.g., "postgresql", "mysql", "sqlite", "duckdb", "bigquery").
+        name: Dialect name (e.g., "postgresql", "mysql", "sqlite", "duckdb", "bigquery",
+            "spark", "opensearch").
 
     Returns:
         A Dialect instance.
