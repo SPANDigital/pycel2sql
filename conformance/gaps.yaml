@@ -84,3 +84,354 @@
     expects INTERVAL 1 MONTH without parentheses. Rows and values match on DuckDB 1.4.4, 1.4.5,
     1.5.6 and 2.0.0.
 
+
+# Synced to v0.11.0, which corrects the expected OpenSearch SQL against a real
+# OpenSearch 3.5.0. Classified by running the SQL this library generated on
+# OpenSearch 3.5.0 (single node) with the suite's fixtures/opensearch, on the
+# SQL plugin's current engine (a query that falls back to the legacy engine
+# counts as an error).
+
+- id: basic/is_not_true
+  dialects: [opensearch]
+  reason: >-
+    Real defect. adult IS NOT TRUE is emitted; on OpenSearch 3.5.0 it gives ERROR the query runs on the SQL plugin's legacy engine only where the suite expects ids 2,12,13,24.
+
+- id: basic/not
+  dialects: [opensearch]
+  reason: >-
+    Real defect. NOT adult = true is emitted; on OpenSearch 3.5.0 it gives 2,12,13,24 where the suite expects ids 2,12,13.
+
+- id: casts/cast_bool
+  dialects: [opensearch]
+  reason: >-
+    Real defect. CAST(0 AS BOOLEAN) IS FALSE is emitted; on OpenSearch 3.5.0 it gives ERROR ClassCastException: There was internal problem at backend: class com.alibaba.druid.sql.ast.expr.SQLIntegerExpr cannot be cast to class com.alibaba.druid.sql.ast.expr.SQLIdentifierExpr (com.alibaba.dru where the suite expects ids 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26.
+
+- id: comprehensions/exists
+  dialects: [opensearch]
+  reason: >-
+    Real defect. EXISTS (SELECT * FROM string_list AS x WHERE x = 'good') is emitted; on OpenSearch 3.5.0 it gives ERROR IllegalStateException: There was internal problem at backend: Unsupported subquery where the suite expects ids 15.
+
+- id: comprehensions/exists_outer_column
+  dialects: [opensearch]
+  reason: >-
+    Real defect. conversion succeeds (EXISTS (SELECT * FROM scores AS s WHERE s < age * 3)) where the suite expects unsupported-dialect-feature on OpenSearch.
+
+- id: comprehensions/exists_literal_list
+  dialects: [opensearch]
+  reason: >-
+    Real defect. EXISTS (SELECT * FROM (17, 45) AS a WHERE a = age) is emitted; on OpenSearch 3.5.0 it gives ERROR IllegalStateException: There was internal problem at backend: unsupported expression in from class com.alibaba.druid.sql.ast.statement.SQLJoinTableSource where the suite expects ids 2,3.
+
+- id: comprehensions/exists_starts_with_element
+  dialects: [opensearch]
+  reason: >-
+    Real defect. EXISTS (SELECT * FROM ('5_', 'Al') AS p WHERE name LIKE REPLACE(REPLACE(REPLACE(p, '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '%') is emitted; on OpenSearch 3.5.0 it gives ERROR IllegalStateException: There was internal problem at backend: unsupported expression in from class com.alibaba.druid.sql.ast.statement.SQLJoinTableSource where the suite expects ids 1.
+
+- id: comprehensions/nested_exists
+  dialects: [opensearch]
+  reason: >-
+    Real defect. conversion succeeds (EXISTS (SELECT * FROM string_list AS x WHERE EXISTS (SELECT * FROM string_list AS y WHERE x != y))) where the suite expects unsupported-dialect-feature on OpenSearch.
+
+- id: comprehensions/nesting_at_limit
+  dialects: [opensearch]
+  reason: >-
+    Real defect. conversion succeeds (EXISTS (SELECT * FROM string_list AS a WHERE EXISTS (SELECT * FROM string_list AS b WHERE EXISTS (SELECT * FROM string_list AS c WHERE a != c)))) where the suite expects unsupported-dialect-feature on OpenSearch.
+
+- id: comprehensions/exists_negated
+  dialects: [opensearch]
+  reason: >-
+    Real defect. NOT EXISTS (SELECT * FROM string_list AS x WHERE x = 'a') is emitted; on OpenSearch 3.5.0 it gives ERROR IllegalStateException: There was internal problem at backend: Unsupported subquery where the suite expects ids 2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26.
+
+- id: escaping/starts_with_backslash_quote
+  dialects: [opensearch]
+  reason: >-
+    Text only. name LIKE 'x\\\\'' OR%' is emitted where the suite expects its own text; on OpenSearch 3.5.0 it selects the same rows (4) on the current engine.
+
+- id: escaping/starts_with_quote
+  dialects: [opensearch]
+  reason: >-
+    Text only. name LIKE 'x'' OR%' is emitted where the suite expects its own text; on OpenSearch 3.5.0 it selects the same rows (9) on the current engine.
+
+- id: escaping/starts_with_percent_is_literal
+  dialects: [opensearch]
+  reason: >-
+    Text only. name LIKE '50\\%%' is emitted where the suite expects its own text; on OpenSearch 3.5.0 it selects the same rows (7) on the current engine.
+
+- id: escaping/starts_with_underscore_is_literal
+  dialects: [opensearch]
+  reason: >-
+    Text only. name LIKE '5\\_%' is emitted where the suite expects its own text; on OpenSearch 3.5.0 it selects the same rows (none) on the current engine.
+
+- id: escaping/ends_with_wildcards
+  dialects: [opensearch]
+  reason: >-
+    Text only. name LIKE '%\\%\\_off' is emitted where the suite expects its own text; on OpenSearch 3.5.0 it selects the same rows (7) on the current engine.
+
+- id: escaping/regex_digit_class
+  dialects: [opensearch]
+  reason: >-
+    Text only. (name REGEXP '^\\d{3}$') = 1 is emitted where the suite expects its own text; on OpenSearch 3.5.0 it selects the same rows (5) on the current engine.
+
+- id: escaping/regex_backslash_quote
+  dialects: [opensearch]
+  reason: >-
+    Real defect. (name REGEXP '^x\\\\'' OR') = 1 is emitted; on OpenSearch 3.5.0 it gives  where the suite expects ids 4.
+
+- id: json/json_has_field
+  dialects: [opensearch]
+  reason: >-
+    Real defect. conversion succeeds (product.metadata.brand IS NOT NULL) where the suite expects unsupported-dialect-feature on OpenSearch.
+
+- id: json/json_access_negated
+  dialects: [opensearch]
+  reason: >-
+    Real defect. NOT (page.title = 'test') is emitted; on OpenSearch 3.5.0 it gives 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,18,19,20,21,22,23,24,25,26 where the suite expects ids 1,3.
+
+- id: json/json_has_nested_field
+  dialects: [opensearch]
+  reason: >-
+    Real defect. conversion succeeds (product.metadata.specs.color IS NOT NULL) where the suite expects unsupported-dialect-feature on OpenSearch.
+
+- id: json/json_has_field_json_column
+  dialects: [opensearch]
+  reason: >-
+    Real defect. conversion succeeds (product.attributes.size IS NOT NULL) where the suite expects unsupported-dialect-feature on OpenSearch.
+
+- id: json/json_has_field_negated
+  dialects: [opensearch]
+  reason: >-
+    Real defect. conversion succeeds (NOT product.metadata.brand IS NOT NULL) where the suite expects unsupported-dialect-feature on OpenSearch.
+
+- id: json/json_string_function
+  dialects: [opensearch]
+  reason: >-
+    Text only. page.title LIKE 'ab%' is emitted where the suite expects its own text; on OpenSearch 3.5.0 it selects the same rows (3) on the current engine.
+
+- id: json/json_string_size
+  dialects: [opensearch]
+  reason: >-
+    Real defect. conversion succeeds (LENGTH(page.title) = 4) where the suite expects unsupported-dialect-feature on OpenSearch.
+
+- id: json/json_list_exists
+  dialects: [opensearch]
+  reason: >-
+    Real defect. EXISTS (SELECT * FROM doc.labels AS l WHERE l = 'x') is emitted; on OpenSearch 3.5.0 it gives ERROR IllegalStateException: There was internal problem at backend: Unsupported subquery where the suite expects ids 1.
+
+- id: json/json_array_exists
+  dialects: [opensearch]
+  reason: >-
+    Real defect. conversion succeeds (EXISTS (SELECT * FROM product.tags AS t WHERE t LIKE 'elec%')) where the suite expects unsupported-dialect-feature on OpenSearch.
+
+- id: json/json_array_objects_has_nested
+  dialects: [opensearch]
+  reason: >-
+    Real defect. conversion succeeds (EXISTS (SELECT * FROM product.items AS i WHERE i.sku.code IS NOT NULL)) where the suite expects unsupported-dialect-feature on OpenSearch.
+
+- id: json/json_array_objects_has_nested_json_column
+  dialects: [opensearch]
+  reason: >-
+    Real defect. conversion succeeds (EXISTS (SELECT * FROM product.parts AS p WHERE p.sku.code IS NOT NULL)) where the suite expects unsupported-dialect-feature on OpenSearch.
+
+- id: json/json_dyn_list_exists
+  dialects: [opensearch]
+  reason: >-
+    Real defect. EXISTS (SELECT * FROM product.metadata.labels AS l WHERE l = 'new') is emitted; on OpenSearch 3.5.0 it gives ERROR IllegalStateException: There was internal problem at backend: Unsupported place to use nested field under parent: product where the suite expects ids 1.
+
+- id: json/json_dyn_list_exists_json_column
+  dialects: [opensearch]
+  reason: >-
+    Real defect. EXISTS (SELECT * FROM product.attributes.labels AS l WHERE l = 'new') is emitted; on OpenSearch 3.5.0 it gives ERROR IllegalStateException: There was internal problem at backend: Unsupported place to use nested field under parent: product where the suite expects ids 2.
+
+- id: json/json_dyn_list_objects_exists
+  dialects: [opensearch]
+  reason: >-
+    Real defect. EXISTS (SELECT * FROM product.metadata.variants AS v WHERE v.color = 'red') is emitted; on OpenSearch 3.5.0 it gives ERROR IllegalStateException: There was internal problem at backend: Unsupported place to use nested field under parent: product where the suite expects ids 1.
+
+- id: json/json_dyn_list_objects_exists_json_column
+  dialects: [opensearch]
+  reason: >-
+    Real defect. EXISTS (SELECT * FROM product.attributes.variants AS v WHERE v.color = 'red') is emitted; on OpenSearch 3.5.0 it gives ERROR IllegalStateException: There was internal problem at backend: Unsupported place to use nested field under parent: product where the suite expects ids 2.
+
+- id: json/json_dyn_list_objects_has_nested
+  dialects: [opensearch]
+  reason: >-
+    Real defect. conversion succeeds (EXISTS (SELECT * FROM product.metadata.variants AS v WHERE v.sku.code IS NOT NULL)) where the suite expects unsupported-dialect-feature on OpenSearch.
+
+- id: json/json_dyn_list_objects_has_nested_json_column
+  dialects: [opensearch]
+  reason: >-
+    Real defect. conversion succeeds (EXISTS (SELECT * FROM product.attributes.variants AS v WHERE v.sku.code IS NOT NULL)) where the suite expects unsupported-dialect-feature on OpenSearch.
+
+- id: json/json_array_untyped_exists
+  dialects: [opensearch]
+  reason: >-
+    Real defect. EXISTS (SELECT * FROM product.keywords AS k WHERE k = 'new') is emitted; on OpenSearch 3.5.0 it gives ERROR IllegalStateException: There was internal problem at backend: Unsupported place to use nested field under parent: product where the suite expects ids 1.
+
+- id: json/json_array_objects_number_comparison
+  dialects: [opensearch]
+  reason: >-
+    Real defect. EXISTS (SELECT * FROM product.items AS i WHERE (i.qty) > 5) is emitted; on OpenSearch 3.5.0 it gives ERROR IllegalStateException: There was internal problem at backend: Unsupported place to use nested field under parent: product where the suite expects ids 1,5.
+
+- id: json/json_array_objects_number_comparison_json_column
+  dialects: [opensearch]
+  reason: >-
+    Real defect. EXISTS (SELECT * FROM product.parts AS p WHERE (p.qty) > 5) is emitted; on OpenSearch 3.5.0 it gives ERROR IllegalStateException: There was internal problem at backend: Unsupported place to use nested field under parent: product where the suite expects ids 1,5.
+
+- id: json/json_array_objects_number_arithmetic
+  dialects: [opensearch]
+  reason: >-
+    Real defect. conversion succeeds (EXISTS (SELECT * FROM product.items AS i WHERE ((i.qty)) * 1.5 > 14.5)) where the suite expects unsupported-dialect-feature on OpenSearch.
+
+- id: json/json_array_objects_number_arithmetic_json_column
+  dialects: [opensearch]
+  reason: >-
+    Real defect. conversion succeeds (EXISTS (SELECT * FROM product.parts AS p WHERE ((p.qty)) * 1.5 > 14.5)) where the suite expects unsupported-dialect-feature on OpenSearch.
+
+- id: json/json_dyn_list_objects_number_comparison
+  dialects: [opensearch]
+  reason: >-
+    Real defect. EXISTS (SELECT * FROM product.metadata.variants AS v WHERE (v.qty) > 5) is emitted; on OpenSearch 3.5.0 it gives ERROR IllegalStateException: There was internal problem at backend: Unsupported place to use nested field under parent: product where the suite expects ids 1,2.
+
+- id: json/json_dyn_list_objects_number_comparison_json_column
+  dialects: [opensearch]
+  reason: >-
+    Real defect. EXISTS (SELECT * FROM product.attributes.variants AS v WHERE (v.qty) > 5) is emitted; on OpenSearch 3.5.0 it gives ERROR IllegalStateException: There was internal problem at backend: Unsupported place to use nested field under parent: product where the suite expects ids 1,4.
+
+- id: json/json_dyn_list_objects_number_arithmetic
+  dialects: [opensearch]
+  reason: >-
+    Real defect. conversion succeeds (EXISTS (SELECT * FROM product.metadata.variants AS v WHERE ((v.qty)) * 1.5 > 14.5)) where the suite expects unsupported-dialect-feature on OpenSearch.
+
+- id: json/json_dyn_list_objects_number_arithmetic_json_column
+  dialects: [opensearch]
+  reason: >-
+    Real defect. conversion succeeds (EXISTS (SELECT * FROM product.attributes.variants AS v WHERE ((v.qty)) * 1.5 > 14.5)) where the suite expects unsupported-dialect-feature on OpenSearch.
+
+- id: json/json_array_objects_number_divided_by_whole_double
+  dialects: [opensearch]
+  reason: >-
+    Real defect. conversion succeeds (EXISTS (SELECT * FROM product.items AS i WHERE ((i.qty)) / 4.0 > 2.0)) where the suite expects unsupported-dialect-feature on OpenSearch.
+
+- id: parameterized/boolean_true_inline
+  dialects: [opensearch]
+  reason: >-
+    Real defect. active IS TRUE is emitted; on OpenSearch 3.5.0 it gives ERROR the query runs on the SQL plugin's legacy engine only where the suite expects ids 1,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26.
+
+- id: regex/simple_match
+  dialects: [opensearch]
+  reason: >-
+    Real defect. (name REGEXP 'a+') = 1 is emitted; on OpenSearch 3.5.0 it gives 11,12 where the suite expects ids 3,9,10,11,12,15,20,21.
+
+- id: regex/function_style
+  dialects: [opensearch]
+  reason: >-
+    Text only. (name REGEXP '^[0-9]+$') = 1 is emitted where the suite expects its own text; on OpenSearch 3.5.0 it selects the same rows (5) on the current engine.
+
+- id: regex/word_boundary
+  dialects: [opensearch]
+  reason: >-
+    Real defect. (name REGEXP '\\btest\\b') = 1 is emitted; on OpenSearch 3.5.0 it gives  where the suite expects ids 17.
+
+- id: regex/digit_class
+  dialects: [opensearch]
+  reason: >-
+    Text only. (name REGEXP '\\d{3}-\\d{4}') = 1 is emitted where the suite expects its own text; on OpenSearch 3.5.0 it selects the same rows (19) on the current engine.
+
+- id: regex/word_class
+  dialects: [opensearch]
+  reason: >-
+    Text only. (name REGEXP '\\w+@\\w+\\.\\w+') = 1 is emitted where the suite expects its own text; on OpenSearch 3.5.0 it selects the same rows (20) on the current engine.
+
+- id: regex/complex_pattern
+  dialects: [opensearch]
+  reason: >-
+    Text only. (name REGEXP '.*pattern.*') = 1 is emitted where the suite expects its own text; on OpenSearch 3.5.0 it selects the same rows (21) on the current engine.
+
+- id: regex/case_insensitive_flag
+  dialects: [opensearch]
+  reason: >-
+    Text only. (name REGEXP '(?i)^alice$') = 1 is emitted where the suite expects its own text; on OpenSearch 3.5.0 it selects the same rows (1) on the current engine.
+
+- id: regex/pattern_from_column
+  dialects: [opensearch]
+  reason: >-
+    Real defect. (name REGEXP pattern) = 1 is emitted; on OpenSearch 3.5.0 it gives  where the suite expects ids 1,3.
+
+- id: strings/starts_with
+  dialects: [opensearch]
+  reason: >-
+    Real defect. name LIKE 'a%' is emitted; on OpenSearch 3.5.0 it gives 1,10,11,12,15,21 where the suite expects ids 10,11,12,15,21.
+
+- id: strings/ends_with
+  dialects: [opensearch]
+  reason: >-
+    Text only. name LIKE '%z' is emitted where the suite expects its own text; on OpenSearch 3.5.0 it selects the same rows (15,16) on the current engine.
+
+- id: strings/size_string
+  dialects: [opensearch]
+  reason: >-
+    Real defect. conversion succeeds (LENGTH('test')) where the suite expects unsupported-dialect-feature on OpenSearch.
+
+- id: strings/size_string_comparison
+  dialects: [opensearch]
+  reason: >-
+    Real defect. conversion succeeds (LENGTH(name) = 3) where the suite expects unsupported-dialect-feature on OpenSearch.
+
+- id: strings/starts_with_and_ends_with
+  dialects: [opensearch]
+  reason: >-
+    Text only. name LIKE 'a%' AND name LIKE '%z' is emitted where the suite expects its own text; on OpenSearch 3.5.0 it selects the same rows (15) on the current engine.
+
+- id: strings/index_of_offset_expression
+  dialects: [opensearch]
+  reason: >-
+    Real defect. age >= 30 AND CASE WHEN POSITION('e' IN SUBSTRING(name, age - 30 + 1)) > 0 THEN POSITION('e' IN SUBSTRING(name, age - 30 + 1)) + age - 30 - 1 ELSE -1 END > 4 is emitted; on OpenSearch 3.5.0 it gives ERROR ExpressionEvaluationException: Invalid SQL query: substring function expected {[STRING,INTEGER],[STRING,INTEGER,INTEGER]}, but got [STRING,LONG] where the suite expects ids 17,20,21.
+
+- id: strings/last_index_of
+  dialects: [opensearch]
+  reason: >-
+    Real defect. conversion succeeds (CASE WHEN POSITION(REVERSE('o') IN REVERSE(name)) > 0 THEN LENGTH(name) - POSITION(REVERSE('o') IN REVERSE(name)) - LENGTH('o') + 1 ELSE -1 END = 1) where the suite expects unsupported-dialect-feature on OpenSearch.
+
+- id: strings/last_index_of_offset_at_match
+  dialects: [opensearch]
+  reason: >-
+    Real defect. conversion succeeds (CASE WHEN LENGTH(name) > 3 AND POSITION(REVERSE('o') IN REVERSE(SUBSTRING(name, 1, 3 + LENGTH('o')))) > 0 THEN LENGTH(SUBSTRING(name, 1, 3 + LENGTH('o'))) - POSITION(REVERSE('o') IN REVERSE(SUBSTRING(name, 1, 3 + LENGTH('o')))) - LENGTH('o') + 1 ELSE -1 END = 3) where the suite expects unsupported-dialect-feature on OpenSearch.
+
+- id: strings/last_index_of_offset_match_spans_offset
+  dialects: [opensearch]
+  reason: >-
+    Real defect. conversion succeeds (CASE WHEN LENGTH(name) > 3 AND POSITION(REVERSE('ol') IN REVERSE(SUBSTRING(name, 1, 3 + LENGTH('ol')))) > 0 THEN LENGTH(SUBSTRING(name, 1, 3 + LENGTH('ol'))) - POSITION(REVERSE('ol') IN REVERSE(SUBSTRING(name, 1, 3 + LENGTH('ol')))) - LENGTH('ol') + 1 ELSE -1 END = 3) where the suite expects unsupported-dialect-feature on OpenSearch.
+
+- id: strings/last_index_of_offset_skips_later_match
+  dialects: [opensearch]
+  reason: >-
+    Real defect. conversion succeeds (LOCATE('o', name) > 0 AND CASE WHEN LENGTH(name) > 2 AND POSITION(REVERSE('o') IN REVERSE(SUBSTRING(name, 1, 2 + LENGTH('o')))) > 0 THEN LENGTH(SUBSTRING(name, 1, 2 + LENGTH('o'))) - POSITION(REVERSE('o') IN REVERSE(SUBSTRING(name, 1, 2 + LENGTH('o')))) - LENGTH('o') + 1 ELSE -1 END = -1) where the suite expects unsupported-dialect-feature on OpenSearch.
+
+- id: strings/last_index_of_offset_no_match
+  dialects: [opensearch]
+  reason: >-
+    Real defect. conversion succeeds (LENGTH(name) = 5 AND CASE WHEN LENGTH(name) > 3 AND POSITION(REVERSE('z') IN REVERSE(SUBSTRING(name, 1, 3 + LENGTH('z')))) > 0 THEN LENGTH(SUBSTRING(name, 1, 3 + LENGTH('z'))) - POSITION(REVERSE('z') IN REVERSE(SUBSTRING(name, 1, 3 + LENGTH('z')))) - LENGTH('z') + 1 ELSE -1 END = -1) where the suite expects unsupported-dialect-feature on OpenSearch.
+
+- id: strings/last_index_of_offset_beyond_length
+  dialects: [opensearch]
+  reason: >-
+    Real defect. conversion succeeds (LOCATE('o', name) > 0 AND CASE WHEN LENGTH(name) > 5 AND POSITION(REVERSE('o') IN REVERSE(SUBSTRING(name, 1, 5 + LENGTH('o')))) > 0 THEN LENGTH(SUBSTRING(name, 1, 5 + LENGTH('o'))) - POSITION(REVERSE('o') IN REVERSE(SUBSTRING(name, 1, 5 + LENGTH('o')))) - LENGTH('o') + 1 ELSE -1 END = -1) where the suite expects unsupported-dialect-feature on OpenSearch.
+
+- id: strings/substring_expression_start
+  dialects: [opensearch]
+  reason: >-
+    Real defect. conversion succeeds (SUBSTRING(name, LENGTH(name) - 2 + 1, LENGTH(name) - (LENGTH(name) - 2)) = 'ob') where the suite expects unsupported-dialect-feature on OpenSearch.
+
+- id: strings/substring_expression_end
+  dialects: [opensearch]
+  reason: >-
+    Real defect. conversion succeeds (SUBSTRING(name, 2, LENGTH(name) - 1) = 'ob') where the suite expects unsupported-dialect-feature on OpenSearch.
+
+- id: timestamps/timestamp_getMonth_negated
+  dialects: [opensearch]
+  reason: >-
+    Real defect. -(EXTRACT(MONTH FROM created_at) - 1) = -2 is emitted; on OpenSearch 3.5.0 it gives ERROR SqlParseException: Invalid SQL query: err find condition class com.alibaba.druid.sql.ast.expr.SQLUnaryExpr where the suite expects ids 23.
+
+- id: timestamps/date_plus_interval
+  dialects: [opensearch]
+  reason: >-
+    Real defect. birthday + INTERVAL 1 MONTH > DATE('2000-01-01') is emitted; on OpenSearch 3.5.0 it gives ERROR ExpressionEvaluationException: Invalid SQL query: + function expected {[BYTE,BYTE],[SHORT,SHORT],[INTEGER,INTEGER],[LONG,LONG],[FLOAT,FLOAT],[DOUBLE,DOUBLE]}, but got [DATE,INTERVAL] where the suite expects ids 2.
