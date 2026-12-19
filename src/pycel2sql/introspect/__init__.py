@@ -15,6 +15,7 @@ __all__ = [
     "introspect_bigquery",
     "introspect_duckdb",
     "introspect_mysql",
+    "introspect_opensearch",
     "introspect_postgres",
     "introspect_sqlite",
 ]
@@ -34,8 +35,9 @@ def introspect(
 
     Args:
         dialect_name: Dialect name (``"postgresql"``, ``"duckdb"``,
-            ``"bigquery"``, ``"mysql"``, ``"sqlite"``).
-        conn: A database connection (or BigQuery ``Client``).
+            ``"bigquery"``, ``"mysql"``, ``"sqlite"``, ``"opensearch"``).
+        conn: A database connection (or BigQuery ``Client``; for OpenSearch,
+            the cluster's base URL).
         table_names: Tables to introspect.
         **kwargs: Forwarded to the dialect-specific function (e.g.
             ``schema_name`` for PostgreSQL, ``json_columns`` for SQLite).
@@ -67,10 +69,14 @@ def introspect(
         from pycel2sql.introspect.sqlite import introspect_sqlite
 
         return introspect_sqlite(conn, table_names=table_names, **kwargs)
+    if dialect_name == "opensearch":
+        from pycel2sql.introspect.opensearch import introspect_opensearch
+
+        return introspect_opensearch(conn, table_names=table_names, **kwargs)
 
     raise ValueError(
         f"unknown dialect: {dialect_name!r}. "
-        f"Available: bigquery, duckdb, mysql, postgresql, sqlite"
+        f"Available: bigquery, duckdb, mysql, opensearch, postgresql, sqlite"
     )
 
 
@@ -96,4 +102,8 @@ def __getattr__(name: str) -> Any:
         from pycel2sql.introspect.sqlite import introspect_sqlite
 
         return introspect_sqlite
+    if name == "introspect_opensearch":
+        from pycel2sql.introspect.opensearch import introspect_opensearch
+
+        return introspect_opensearch
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
