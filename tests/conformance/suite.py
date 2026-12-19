@@ -41,11 +41,13 @@ SUITE_DIR = Path(__file__).resolve().parents[2] / "conformance"
 # Every dialect the suite defines, in reporting order.
 DIALECT_NAMES = ("postgresql", "mysql", "sqlite", "duckdb", "bigquery", "spark", "opensearch")
 
-# The subset of dialects whose SQL the suite also executes.
-ENGINE_NAMES = ("postgresql", "mysql", "sqlite", "duckdb")
+# The subset of dialects whose SQL the suite also executes. The first four
+# load fixtures/ddl/<engine>.sql; OpenSearch loads fixtures/opensearch/ and
+# runs only where a node is available (tests/conformance/engines.py).
+SQL_ENGINE_NAMES = ("postgresql", "mysql", "sqlite", "duckdb")
+ENGINE_NAMES = (*SQL_ENGINE_NAMES, "opensearch")
 
 # The dialects this library implements: every dialect the suite defines.
-# OpenSearch has no engine, so its units are text, parameter and error checks.
 DIALECTS: dict[str, Callable[[], Dialect]] = {
     "postgresql": PostgresDialect,
     "mysql": MySQLDialect,
@@ -510,11 +512,17 @@ def run_unit(suite: Suite, case: Case, dialect: str, engine: Engine | None = Non
         return unit
     if got_sql is not None:
         unit.rows_inline += 1
-        _check_rows(unit, engine, "rows", case.rows, got_sql, None)
+        _check_rows(unit, engine, dialect, "rows", case.rows, got_sql, None)
     if got_params is not None:
         unit.rows_params += 1
         _check_rows(
-            unit, engine, "rows (parameterized)", case.rows, got_params.sql, got_params.parameters
+            unit,
+            engine,
+            dialect,
+            "rows (parameterized)",
+            case.rows,
+            got_params.sql,
+            got_params.parameters,
         )
     return unit
 
@@ -554,6 +562,7 @@ def _check_error(
 def _check_rows(
     unit: UnitResult,
     engine: Engine,
+    dialect: str,
     label: str,
     rows: Rows,
     where: str,
@@ -561,7 +570,12 @@ def _check_rows(
 ) -> None:
     # The dataset name was checked against fixtures/datasets.yaml, and the
     # condition is the output under test: it must run exactly as generated.
-    query = f"SELECT id FROM {rows.dataset} WHERE {where}"
+    # On OpenSearch the index is aliased to its own name, as the suite's own
+    # runner does, so that product.metadata.brand reads field metadata.brand.
+    table = rows.dataset
+    if dialect == "opensearch":
+        table = f"{rows.dataset} AS {rows.dataset}"
+    query = f"SELECT id FROM {table} WHERE {where}"
     try:
         got = engine.query_ids(query, parameters)
     except Exception as exc:  # noqa: BLE001 - a database error is the finding

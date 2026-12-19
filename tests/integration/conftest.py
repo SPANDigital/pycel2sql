@@ -348,6 +348,63 @@ def bq_container():
     container.stop()
 
 
+_OPENSEARCH_IMAGE = "opensearchproject/opensearch:3.5.0"
+
+
+@pytest.fixture(scope="session")
+def opensearch_url():
+    """The URL of an OpenSearch node for the conformance rows checks.
+
+    PYCEL2SQL_OPENSEARCH_URL names a running node (its indices for the suite's
+    datasets are replaced). Otherwise PYCEL2SQL_TEST_OPENSEARCH=1 starts the
+    version SPEC.md lists, as the suite's CI does: one node, no security
+    plugin, a 512 MB heap. It is opt-in, as the node is large and slow to
+    start.
+    """
+    url = os.environ.get("PYCEL2SQL_OPENSEARCH_URL")
+    if url:
+        yield url
+        return
+    if not os.environ.get("PYCEL2SQL_TEST_OPENSEARCH"):
+        pytest.skip(
+            "OpenSearch tests disabled (set PYCEL2SQL_TEST_OPENSEARCH=1 or "
+            "PYCEL2SQL_OPENSEARCH_URL to enable)"
+        )
+    if not CONTAINER_RUNTIME_AVAILABLE:
+        pytest.skip("No container runtime (Docker/Podman) available")
+    import time
+    import urllib.request
+
+    from testcontainers.core.container import DockerContainer
+
+    container = (
+        DockerContainer(_OPENSEARCH_IMAGE)
+        .with_exposed_ports(9200)
+        .with_env("discovery.type", "single-node")
+        .with_env("DISABLE_SECURITY_PLUGIN", "true")
+        .with_env("DISABLE_INSTALL_DEMO_CONFIG", "true")
+        .with_env("OPENSEARCH_JAVA_OPTS", "-Xms512m -Xmx512m")
+    )
+    container.start()
+    try:
+        url = f"http://{container.get_container_host_ip()}:{container.get_exposed_port(9200)}"
+        deadline = time.monotonic() + 300
+        while True:
+            try:
+                health = f"{url}/_cluster/health?wait_for_status=yellow&timeout=1s"
+                with urllib.request.urlopen(health, timeout=5) as response:
+                    if response.status == 200:
+                        break
+            except OSError:
+                pass
+            if time.monotonic() > deadline:
+                pytest.skip("OpenSearch did not become healthy within 5 minutes")
+            time.sleep(3)
+        yield url
+    finally:
+        container.stop()
+
+
 # ---------------------------------------------------------------------------
 # Session-scoped database fixtures (connection + table + data)
 # ---------------------------------------------------------------------------

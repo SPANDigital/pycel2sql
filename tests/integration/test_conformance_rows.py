@@ -1,7 +1,7 @@
 """The shared cel2sql conformance suite: execution (``rows``) checks.
 
-For every case with ``rows``, on each of PostgreSQL, MySQL, SQLite and DuckDB
-that the case lists under ``sql``, the unit is run again with a live database:
+For every case with ``rows``, on each of PostgreSQL, MySQL, SQLite, DuckDB and
+OpenSearch that the case lists under ``sql``, the unit is run again with a live database:
 the SQL this library generated is executed against the suite's own fixtures
 (``conformance/fixtures/ddl/<engine>.sql``) and must select exactly
 ``rows.ids``. Where the case has ``params`` for the engine, the parameterized
@@ -12,6 +12,10 @@ as a whole; ``conformance/gaps.yaml`` lists units, not individual checks.
 
 PostgreSQL and MySQL reuse this package's testcontainers fixtures, each in its
 own empty database. Without a container runtime those units are skipped.
+OpenSearch is opt-in (``opensearch_url`` in conftest.py): set
+PYCEL2SQL_TEST_OPENSEARCH=1 to start a node, or PYCEL2SQL_OPENSEARCH_URL to use
+one; its fixtures are fixtures/opensearch/, and a query that runs only on the
+SQL plugin's legacy engine fails.
 """
 
 from __future__ import annotations
@@ -34,6 +38,7 @@ MARKS = {
     "mysql": (pytest.mark.docker, pytest.mark.mysql),
     "sqlite": (pytest.mark.sqlite,),
     "duckdb": (pytest.mark.duckdb,),
+    "opensearch": (pytest.mark.docker, pytest.mark.opensearch),
 }
 
 UNITS = [
@@ -68,6 +73,13 @@ def conformance_sqlite() -> Iterator[cs.Engine]:
 @pytest.fixture(scope="module")
 def conformance_duckdb() -> Iterator[cs.Engine]:
     session = engines.open_duckdb()
+    yield session
+    session.close()
+
+
+@pytest.fixture(scope="module")
+def conformance_opensearch(opensearch_url) -> Iterator[cs.Engine]:
+    session = engines.open_opensearch(opensearch_url)
     yield session
     session.close()
 

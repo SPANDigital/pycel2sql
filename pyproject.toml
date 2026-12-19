@@ -62,6 +62,7 @@ markers = [
     "duckdb: DuckDB-specific tests",
     "sqlite: SQLite-specific tests",
     "bigquery: BigQuery-specific tests",
+    "opensearch: OpenSearch-specific tests",
 ]
 
 [tool.ruff]
