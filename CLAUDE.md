@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What This Project Does
 
-pycel2sql converts CEL (Common Expression Language) expressions into SQL WHERE clauses. It supports six SQL dialects: PostgreSQL, DuckDB, BigQuery, MySQL, SQLite, and Apache Spark.
+pycel2sql converts CEL (Common Expression Language) expressions into SQL WHERE clauses. It supports seven SQL dialects: PostgreSQL, DuckDB, BigQuery, MySQL, SQLite, Apache Spark, and OpenSearch SQL.
 
 ## Commands
 
@@ -72,13 +72,13 @@ Lark grammar rule names encode operators: `relation_eq`, `addition_add`, `multip
 | `__init__.py` | Public API: `convert()`, `convert_parameterized()`, `analyze()`, `introspect()` |
 | `_converter.py` | Core Converter — Lark Interpreter with visitor methods for every grammar rule |
 | `dialect/_base.py` | `Dialect` ABC (40+ abstract methods), `WriteFunc` type alias, `IndexAdvisor` protocol |
-| `dialect/{postgres,duckdb,bigquery,mysql,sqlite,spark}.py` | Concrete dialect implementations |
+| `dialect/{postgres,duckdb,bigquery,mysql,sqlite,spark,opensearch}.py` | Concrete dialect implementations |
 | `schema.py` | `Schema` / `FieldSchema` for JSON/array field detection |
 | `_analysis.py` | `IndexAnalyzer` — second-pass tree walker for index recommendations |
 | `_utils.py` | Validation, escaping, RE2→SQL regex conversion |
 | `_errors.py` | `ConversionError` hierarchy with dual messaging (sanitized user + internal detail) |
 | `_constants.py` | Resource limits (max depth 100, max output 50KB, etc.) |
-| `introspect/` | Schema introspection — auto-discover `Schema` from live DB connections (one module per dialect) |
+| `introspect/` | Schema introspection — auto-discover `Schema` from live DB connections (one module per dialect); `introspect/opensearch.py` builds it from an OpenSearch index mapping (`json` + `urllib`) |
 
 ### Dialect Differences
 
@@ -88,6 +88,7 @@ Lark grammar rule names encode operators: `relation_eq`, `addition_add`, `multip
 - **MySQL**: `?` params, `JSON_ARRAY()`, `REGEXP` (`REGEXP_LIKE(x, p, 'i')` for `(?i)`), `JSON_OVERLAPS(JSON_ARRAY(elem), list)` for `in`, `JSON_MERGE_PRESERVE()` for list `+`, `JSON_TABLE()` for unnest, `format()` and `split()` raise `UnsupportedDialectFeatureError`
 - **SQLite**: `?` params, `json_array()`, no regex/split/join, `json_each()` for unnest, `printf()`
 - **Apache Spark**: `?` positional params, `array(...)`, `RLIKE`, `get_json_object()`, `concat()` for strings and `||` for lists, `array_contains(arr, elem)` (arg order swap), `EXPLODE` / `(SELECT collect_list(...))`, `format_string()`, `(dayofweek(t) - 1)` for day-of-week, JSON array membership via `array_contains(from_json(arr, 'ARRAY<STRING>'), elem)`
+- **OpenSearch** (text only, no engine; ported from Go's `dialect/opensearch`): `?` params, `CONCAT()`, `(x REGEXP 'p') = 1` (the `(?i)` flag stays inline), no `ESCAPE` clause, `LOCATE()`, dot paths for object/`flat_object` fields (JSON hooks write `a.b.c`, validated with the dialect's identifier rules), `x IN (...)` only against a literal list (`write_array_membership` checks the written array is one parenthesised group), `EXISTS (SELECT * FROM parent.nested AS v WHERE ...)` for comprehensions, `DATE_ADD/DATE_SUB` for timestamps (infix for DATE), `FLOOR(MICROSECOND(x) / 1000)` for milliseconds. `write_json_number` is `(x.k)` (`write_cast_to_numeric` adds nothing). Raises `UnsupportedDialectFeatureError` for `all()`, list length/index/concatenation, JSON array membership, `split`/`join`/`format`, bytes literals and time zones
 
 ### Test Organization
 
@@ -111,6 +112,7 @@ Unit tests (`tests/test_*.py`) cover each feature area per dialect. Integration 
 - The capability list (`CAPABILITIES` in `suite.py`) has no `type-check`: pycel2sql only parses CEL. Each claimed capability has a probe in `test_conformance.py`.
 - pycel2sql has no CEL environment, so the runner builds one from `environments.yaml`: a `schemas` entry for the dataset (a `list<T>` column is `repeated`, which types a bare list variable) and `json_variables` for every `map<K,V>` variable (a schema's `is_json` only reaches `table.field`, never a bare variable). SPEC.md requires both.
 - A case with `unexecuted` or an engine under `rows.except` is checked as text only.
+- The runner claims all seven dialects (`DIALECTS` in `suite.py`). OpenSearch has no engine, so its units are text, parameter and error checks only.
 
 ## Important Conventions
 
@@ -142,6 +144,9 @@ Unit tests (`tests/test_*.py`) cover each feature area per dialect. Integration 
 - String length goes through `Dialect.write_string_length` (MySQL: `CHAR_LENGTH`, because `LENGTH` counts bytes); bytes length through `Dialect.write_bytes_length` (`LENGTH`; DuckDB `octet_length`, as it has no `LENGTH(BLOB)`). Never write `LENGTH(` by hand.
 - A bytes literal is decoded by `_utils.decode_bytes_literal` (CEL langdef: `\xHH` and octal `\[0-3][0-7][0-7]` are one octet, `\u` is UTF-8, other text is its UTF-8, `\U` and unknown escapes raise). The converter writes it with `Dialect.write_typed_bytes_literal` (binary on its own: PostgreSQL `'\x..'::bytea`, DuckDB `'\xHH..'::BLOB`) except as a comparison operand whose other side is not a bytes literal, where `write_bytes_literal` writes it untyped and the other operand types it (`_visit_comparison_operand`).
 - A time-zone argument to a timestamp accessor is never dropped: `write_extract` must use `write_tz` or raise. MySQL wraps the operand in `CONVERT_TZ(expr, '+00:00', tz)`; SQLite raises `UnsupportedDialectFeatureError`.
+- A boolean column used as a predicate (the whole condition, an operand of `AND`/`OR`/`NOT`, a ternary condition, a comprehension condition) goes through `Dialect.write_boolean_field_predicate` (`_visit_predicate`); default: the column as is, OpenSearch `col = true`. `_is_boolean_field` is an `ident` or `member_dot` declared `bool`/`boolean`, including a path through object fields' `FieldSchema.schema` and a field of an iteration variable over a repeated field with a `schema` (`_iter_var_fields`, set in `_bind_iter_var`).
+- `exists_one()`, `map()` and `filter()` raise `UnsupportedDialectFeatureError` where `Dialect.supports_subquery_expressions()` is False (OpenSearch).
+- Identifiers and `table.field` names are validated by `Dialect.validate_column_name` (default: the shared `_utils.validate_field_name`; OpenSearch: its own regex and reserved words). JSON keys keep the shared validator.
 - Error types use dual messaging pattern to prevent information disclosure (CWE-209)
 - `validate_schema` parameter: opt-in strict validation on `convert()`/`convert_parameterized()`/`analyze()`. Validates `table.field` references exist in schemas; skips comprehension variables, bare identifiers, and nested JSON keys beyond the first field. Raises `InvalidSchemaError` (with dual messaging). Requires schemas to be provided.
 - `json_variables` parameter: opt-in declaration that named CEL variables are flat JSONB columns. Field access (dot or bracket) emits dialect-specific JSON extraction. Takes precedence over schema-declared JSON. Comprehension iter vars shadow `json_variables` (collisions are not treated as JSON inside the comprehension body).
