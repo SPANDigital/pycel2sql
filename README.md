@@ -11,6 +11,7 @@
 [![MySQL](https://img.shields.io/badge/MySQL-4479A1?logo=mysql&logoColor=white)](https://www.mysql.com/)
 [![SQLite](https://img.shields.io/badge/SQLite-003B57?logo=sqlite&logoColor=white)](https://www.sqlite.org/)
 [![Apache Spark](https://img.shields.io/badge/Apache%20Spark-E25A1C?logo=apachespark&logoColor=white)](https://spark.apache.org/)
+[![OpenSearch](https://img.shields.io/badge/OpenSearch-005EB8?logo=opensearch&logoColor=white)](https://opensearch.org/)
 
 Convert [CEL (Common Expression Language)](https://cel.dev/) expressions to SQL WHERE clauses.
 
@@ -39,7 +40,7 @@ sql = convert('status == "active" || tags.size() > 0')
 
 ## Dialects
 
-Six SQL dialects are supported:
+Seven SQL dialects are supported:
 
 ```python
 from pycel2sql import convert
@@ -52,11 +53,12 @@ sql = convert('name == "alice"', dialect=get_dialect("sqlite"))
 sql = convert('name == "alice"', dialect=get_dialect("duckdb"))
 sql = convert('name == "alice"', dialect=get_dialect("bigquery"))
 sql = convert('name == "alice"', dialect=get_dialect("spark"))
+sql = convert('name == "alice"', dialect=get_dialect("opensearch"))
 
 # Or instantiate directly
 from pycel2sql import (
     PostgresDialect, MySQLDialect, SQLiteDialect, DuckDBDialect,
-    BigQueryDialect, SparkDialect,
+    BigQueryDialect, SparkDialect, OpenSearchDialect,
 )
 
 sql = convert('name == "alice"', dialect=MySQLDialect())
@@ -88,6 +90,7 @@ Placeholder styles per dialect:
 | MySQL         | `?` (positional)   |
 | SQLite        | `?` (positional)   |
 | Apache Spark  | `?` (positional)   |
+| OpenSearch    | `?` (positional)   |
 
 ### What is bound and what is inlined
 
@@ -107,6 +110,7 @@ Everything that is inlined is written through the dialect's string-literal write
 | MySQL                      | `''` | `\\` | assumes `NO_BACKSLASH_ESCAPES` is off (default)   |
 | BigQuery                   | `\'` | `\\` | newline and carriage return become `\n` and `\r`  |
 | Apache Spark               | `\'` | `\\` | assumes `spark.sql.parser.escapedStringLiterals` is off (default) |
+| OpenSearch                 | `''` | `\\` |                                                   |
 
 PostgreSQL output assumes `standard_conforming_strings` is on (the default since 9.1). If your MySQL or Spark session changes the settings named above, a backslash in an inlined literal is read differently, so prefer `convert_parameterized()` and keep patterns and format strings free of backslashes.
 
@@ -178,7 +182,7 @@ result = convert_parameterized(
 # result.parameters => ['a', 30]
 ```
 
-Values less than 1 are clamped to 1. For positional-`?` dialects (MySQL, SQLite, Apache Spark) the placeholder text is unchanged but the parameter ordering is preserved.
+Values less than 1 are clamped to 1. For positional-`?` dialects (MySQL, SQLite, Apache Spark, OpenSearch) the placeholder text is unchanged but the parameter ordering is preserved.
 
 ### `format()` per-dialect mapping
 
@@ -192,6 +196,7 @@ CEL's `string.format(args)` dispatches to dialect-specific SQL:
 | DuckDB        | `printf('...', ...)`    |
 | Apache Spark  | `format_string('...', ...)` |
 | MySQL         | raises `UnsupportedDialectFeatureError` |
+| OpenSearch    | raises `UnsupportedDialectFeatureError` |
 
 ## JSON Fields
 
@@ -283,7 +288,43 @@ schemas = introspect_sqlite(
 )
 ```
 
-All five JDBC-style dialects are supported: `introspect_postgres`, `introspect_duckdb`, `introspect_bigquery`, `introspect_mysql`, `introspect_sqlite`. Apache Spark introspection is not provided — construct `Schema` directly.
+All five JDBC-style dialects are supported: `introspect_postgres`, `introspect_duckdb`, `introspect_bigquery`, `introspect_mysql`, `introspect_sqlite`. Apache Spark introspection is not provided — construct `Schema` directly. OpenSearch schemas are built from index mappings (see [OpenSearch](#opensearch)).
+
+## OpenSearch
+
+`OpenSearchDialect` writes SQL for the OpenSearch SQL plugin (`POST _plugins/_sql`). OpenSearch is a search engine, not a relational database, so the dialect differs from the others:
+
+- Object fields are addressed by dot path (`p.dims.width`), and so are fields of a `flat_object` (JSON) field.
+- A comprehension over a `nested` field is written PartiQL-style: `p.variants.exists(v, v.sku == "A")` gives `EXISTS (SELECT * FROM p.variants AS v WHERE v.sku = 'A')`.
+- A boolean column used as a condition is written `column = true`, as the plugin ignores a bare one; `matches()` is `(x REGEXP 'pattern') = 1`.
+- `x in [...]` works only with a list literal: `x IN ('a', 'b')`.
+- These raise `UnsupportedDialectFeatureError`: `all()`, `exists_one()`, `map()`, `filter()` (the plugin allows a subquery only inside `EXISTS`, and no `NOT` inside one), `size()` of a list, list indexing and concatenation, membership in a field, `split()`, `join()`, `format()`, bytes literals, and a time zone argument to a timestamp accessor.
+- Identifiers are never quoted: a field name must be a bare identifier and not an OpenSearch SQL reserved word (`match`, `timestamp`, ...).
+
+`pycel2sql.introspect.opensearch` builds a `Schema` from an index mapping (the response of `GET /<index>/_mapping`), with only the standard library:
+
+```python
+from pycel2sql import convert, OpenSearchDialect
+from pycel2sql.introspect.opensearch import introspect_opensearch, schema_from_mapping
+
+# From the "mappings" object of an index, as JSON text or a dict
+schemas = {"p": schema_from_mapping(mapping_json)}
+
+# Or fetched over HTTP (urllib), keyed by index name
+schemas = introspect_opensearch(
+    "https://localhost:9200", table_names=["products"], username="admin", password="...",
+)
+schemas = {"p": schemas["products"]}
+
+sql = convert(
+    'p.dims.width > 10.0 && p.variants.exists(v, v.sku == "A")',
+    dialect=OpenSearchDialect(),
+    schemas=schemas,
+)
+# => p.dims.width > 10.0 AND EXISTS (SELECT * FROM p.variants AS v WHERE v.sku = 'A')
+```
+
+Scalar field types become CEL type names in `FieldSchema.type` (`keyword`/`text` -> `string`, `long` -> `int`, `double` -> `double`, `boolean` -> `bool`, `binary` -> `bytes`, `date` -> `timestamp`, others `dyn`); an `object` field has its sub-fields in `FieldSchema.schema`, and a `nested` field is a repeated field whose `schema` describes one nested document. `schemas_from_mapping_response()` takes the whole `_mapping` response and `introspect("opensearch", base_url, table_names=[...])` dispatches to the loader. Errors raise `IntrospectionError`.
 
 ## Supported CEL Features
 

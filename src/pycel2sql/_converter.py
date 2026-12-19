@@ -27,6 +27,7 @@ from pycel2sql._errors import (
     MaxComprehensionDepthExceededError,
     MaxDepthExceededError,
     MaxOutputLengthExceededError,
+    UnsupportedDialectFeatureError,
     UnsupportedExpressionError,
     UnsupportedOperationError,
 )
@@ -39,7 +40,7 @@ from pycel2sql._utils import (
     validate_no_null_bytes,
 )
 from pycel2sql.dialect._base import Dialect, WriteFunc
-from pycel2sql.schema import Schema, field_is_json
+from pycel2sql.schema import FieldSchema, Schema, field_is_json
 
 # Annotation-only aliases for Lark parse-tree nodes. Safe at runtime because
 # both this module and `_analysis.py` use `from __future__ import annotations`,
@@ -239,6 +240,10 @@ class Converter(Interpreter[Token, None]):
         # Iteration variables bound to the elements of a JSON array of objects,
         # each a JSON value, and whether the column is jsonb.
         self._json_element_vars: dict[str, bool] = {}
+        # Iteration variables bound to the elements of a repeated field whose
+        # FieldSchema.schema describes one element (an OpenSearch nested
+        # field), and those fields.
+        self._iter_var_fields: dict[str, list[FieldSchema]] = {}
         self._validate_schema = validate_schema
         self._json_variables: frozenset[str] = frozenset(json_variables or ())
         # The CEL type of each JSON variable's values, where the caller gave it.
@@ -308,6 +313,10 @@ class Converter(Interpreter[Token, None]):
             # the whole condition.
             self._started = True
             self._mark_whole(tree)
+            if self._is_boolean_field(tree):
+                visit = super().visit
+                self._dialect.write_boolean_field_predicate(self._w, lambda: visit(tree))
+                return None
         return super().visit(tree)
 
     def _mark_whole(self, tree: Branch) -> None:
@@ -325,7 +334,7 @@ class Converter(Interpreter[Token, None]):
         if len(children) == 3:
             # Ternary: condition ? true_val : false_val
             self._w.write("CASE WHEN ")
-            self._visit_child(children[0])
+            self._visit_predicate(children[0])
             self._w.write(" THEN ")
             self._visit_child(children[1])
             self._w.write(" ELSE ")
@@ -344,9 +353,9 @@ class Converter(Interpreter[Token, None]):
     def conditionalor(self, tree: TreeT) -> None:
         children = tree.children
         if len(children) == 2:
-            self._visit_child(children[0])
+            self._visit_predicate(children[0])
             self._w.write(" OR ")
-            self._visit_child(children[1])
+            self._visit_predicate(children[1])
         elif len(children) == 1:
             self._visit_child(children[0])
         else:
@@ -358,9 +367,9 @@ class Converter(Interpreter[Token, None]):
     def conditionaland(self, tree: TreeT) -> None:
         children = tree.children
         if len(children) == 2:
-            self._visit_child(children[0])
+            self._visit_predicate(children[0])
             self._w.write(" AND ")
-            self._visit_child(children[1])
+            self._visit_predicate(children[1])
         elif len(children) == 1:
             self._visit_child(children[0])
         else:
@@ -825,7 +834,7 @@ class Converter(Interpreter[Token, None]):
             if isinstance(op_node, Tree):
                 if op_node.data == "unary_not":
                     self._w.write("NOT ")
-                    self._visit_child(operand)
+                    self._visit_predicate(operand)
                     return
                 elif op_node.data == "unary_neg":
                     self._w.write("-")
@@ -880,7 +889,7 @@ class Converter(Interpreter[Token, None]):
 
         self._visit_child(obj)
         self._w.write(".")
-        validate_field_name(field_name)
+        self._dialect.validate_column_name(field_name)
         self._w.write(field_name)
 
     def member_dot_arg(self, tree: TreeT) -> None:
@@ -1064,7 +1073,7 @@ class Converter(Interpreter[Token, None]):
             self._dialect.write_comprehension_element(self._w, name)
             return
         resolved = self._column_aliases.get(name, name)
-        validate_field_name(resolved)
+        self._dialect.validate_column_name(resolved)
         self._w.write(resolved)
 
     def ident_arg(self, tree: TreeT) -> None:
@@ -1987,6 +1996,77 @@ class Converter(Interpreter[Token, None]):
                     return found.type.strip().lower()
         return None
 
+    def _visit_predicate(self, tree: Branch) -> None:
+        """Visit an expression used as a boolean predicate: an operand of
+        ``AND``/``OR``/``NOT``, a ``CASE WHEN`` condition or a comprehension's
+        condition. A boolean column goes through
+        ``Dialect.write_boolean_field_predicate``."""
+        if not self._is_boolean_field(tree):
+            self._visit_child(tree)
+            return
+        self._dialect.write_boolean_field_predicate(self._w, lambda: self._visit_child(tree))
+
+    def _is_boolean_field(self, tree: Branch) -> bool:
+        """Whether ``tree`` is a column reference (``ident``, ``table.field``
+        or a path into an object field's ``FieldSchema.schema``) declared
+        boolean. ``has()`` is a call, never a column."""
+        node = self._unwrap(tree)
+        if not isinstance(node, Tree) or node.data not in ("ident", "member_dot"):
+            return False
+        declared = self._declared_type(node)
+        if declared is None and node.data == "member_dot":
+            declared = self._object_path_type(node)
+        return declared in self._BOOL_TYPE_NAMES
+
+    def _object_path_type(self, node: TreeT) -> str | None:
+        """The declared type of ``table.a.b...``, a path through object fields
+        (``FieldSchema.schema``) of a schema, lower-cased; None otherwise."""
+        found = self._object_path_field(node)
+        if found is None or found.repeated:
+            return None
+        return found.type.strip().lower()
+
+    def _object_path_field(self, node: Branch) -> FieldSchema | None:
+        """The field that ``table.a.b...`` names, through object fields
+        (``FieldSchema.schema``) of a schema, or ``v.a.b...`` for an iteration
+        variable over a repeated field whose ``schema`` describes one element.
+        Only the last step may be repeated. None for anything else."""
+        names: list[str] = []
+        cur: Branch = node
+        while True:
+            cur = self._unwrap(cur)
+            if isinstance(cur, Tree) and cur.data == "member_dot":
+                names.append(str(cur.children[1]))
+                cur = cur.children[0]
+                continue
+            break
+        if not (isinstance(cur, Tree) and cur.data == "ident"):
+            return None
+        root = str(cur.children[0])
+        if not names:
+            return None
+        if self._is_comprehension_var(root):
+            fields = self._iter_var_fields.get(root)
+            if fields is None:
+                return None
+        else:
+            if self._is_json_variable_root(root):
+                return None
+            schema = self._schemas.get(root)
+            if schema is None:
+                return None
+            fields = schema.fields
+        names.reverse()
+        found: FieldSchema | None = None
+        for i, name in enumerate(names):
+            found = next((f for f in fields if f.name == name), None)
+            if found is None or found.is_json or found.is_jsonb:
+                return None
+            if found.repeated and i != len(names) - 1:
+                return None
+            fields = found.schema
+        return found
+
     def _is_bool_expression(self, tree: Branch) -> bool:
         """True if the expression is known to be boolean."""
         node = self._unwrap(tree)
@@ -2259,6 +2339,14 @@ class Converter(Interpreter[Token, None]):
                 f"depth {self._comprehension_depth} exceeds limit {MAX_COMPREHENSION_DEPTH}",
             )
 
+        if macro_name in ("exists_one", "map", "filter") and (
+            not self._dialect.supports_subquery_expressions()
+        ):
+            raise UnsupportedDialectFeatureError(
+                f"{macro_name}() is not supported by this dialect",
+                f"{macro_name}() needs a subquery used as a value, which "
+                f"{type(self._dialect).__name__} does not support",
+            )
         self._comprehension_depth += 1
         try:
             if macro_name == "all":
@@ -2356,7 +2444,7 @@ class Converter(Interpreter[Token, None]):
         as a whole condition (SPEC.md of the conformance suite, "JSON access
         on DuckDB")."""
         self._mark_whole(pred)
-        self._visit_child(pred)
+        self._visit_predicate(pred)
 
     def _bind_iter_var(self, iter_var: str, source: Branch, body: Sequence[Branch]) -> None:
         """Bind a comprehension's iteration variable over ``source``.
@@ -2374,7 +2462,14 @@ class Converter(Interpreter[Token, None]):
             json_source = self._json_array_source(source)
             if json_source is not None:
                 is_jsonb = json_source[1]
+        # Resolved before iter_var is bound: the source may name an outer
+        # variable of the same name.
+        element = self._object_path_field(source)
         self._comprehension_vars.add(iter_var)
+        if element is not None and element.repeated and element.schema:
+            self._iter_var_fields[iter_var] = element.schema
+        else:
+            self._iter_var_fields.pop(iter_var, None)
         if is_jsonb is None:
             self._json_element_vars.pop(iter_var, None)
         else:
@@ -2401,6 +2496,7 @@ class Converter(Interpreter[Token, None]):
     def _unbind_iter_var(self, iter_var: str) -> None:
         self._comprehension_vars.discard(iter_var)
         self._json_element_vars.pop(iter_var, None)
+        self._iter_var_fields.pop(iter_var, None)
 
     def _json_object_array_is_jsonb(self, source: Branch) -> bool | None:
         """For ``table.col``, a repeated JSON column whose elements are

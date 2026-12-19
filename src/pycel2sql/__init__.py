@@ -19,6 +19,7 @@ from pycel2sql.dialect._base import Dialect
 from pycel2sql.dialect.bigquery import BigQueryDialect
 from pycel2sql.dialect.duckdb import DuckDBDialect
 from pycel2sql.dialect.mysql import MySQLDialect
+from pycel2sql.dialect.opensearch import OpenSearchDialect
 from pycel2sql.dialect.postgres import PostgresDialect
 from pycel2sql.dialect.spark import SparkDialect
 from pycel2sql.dialect.sqlite import SQLiteDialect
@@ -39,6 +40,7 @@ __all__ = [
     "BigQueryDialect",
     "DuckDBDialect",
     "MySQLDialect",
+    "OpenSearchDialect",
     "PostgresDialect",
     "SparkDialect",
     "SQLiteDialect",
