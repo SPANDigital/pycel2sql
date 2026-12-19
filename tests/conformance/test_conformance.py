@@ -223,7 +223,10 @@ def test_runner_unit_rules(tmp_path: Path) -> None:
     assert run("t/eq", "postgresql").failures == []
     assert "text differs" in run("t/eq", "mysql").failures[0]
     opensearch = run("t/eq", "opensearch")
-    assert (opensearch.skip, opensearch.failures, opensearch.rows_applies) == ("", [], False)
+    assert (opensearch.skip, opensearch.failures, opensearch.rows_applies) == ("", [], True)
+    fake = _FakeEngine([1])
+    assert run("t/eq", "opensearch", fake).failures == []
+    assert fake.queries == [("SELECT id FROM people AS people WHERE name = 'a'", None)]
     assert run("t/eq", "sqlite").skip == "unsupported by the suite on this dialect"
     assert run("t/eq", "duckdb").skip == "not asserted by the suite on this dialect"
     assert run("t/typed", "postgresql").skip == "missing capability: type-check"
@@ -321,7 +324,7 @@ def test_param_values_compare_type_and_value() -> None:
     assert cs.describe_got(b"\x01\xff") == cs.describe_want("bytes_hex", "01FF")
 
 
-@pytest.mark.parametrize("engine", cs.ENGINE_NAMES)
+@pytest.mark.parametrize("engine", cs.SQL_ENGINE_NAMES)
 def test_fixture_statements(engine: str) -> None:
     """One statement per line; comments and blank lines are skipped."""
     statements = fixture_statements(engine)

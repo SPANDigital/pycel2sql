@@ -74,6 +74,53 @@ _DURATION_SQL_UNITS = (
 )
 
 
+# The operator of the negation of a comparison.
+_INVERSE_RELATIONS = {
+    "relation_eq": "relation_ne",
+    "relation_ne": "relation_eq",
+    "relation_lt": "relation_ge",
+    "relation_ge": "relation_lt",
+    "relation_gt": "relation_le",
+    "relation_le": "relation_gt",
+}
+
+# The operator of a comparison with its operands swapped.
+_MIRRORED_RELATIONS = {
+    "relation_eq": "relation_eq",
+    "relation_lt": "relation_gt",
+    "relation_gt": "relation_lt",
+    "relation_le": "relation_ge",
+    "relation_ge": "relation_le",
+}
+
+
+def _unsupported_comprehension(dialect: Dialect, what: str) -> UnsupportedDialectFeatureError:
+    return UnsupportedDialectFeatureError(
+        "this comprehension is not supported by this dialect",
+        f"{type(dialect).__name__}: {what} is not supported",
+    )
+
+
+def _substitute_ident(tree: Branch, name: str, replacement: Branch) -> Branch:
+    """A copy of ``tree`` with every identifier ``name`` replaced by
+    ``replacement``: the literal itself when it is one, otherwise the
+    expression in parentheses."""
+    node: Branch = replacement
+    while isinstance(node, Tree) and len(node.children) == 1 and node.data != "literal":
+        node = node.children[0]
+    if not (isinstance(node, Tree) and node.data == "literal"):
+        node = Tree("paren_expr", [replacement])
+
+    def copy(t: Branch) -> Branch:
+        if not isinstance(t, Tree):
+            return t
+        if t.data == "ident" and str(t.children[0]) == name:
+            return node
+        return Tree(t.data, [copy(c) for c in t.children], getattr(t, "_meta", None))
+
+    return copy(tree)
+
+
 def _strip_quotes(s: str) -> str:
     """Strip surrounding quotes from a CEL string literal token."""
     if s.startswith(('r"', "r'", 'R"', "R'")):
@@ -257,6 +304,8 @@ class Converter(Interpreter[Token, None]):
         # condition, or the whole of a parenthesized group. See
         # _write_json_safe_operand.
         self._whole_nodes: set[int] = set()
+        # Nodes (by id) that are an operand of AND.
+        self._and_operands: set[int] = set()
         self._started = False
         if self._validate_schema and not self._schemas:
             raise InvalidSchemaError(
@@ -367,6 +416,9 @@ class Converter(Interpreter[Token, None]):
     def conditionaland(self, tree: TreeT) -> None:
         children = tree.children
         if len(children) == 2:
+            # An operand of AND: a disjunction that a pushed-down negation
+            # gives there is parenthesized (see _visit_negated).
+            self._and_operands.update(id(self._unwrap_precedence(c)) for c in children)
             self._visit_predicate(children[0])
             self._w.write(" AND ")
             self._visit_predicate(children[1])
@@ -385,7 +437,12 @@ class Converter(Interpreter[Token, None]):
         if len(children) == 1:
             self._visit_child(children[0])
             return
+        self._write_relation(tree, negated=False)
 
+    def _write_relation(self, tree: TreeT, *, negated: bool) -> None:
+        """A comparison or ``in``; with ``negated``, its negation written with
+        the inverse operator (see ``Dialect.pushes_negation_down``)."""
+        children = tree.children
         if len(children) != 2:
             raise UnsupportedExpressionError(
                 "unsupported relation expression",
@@ -412,8 +469,19 @@ class Converter(Interpreter[Token, None]):
 
         # Check for IN operator
         if op_name == "relation_in":
-            self._visit_in(lhs, rhs, whole=whole)
+            if negated:
+                self._write_negated_in(lhs, rhs)
+            else:
+                self._visit_in(lhs, rhs, whole=whole)
             return
+        if negated:
+            inverse = _INVERSE_RELATIONS.get(op_name)
+            if inverse is None:
+                raise UnsupportedExpressionError(
+                    "unsupported comparison operator",
+                    f"unknown relation operator: {op_name}",
+                )
+            op_name = inverse
 
         # Check for NULL comparisons
         rhs_literal = _get_literal_token(rhs)
@@ -432,20 +500,20 @@ class Converter(Interpreter[Token, None]):
 
             # BOOL comparisons
             if rhs_literal and _is_bool_token(rhs_literal):
-                self._write_comparison_operand(lhs, rhs, bare_json=whole)
-                bool_val = str(rhs_literal).lower() == "true"
-                if op_name == "relation_eq":
-                    self._w.write(" IS TRUE" if bool_val else " IS FALSE")
-                else:
-                    self._w.write(" IS NOT TRUE" if bool_val else " IS NOT FALSE")
+                self._dialect.write_bool_comparison(
+                    self._w,
+                    lambda: self._write_comparison_operand(lhs, rhs, bare_json=whole),
+                    str(rhs_literal).lower() == "true",
+                    is_not=op_name != "relation_eq",
+                )
                 return
             if lhs_literal and _is_bool_token(lhs_literal):
-                self._write_comparison_operand(rhs, lhs, bare_json=whole)
-                bool_val = str(lhs_literal).lower() == "true"
-                if op_name == "relation_eq":
-                    self._w.write(" IS TRUE" if bool_val else " IS FALSE")
-                else:
-                    self._w.write(" IS NOT TRUE" if bool_val else " IS NOT FALSE")
+                self._dialect.write_bool_comparison(
+                    self._w,
+                    lambda: self._write_comparison_operand(rhs, lhs, bare_json=whole),
+                    str(lhs_literal).lower() == "true",
+                    is_not=op_name != "relation_eq",
+                )
                 return
 
         sql_op = COMPARISON_OPERATORS.get(op_name)
@@ -833,12 +901,18 @@ class Converter(Interpreter[Token, None]):
             operand = children[1]
             if isinstance(op_node, Tree):
                 if op_node.data == "unary_not":
+                    if self._dialect.pushes_negation_down():
+                        self._visit_negated(operand, in_and=id(tree) in self._and_operands)
+                        return
                     self._w.write("NOT ")
                     self._visit_predicate(operand)
                     return
                 elif op_node.data == "unary_neg":
-                    self._w.write("-")
-                    self._visit_arithmetic_operand(operand, tight=True)
+                    # A negative number literal is a literal token, never
+                    # a unary_neg node.
+                    self._dialect.write_unary_minus(
+                        self._w, lambda: self._visit_arithmetic_operand(operand, tight=True)
+                    )
                     return
 
         raise UnsupportedExpressionError(
@@ -848,6 +922,118 @@ class Converter(Interpreter[Token, None]):
 
     def unary_not(self, tree: TreeT) -> None:
         pass  # Handled by unary()
+
+    # ---- Negation pushed down to the leaves ----
+
+    def _visit_negated(self, tree: Branch, *, in_and: bool) -> None:
+        """Write the negation of the predicate ``tree`` where the dialect
+        ``pushes_negation_down()``: De Morgan's laws for ``AND``/``OR``, the
+        inverse operator for a comparison, and the dialect's negated form for
+        the other leaves it knows (conformance SPEC.md, "OpenSearch",
+        "Negation"). ``in_and`` is True when the result is an operand of
+        ``AND``, where a disjunction is put in parentheses. Anything else
+        raises ``UnsupportedDialectFeatureError``.
+        """
+        self._depth += 1
+        try:
+            self._check_limits()
+            self._write_negated(tree, in_and=in_and)
+        finally:
+            self._depth -= 1
+
+    def _write_negated(self, tree: Branch, *, in_and: bool) -> None:
+        node = self._unwrap(tree)
+        if isinstance(node, Tree) and len(node.children) == 2:
+            first = node.children[0]
+            if node.data == "unary" and isinstance(first, Tree) and first.data == "unary_not":
+                # NOT NOT a is a. The operand keeps any parentheses it has.
+                self._visit_predicate(node.children[1])
+                return
+            if node.data == "conditionaland":
+                # NOT (a AND b) is NOT a OR NOT b.
+                if in_and:
+                    self._w.write("(")
+                self._visit_negated(node.children[0], in_and=False)
+                self._w.write(" OR ")
+                self._visit_negated(node.children[1], in_and=False)
+                if in_and:
+                    self._w.write(")")
+                return
+            if node.data == "conditionalor":
+                # NOT (a OR b) is NOT a AND NOT b.
+                self._visit_negated(node.children[0], in_and=True)
+                self._w.write(" AND ")
+                self._visit_negated(node.children[1], in_and=True)
+                return
+            if node.data == "relation":
+                self._write_relation(node, negated=True)
+                return
+        if self._is_boolean_field(node):
+            self._dialect.write_bool_comparison(
+                self._w, lambda: self._visit_child(node), False, is_not=False
+            )
+            return
+        if isinstance(node, Tree) and node.data == "member_dot_arg" and len(node.children) > 1:
+            obj = node.children[0]
+            method = str(node.children[1])
+            args = _children(node.children[2] if len(node.children) > 2 else None)
+            if method == "contains":
+                self._visit_contains(obj, args, negated=True)
+                return
+            if method == "startsWith":
+                self._visit_starts_with(obj, args, negated=True)
+                return
+            if method == "endsWith":
+                self._visit_ends_with(obj, args, negated=True)
+                return
+            if method == "matches":
+                if len(args) != 1:
+                    raise InvalidArgumentsError("matches() requires exactly 1 argument")
+                self._visit_matches_func(obj, args[0], negated=True)
+                return
+            if method == "exists":
+                self._visit_comprehension(obj, "exists", args, negated=True)
+                return
+        if (
+            isinstance(node, Tree)
+            and node.data == "ident_arg"
+            and str(node.children[0]) == "matches"
+        ):
+            args = _children(node.children[1] if len(node.children) > 1 else None)
+            if len(args) == 2:
+                self._visit_matches_func(args[0], args[1], negated=True)
+                return
+        raise UnsupportedDialectFeatureError(
+            "this negation is not supported by this dialect",
+            f"{type(self._dialect).__name__} pushes NOT down to the leaves of its "
+            "operand and has no negated form of this one",
+        )
+
+    def _write_negated_in(self, lhs: Branch, rhs: Branch) -> None:
+        """``NOT (x IN (a, b))`` as ``x != a AND x != b``: a list literal of
+        numbers or strings only."""
+        node = self._unwrap(rhs)
+        elements = (
+            _children(node.children[0])
+            if isinstance(node, Tree) and node.data == "list_lit" and node.children
+            else None
+        )
+        if not elements or not all(
+            (tok := _get_literal_token(e)) is not None
+            and not (_is_null_token(tok) or _is_bool_token(tok) or _is_bytes_token(tok))
+            for e in elements
+        ):
+            raise UnsupportedDialectFeatureError(
+                "this negated membership test is not supported by this dialect",
+                "a negated membership test needs a non-empty list literal of numbers "
+                "or strings",
+            )
+        for i, element in enumerate(elements):
+            if i:
+                self._w.write(" AND ")
+            self._write_comparison_operand(lhs, element, bare_json=False)
+            self._w.write(" != ")
+            self._write_comparison_operand(element, lhs, bare_json=False)
 
     def unary_neg(self, tree: TreeT) -> None:
         pass  # Handled by unary()
@@ -1330,7 +1516,7 @@ class Converter(Interpreter[Token, None]):
 
     # ---- String functions ----
 
-    def _visit_contains(self, obj: Branch, args: list[Branch]) -> None:
+    def _visit_contains(self, obj: Branch, args: list[Branch], *, negated: bool = False) -> None:
         if len(args) != 1:
             raise InvalidArgumentsError("contains() requires exactly 1 argument")
         needle_token = _get_literal_token(args[0])
@@ -1339,27 +1525,32 @@ class Converter(Interpreter[Token, None]):
             if not str(needle_token).startswith(("r'", 'r"', "R'", 'R"')):
                 raw = self._process_escapes(raw)
             validate_no_null_bytes(raw, "string literals")
-        if self._parameterize:
-            self._dialect.write_contains(
-                self._w,
-                lambda: self._visit_child(obj),
-                lambda: self._visit_child(args[0]),
-            )
-        else:
-            self._dialect.write_contains(
-                self._w,
-                lambda: self._visit_child(obj),
-                lambda: self._visit_child(args[0]),
-            )
+        write = self._dialect.write_negated_contains if negated else self._dialect.write_contains
+        write(
+            self._w,
+            lambda: self._visit_child(obj),
+            lambda: self._visit_child(args[0]),
+        )
 
-    def _visit_starts_with(self, obj: Branch, args: list[Branch], *, whole: bool = False) -> None:
-        self._visit_like_affix(obj, args, "startsWith", prefix=True, whole=whole)
+    def _visit_starts_with(
+        self, obj: Branch, args: list[Branch], *, whole: bool = False, negated: bool = False
+    ) -> None:
+        self._visit_like_affix(obj, args, "startsWith", prefix=True, whole=whole, negated=negated)
 
-    def _visit_ends_with(self, obj: Branch, args: list[Branch], *, whole: bool = False) -> None:
-        self._visit_like_affix(obj, args, "endsWith", prefix=False, whole=whole)
+    def _visit_ends_with(
+        self, obj: Branch, args: list[Branch], *, whole: bool = False, negated: bool = False
+    ) -> None:
+        self._visit_like_affix(obj, args, "endsWith", prefix=False, whole=whole, negated=negated)
 
     def _visit_like_affix(
-        self, obj: Branch, args: list[Branch], name: str, *, prefix: bool, whole: bool
+        self,
+        obj: Branch,
+        args: list[Branch],
+        name: str,
+        *,
+        prefix: bool,
+        whole: bool,
+        negated: bool = False,
     ) -> None:
         """``startsWith`` (``prefix``) or ``endsWith`` as ``LIKE``.
 
@@ -1380,6 +1571,27 @@ class Converter(Interpreter[Token, None]):
             if not str(token).startswith(("r'", 'r"', "R'", 'R"')):
                 raw = self._process_escapes(raw)
             validate_no_null_bytes(raw, "LIKE patterns")
+        if not self._dialect.affix_match_uses_like():
+            # The dialect's own form, which takes the argument as it is: a
+            # literal needs only the escaping of a string literal, and is
+            # inlined, as a LIKE pattern is.
+            def write_affix() -> None:
+                if raw is not None:
+                    self._dialect.write_string_literal(self._w, raw)
+                else:
+                    self._visit_child(args[0])
+
+            write = self._dialect.write_starts_with if prefix else self._dialect.write_ends_with
+            write(self._w, lambda: self._visit_child(obj), write_affix, negated=negated)
+            return
+        if negated:
+            # Only reached where the dialect pushes negation down, and every
+            # such dialect so far has its own form.
+            raise UnsupportedDialectFeatureError(
+                f"a negated {name}() is not supported by this dialect",
+                f"{type(self._dialect).__name__} pushes NOT down but writes {name}() "
+                "with LIKE",
+            )
         # The string is the left operand of LIKE, as of a comparison.
         self._write_json_safe_operand(obj, lambda: self._visit_child(obj), bare_json=whole)
         self._w.write(" LIKE ")
@@ -1414,7 +1626,9 @@ class Converter(Interpreter[Token, None]):
             raise InvalidArgumentsError("matches() requires exactly 1 argument")
         self._visit_matches_func(obj, args[0])
 
-    def _visit_matches_func(self, target: Branch, pattern_expr: Branch) -> None:
+    def _visit_matches_func(
+        self, target: Branch, pattern_expr: Branch, *, negated: bool = False
+    ) -> None:
         """``target.matches(pattern)`` and ``matches(target, pattern)``.
 
         A string literal pattern is translated from RE2 for the dialect and
@@ -1437,9 +1651,12 @@ class Converter(Interpreter[Token, None]):
                 self._visit_child(pattern_expr)
                 self._w.write(")")
 
-            self._dialect.write_regex_match_expr(
-                self._w, lambda: self._visit_child(target), write_pattern
+            write_expr = (
+                self._dialect.write_negated_regex_match_expr
+                if negated
+                else self._dialect.write_regex_match_expr
             )
+            write_expr(self._w, lambda: self._visit_child(target), write_pattern)
             return
         if not _is_string_token(token):
             raise InvalidArgumentsError("matches() requires a string pattern")
@@ -1447,7 +1664,12 @@ class Converter(Interpreter[Token, None]):
         if not str(token).startswith(("r'", 'r"', "R'", 'R"')):
             raw = self._process_escapes(raw)
         converted_pattern, case_insensitive = self._dialect.convert_regex(raw)
-        self._dialect.write_regex_match(
+        write_match = (
+            self._dialect.write_negated_regex_match
+            if negated
+            else self._dialect.write_regex_match
+        )
+        write_match(
             self._w,
             lambda: self._visit_child(target),
             converted_pattern,
@@ -1565,7 +1787,10 @@ class Converter(Interpreter[Token, None]):
             self._w.write(f" + {offset} - 1 ELSE -1 END")
         else:
             self._w.write(" + ")
-            self._visit_child(args[1])
+            if self._dialect.casts_index_of_offset_sum():
+                self._write_substring_int(args[1])
+            else:
+                self._visit_child(args[1])
             self._w.write(" - 1 ELSE -1 END")
 
     def _visit_last_index_of(self, obj: Branch, args: list[Branch]) -> None:
@@ -2242,6 +2467,27 @@ class Converter(Interpreter[Token, None]):
         if wrap:
             self._w.write(")")
 
+    @staticmethod
+    def _is_unary_minus(node: Branch) -> bool:
+        return (
+            isinstance(node, Tree)
+            and node.data == "unary"
+            and len(node.children) == 2
+            and isinstance(node.children[0], Tree)
+            and node.children[0].data == "unary_neg"
+        )
+
+    def _unary_minus_is_compound(self) -> bool:
+        """True if the dialect's unary minus is more than one term, decided by
+        writing it with a placeholder operand (as ``_accessor_is_compound``)."""
+        probe = StringIO()
+
+        def write_operand() -> None:
+            probe.write("x")
+
+        self._dialect.write_unary_minus(probe, write_operand)
+        return _has_top_level_operator(probe.getvalue())
+
     def _is_accessor_call(self, node: TreeT) -> bool:
         """True if ``node`` is a timestamp accessor call such as ``x.getMonth()``."""
         return (
@@ -2280,6 +2526,12 @@ class Converter(Interpreter[Token, None]):
                 self._visit_child(tree)
             if tight:
                 self._w.write(")")
+            return
+        if self._is_unary_minus(node) and self._unary_minus_is_compound():
+            # OpenSearch's 0 - x is two terms: a - (0 - x), (0 - x) * 2.
+            self._w.write("(")
+            self._visit_child(tree)
+            self._w.write(")")
             return
         if isinstance(node, Tree) and self._is_accessor_call(node):
             args = _children(node.children[2] if len(node.children) > 2 else None)
@@ -2331,13 +2583,32 @@ class Converter(Interpreter[Token, None]):
 
     # ---- Comprehensions ----
 
-    def _visit_comprehension(self, source: Branch, macro_name: str, args: list[Branch]) -> None:
-        """Handle comprehension macros: all, exists, exists_one, map, filter."""
+    def _visit_comprehension(
+        self, source: Branch, macro_name: str, args: list[Branch], *, negated: bool = False
+    ) -> None:
+        """Handle comprehension macros: all, exists, exists_one, map, filter.
+
+        ``negated`` (only from ``_visit_negated``) writes the negation of
+        ``exists()`` where the dialect writes it as a field predicate.
+        """
         if self._comprehension_depth >= MAX_COMPREHENSION_DEPTH:
             raise MaxComprehensionDepthExceededError(
                 "comprehension nesting depth exceeded",
                 f"depth {self._comprehension_depth} exceeds limit {MAX_COMPREHENSION_DEPTH}",
             )
+        if self._dialect.exists_as_field_predicate():
+            if macro_name != "exists":
+                raise _unsupported_comprehension(
+                    self._dialect, f"{macro_name}() has no form without a subquery"
+                )
+            self._comprehension_depth += 1
+            try:
+                self._write_exists_as_field_predicate(source, args, negated=negated)
+            finally:
+                self._comprehension_depth -= 1
+            return
+        if negated:
+            raise _unsupported_comprehension(self._dialect, "a negated exists()")
 
         if macro_name in ("exists_one", "map", "filter") and (
             not self._dialect.supports_subquery_expressions()
@@ -2366,6 +2637,203 @@ class Converter(Interpreter[Token, None]):
                 raise UnsupportedExpressionError(f"unsupported comprehension: {macro_name}")
         finally:
             self._comprehension_depth -= 1
+
+    # ---- exists() without a subquery (Dialect.exists_as_field_predicate) ----
+
+    def _write_exists_as_field_predicate(
+        self, source: Branch, args: list[Branch], *, negated: bool
+    ) -> None:
+        """``exists()`` as a predicate on the list itself (conformance SPEC.md,
+        "OpenSearch", "Comprehensions"):
+
+        - over a list literal, the ``OR`` of the predicate with each element
+          in place of the variable, in parentheses;
+        - over a list of scalars (a column or a list in JSON), one comparison
+          of the element with a constant: that comparison on the list, the
+          list on the left; ``NOT`` before it when ``negated``;
+        - over a list of objects (a list in JSON, or a repeated field whose
+          elements have fields), one comparison of a field of the element
+          with a constant: that comparison on ``Dialect.write_nested_field``.
+
+        Whether a list in JSON holds scalars or objects is read from its schema
+        where it says (``element_type``, ``schema``), and otherwise from the
+        predicate. Anything else raises ``UnsupportedDialectFeatureError``.
+        """
+        if len(args) != 2:
+            raise InvalidArgumentsError("exists() requires exactly 2 arguments")
+        iter_var = self._get_ident_name(args[0])
+        pred = args[1]
+        src = self._unwrap(source)
+        if isinstance(src, Tree) and src.data == "list_lit":
+            if negated:
+                raise _unsupported_comprehension(
+                    self._dialect, "a negated exists() over a list literal"
+                )
+            self._write_exists_over_literal_list(src, iter_var, pred)
+            return
+        comparison = self._element_comparison(iter_var, pred)
+        if comparison is None or not self._is_field_path(src):
+            raise _unsupported_comprehension(
+                self._dialect,
+                "exists() other than one comparison of the element, or of a field of "
+                "it, with a constant over a field",
+            )
+        op_name, keys, constant = comparison
+        kind = self._list_element_kind(src)
+        # A list held in JSON compared with a number is a JSON number.
+        as_number = self._is_numeric_literal(constant) and (
+            self._json_array_source(source) is not None
+        )
+
+        if not keys:
+            if kind not in (None, "scalar"):
+                raise _unsupported_comprehension(
+                    self._dialect, "exists() comparing an object element as a whole"
+                )
+
+            def write_field() -> None:
+                self._visit_child(source)
+
+            if negated:
+                self._w.write("NOT ")
+        else:
+            if kind not in (None, "object") or negated:
+                raise _unsupported_comprehension(
+                    self._dialect,
+                    "exists() over a list of objects" if negated
+                    else "exists() reading a field of a scalar element",
+                )
+            for key in keys:
+                self._dialect.validate_field_name(key)
+
+            def write_path() -> None:
+                self._visit_child(source)
+                self._w.write("." + ".".join(keys))
+
+            def write_field() -> None:
+                self._dialect.write_nested_field(
+                    self._w, write_path, lambda: self._visit_child(source)
+                )
+
+        if as_number:
+            self._dialect.write_json_number(self._w, write_field)
+        else:
+            write_field()
+        self._w.write(f" {COMPARISON_OPERATORS[op_name]} ")
+        self._visit_child(constant)
+
+    def _write_exists_over_literal_list(self, lst: TreeT, iter_var: str, pred: Branch) -> None:
+        elements = _children(lst.children[0]) if lst.children else []
+        if not elements:
+            raise _unsupported_comprehension(self._dialect, "exists() over an empty list")
+        if self._contains_comprehension(pred):
+            raise _unsupported_comprehension(
+                self._dialect, "a comprehension inside another"
+            )
+        self._w.write("(")
+        for i, element in enumerate(elements):
+            if i:
+                self._w.write(" OR ")
+            self._visit_predicate(_substitute_ident(pred, iter_var, element))
+        self._w.write(")")
+
+    def _element_comparison(
+        self, iter_var: str, pred: Branch
+    ) -> tuple[str, list[str], Branch] | None:
+        """For a predicate that is one comparison (``== < <= > >=``) of the
+        element ``iter_var`` (no keys) or of a field path of it (the keys)
+        with a string or number literal: the operator with the element on the
+        left, the keys and the literal. None for anything else."""
+        node = self._unwrap(pred)
+        if not isinstance(node, Tree) or node.data != "relation" or len(node.children) != 2:
+            return None
+        op_node, rhs = node.children
+        if not isinstance(op_node, Tree) or op_node.data not in _MIRRORED_RELATIONS:
+            return None
+        lhs = op_node.children[0]
+        for elem, const, op in (
+            (lhs, rhs, op_node.data),
+            (rhs, lhs, _MIRRORED_RELATIONS[op_node.data]),
+        ):
+            keys = self._element_keys(elem, iter_var)
+            tok = _get_literal_token(const)
+            if (
+                keys is not None
+                and tok is not None
+                and (
+                    _is_string_token(tok)
+                    or _is_int_token(tok)
+                    or _is_uint_token(tok)
+                    or _is_float_token(tok)
+                )
+            ):
+                return op, keys, const
+        return None
+
+    def _element_keys(self, tree: Branch, iter_var: str) -> list[str] | None:
+        """``[]`` for the variable ``iter_var`` itself, its field names for
+        ``iter_var.a.b``, None for anything else."""
+        keys: list[str] = []
+        node = self._unwrap(tree)
+        while isinstance(node, Tree) and node.data == "member_dot":
+            keys.append(str(node.children[1]))
+            node = self._unwrap(node.children[0])
+        if isinstance(node, Tree) and node.data == "ident" and str(node.children[0]) == iter_var:
+            keys.reverse()
+            return keys
+        return None
+
+    def _is_field_path(self, node: Branch) -> bool:
+        """An identifier, or a chain of field accesses on one, that is not an
+        iteration variable."""
+        while isinstance(node, Tree) and node.data == "member_dot":
+            node = self._unwrap(node.children[0])
+        return (
+            isinstance(node, Tree)
+            and node.data == "ident"
+            and not self._is_comprehension_var(str(node.children[0]))
+        )
+
+    def _list_element_kind(self, node: Branch) -> str | None:
+        """What the schema says the elements of the list ``node`` are:
+        ``"object"`` (a repeated field whose ``element_type`` is json, jsonb or
+        nested, or which has a ``schema``), ``"scalar"`` (any other field that
+        is not JSON, a multi-valued field, or a JSON list with a scalar
+        ``element_type``), ``"none"`` for a field that is no list (an object),
+        or None where nothing says (a list in JSON, an undeclared name)."""
+        found: FieldSchema | None = None
+        if isinstance(node, Tree) and node.data == "ident":
+            name = str(node.children[0])
+            for schema in self._schemas.values():
+                found = schema.find_field(name)
+                if found is not None:
+                    break
+        elif isinstance(node, Tree) and node.data == "member_dot":
+            found = self._object_path_field(node)
+            obj = node.children[0]
+            table = self._get_root_ident(obj)
+            if found is None and table and self._obj_is_bare_root(obj):
+                table_schema = self._schemas.get(table)
+                found = table_schema.find_field(str(node.children[1])) if table_schema else None
+        if found is None:
+            return None
+        element_type = found.element_type.strip().lower()
+        if element_type in ("json", "jsonb", "nested") or found.schema:
+            return "object" if found.repeated else "none"
+        if found.is_json or found.is_jsonb:
+            return "scalar" if found.repeated and element_type else None
+        return "scalar"
+
+    @staticmethod
+    def _contains_comprehension(tree: Branch) -> bool:
+        if not isinstance(tree, Tree):
+            return False
+        return any(
+            node.data == "member_dot_arg"
+            and len(node.children) > 1
+            and str(node.children[1]) in ("all", "exists", "exists_one", "map", "filter")
+            for node in tree.iter_subtrees()
+        )
 
     def _write_unnest_source(self, source: Branch, iter_var: str) -> None:
         """Write the comprehension source clause, binding iter_var."""

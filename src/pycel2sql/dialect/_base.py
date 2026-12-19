@@ -162,6 +162,50 @@ class Dialect(ABC):
         """
         write_field()
 
+    def write_bool_comparison(
+        self, w: StringIO, write_expr: WriteFunc, value: bool, *, is_not: bool
+    ) -> None:
+        """``expr == true/false`` (or ``!=`` with ``is_not``).
+
+        Default: ``expr IS [NOT] TRUE`` / ``expr IS [NOT] FALSE``. Override
+        where those forms are not available (OpenSearch: ``expr = true``,
+        ``NOT expr = true``).
+        """
+        write_expr()
+        w.write(" IS NOT " if is_not else " IS ")
+        w.write("TRUE" if value else "FALSE")
+
+    def write_negated_regex_match(
+        self, w: StringIO, write_target: WriteFunc, pattern: str, case_insensitive: bool
+    ) -> None:
+        """The negation of ``write_regex_match``, used only where
+        ``pushes_negation_down()``. Default: ``NOT`` before the match."""
+        w.write("NOT ")
+        self.write_regex_match(w, write_target, pattern, case_insensitive)
+
+    def write_negated_regex_match_expr(
+        self, w: StringIO, write_target: WriteFunc, write_pattern: WriteFunc
+    ) -> None:
+        """The negation of ``write_regex_match_expr``, used only where
+        ``pushes_negation_down()``. Default: ``NOT`` before the match."""
+        w.write("NOT ")
+        self.write_regex_match_expr(w, write_target, write_pattern)
+
+    def pushes_negation_down(self) -> bool:
+        """Whether ``!`` is written by pushing the negation down to the leaves
+        of its operand instead of as ``NOT (...)``.
+
+        Where True, ``NOT (a AND b)`` is ``NOT a OR NOT b``, a comparison takes
+        the inverse operator, ``x IN (a, b)`` is ``x != a AND x != b``, ``IS
+        NULL`` and ``IS NOT NULL`` swap, a boolean column ``b`` is
+        ``write_bool_comparison(b, False)``, and the string and regex
+        predicates use their ``write_negated_*`` hooks; any other operand of
+        ``!`` raises ``UnsupportedDialectFeatureError``. Default: False.
+        OpenSearch's ``NOT`` is a ``must_not`` query, which selects documents
+        whose field is missing (conformance SPEC.md, "OpenSearch").
+        """
+        return False
+
     @abstractmethod
     def write_like_escape(self, w: StringIO) -> None: ...
 
@@ -456,6 +500,43 @@ class Dialect(ABC):
         self, w: StringIO, write_haystack: WriteFunc, write_needle: WriteFunc
     ) -> None: ...
 
+    def affix_match_uses_like(self) -> bool:
+        """Whether ``startsWith``/``endsWith`` are written with ``LIKE``.
+
+        Default: True. Where False (a ``LIKE`` that ignores case, as on
+        OpenSearch), the converter calls ``write_starts_with`` and
+        ``write_ends_with`` instead.
+        """
+        return True
+
+    def write_starts_with(
+        self, w: StringIO, write_str: WriteFunc, write_prefix: WriteFunc, *, negated: bool
+    ) -> None:
+        """``str.startsWith(prefix)`` (its negation with ``negated``), where
+        ``affix_match_uses_like()`` is False. The prefix is any string
+        expression, a literal already escaped as a string literal only."""
+        raise UnsupportedDialectFeatureError(
+            "startsWith() is not supported by this dialect",
+            f"{type(self).__name__} does not implement write_starts_with",
+        )
+
+    def write_ends_with(
+        self, w: StringIO, write_str: WriteFunc, write_suffix: WriteFunc, *, negated: bool
+    ) -> None:
+        """``str.endsWith(suffix)``; see ``write_starts_with``."""
+        raise UnsupportedDialectFeatureError(
+            "endsWith() is not supported by this dialect",
+            f"{type(self).__name__} does not implement write_ends_with",
+        )
+
+    def write_negated_contains(
+        self, w: StringIO, write_haystack: WriteFunc, write_needle: WriteFunc
+    ) -> None:
+        """The negation of ``write_contains``, used only where
+        ``pushes_negation_down()``. Default: ``NOT`` before it."""
+        w.write("NOT ")
+        self.write_contains(w, write_haystack, write_needle)
+
     def write_string_position(
         self, w: StringIO, write_needle: WriteFunc, write_haystack: WriteFunc
     ) -> None:
@@ -489,6 +570,23 @@ class Dialect(ABC):
         write_expr()
         if grouped:
             w.write(")")
+
+    def casts_index_of_offset_sum(self) -> bool:
+        """Whether a non-literal offset of ``indexOf(sub, offset)`` is also
+        written with ``write_substring_int`` where it is added back to the
+        position, not only as the ``SUBSTRING`` position. Default: False.
+        True where the branches of the ``CASE`` must have one type and the
+        position is a narrower integer than a CEL int (OpenSearch: ``INTEGER``
+        against ``LONG``)."""
+        return False
+
+    def write_unary_minus(self, w: StringIO, write_operand: WriteFunc) -> None:
+        """``-x`` for an operand that is not a number literal (a negative
+        number literal is always written as it is). Default: ``-x``. The
+        converter parenthesizes the result as an operand of arithmetic when it
+        is more than one term (OpenSearch: ``0 - x``)."""
+        w.write("-")
+        write_operand()
 
     def write_reverse(self, w: StringIO, write_expr: WriteFunc) -> None:
         """A string reversed. Default: ``REVERSE(expr)``. Override to raise
@@ -589,6 +687,39 @@ class Dialect(ABC):
         w.write("NOT EXISTS (SELECT 1 FROM ")
         write_body()
         w.write(")")
+
+    def exists_as_field_predicate(self) -> bool:
+        """Whether ``exists()`` is written without a subquery, as a predicate
+        on the list itself, where the engine has no subquery over a list.
+
+        Where True, ``exists()`` is translated in three shapes only, and
+        ``all()`` and any other ``exists()`` raise
+        ``UnsupportedDialectFeatureError`` (conformance SPEC.md, "OpenSearch",
+        "Comprehensions"):
+
+        - over a list of scalars, a single comparison (``== < <= > >=``) of the
+          element with a constant is that comparison on the list, the list
+          on the left: ``string_list = 'good'`` (a multi-valued field matches
+          when any value does);
+        - over a list literal, the ``OR`` of the predicate with each element in
+          place of the variable, in parentheses;
+        - over a list of objects, a single comparison of a field of the element
+          with a constant is that comparison on ``write_nested_field``.
+
+        Default: False.
+        """
+        return False
+
+    def write_nested_field(
+        self, w: StringIO, write_field: WriteFunc, write_list: WriteFunc
+    ) -> None:
+        """A field of the elements of a list of objects, compared as a whole
+        (see ``exists_as_field_predicate``): OpenSearch
+        ``nested(list.field, list)``. Default: raise."""
+        raise UnsupportedDialectFeatureError(
+            "a field of a list of objects is not supported by this dialect",
+            f"{type(self).__name__} does not implement write_nested_field",
+        )
 
     def supports_subquery_expressions(self) -> bool:
         """Whether a subquery can be used as a value, as ``exists_one()``,

@@ -294,11 +294,16 @@ All five JDBC-style dialects are supported: `introspect_postgres`, `introspect_d
 
 `OpenSearchDialect` writes SQL for the OpenSearch SQL plugin (`POST _plugins/_sql`). OpenSearch is a search engine, not a relational database, so the dialect differs from the others:
 
+The SQL is what the plugin's current engine runs (never its legacy fallback), as the conformance suite settled against OpenSearch 3.5.0:
+
 - Object fields are addressed by dot path (`p.dims.width`), and so are fields of a `flat_object` (JSON) field.
-- A comprehension over a `nested` field is written PartiQL-style: `p.variants.exists(v, v.sku == "A")` gives `EXISTS (SELECT * FROM p.variants AS v WHERE v.sku = 'A')`.
-- A boolean column used as a condition is written `column = true`, as the plugin ignores a bare one; `matches()` is `(x REGEXP 'pattern') = 1`.
+- `NOT` is a `must_not` query there, which selects documents whose field is missing, so `!` is pushed down to the leaves: `!(a && b)` is `NOT a OR NOT b` (parenthesized under `AND`), a comparison takes the inverse operator (`!(x == 1)` is `x != 1`), `!(x in [a, b])` is `x != a AND x != b`, `IS NULL`/`IS NOT NULL` swap, `!s.startsWith("a")` is `LOCATE('a', s) != 1`. Any other operand of `!` raises `UnsupportedDialectFeatureError`.
+- Booleans: a boolean column used as a condition is `column = true` and its negation `column = false`; `x == true` is `x = true` and `x != true` is `NOT x = true` (no `IS TRUE`).
+- Only `exists()` is translated, without a subquery: over a list of scalars (a multi-valued field) one comparison of the element with a constant is that comparison on the field, `tags.exists(t, t == "a")` → `tags = 'a'`; over a list literal it is the `OR` of the predicate for each element, `[1, 2].exists(x, x == age)` → `(1 = age OR 2 = age)`; over a `nested` field (or a JSON list of objects) one comparison of a field of the element with a constant, `p.variants.exists(v, v.sku == "A")` → `nested(p.variants.sku, p.variants) = 'A'`. Everything else, `all()`, `exists_one()`, `map()` and `filter()` raise.
+- `matches()` is `(x REGEXP '[\\s\\S]*(?:pattern)[\\s\\S]*') = 1`, as `REGEXP` matches the whole string; `startsWith`/`endsWith` are `LOCATE(p, s) = 1` and `LOCATE(REVERSE(q), REVERSE(s)) = 1`, as `LIKE` ignores case.
 - `x in [...]` works only with a list literal: `x IN ('a', 'b')`.
-- These raise `UnsupportedDialectFeatureError`: `all()`, `exists_one()`, `map()`, `filter()` (the plugin allows a subquery only inside `EXISTS`, and no `NOT` inside one), `size()` of a list, list indexing and concatenation, membership in a field, `split()`, `join()`, `format()`, bytes literals, and a time zone argument to a timestamp accessor.
+- Unary minus of anything but a number literal is `0 - x`; a date plus or minus an interval is `DATE_ADD`/`DATE_SUB`; a non-literal `SUBSTRING` position is `CAST(x AS INT)`.
+- These raise `UnsupportedDialectFeatureError`: `size()` of a string (`LENGTH` counts bytes) and so `lastIndexOf()`, `has()` on a field of a JSON or map value (a JSON null is not indexed), `size()` of a list, list indexing and concatenation, membership in a field, `split()`, `join()`, `format()`, bytes literals, and a time zone argument to a timestamp accessor.
 - Identifiers are never quoted: a field name must be a bare identifier and not an OpenSearch SQL reserved word (`match`, `timestamp`, ...).
 
 `pycel2sql.introspect.opensearch` builds a `Schema` from an index mapping (the response of `GET /<index>/_mapping`), with only the standard library:
@@ -478,7 +483,9 @@ pycel2sql is one of four implementations of cel2sql (Go, Java, .NET, Python). Th
 # Text, parameter and error checks: no database needed
 uv run pytest tests/conformance/ -v
 
-# Rows checks: runs the generated SQL on PostgreSQL, MySQL, SQLite and DuckDB
+# Rows checks: runs the generated SQL on PostgreSQL, MySQL, SQLite and DuckDB,
+# and on OpenSearch 3.5.0 with PYCEL2SQL_TEST_OPENSEARCH=1 (starts a node) or
+# PYCEL2SQL_OPENSEARCH_URL=http://... (uses one; its suite indices are replaced)
 uv run pytest tests/integration/test_conformance_rows.py -v
 
 # Update the pinned copy (default: the ref in conformance/VERSION)
@@ -495,7 +502,7 @@ Each run ends with a table of passed, expected-fail and skipped cases per dialec
 
 One case on one dialect is one unit: its text, parameters and rows are listed, and pass or fail, together. Add a gap only for a difference you have observed, and put the SQL generated or the database's error in `reason`. The files under `conformance/cases`, `conformance/fixtures` and `conformance/environments.yaml` are never edited here; if an expectation looks wrong, report it to the suite repository.
 
-Cases are skipped, not failed, for OpenSearch (pycel2sql has no such dialect) and for the `type-check` capability (pycel2sql parses CEL but does not type-check it).
+Cases are skipped, not failed, for the `type-check` capability (pycel2sql parses CEL but does not type-check it).
 
 ## License
 

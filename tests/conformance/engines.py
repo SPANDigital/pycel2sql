@@ -159,3 +159,111 @@ def open_mysql(container: Any) -> _Session:
     ):
         _run_mysql(conn, statement, None)
     return _Session("mysql", conn, _run_mysql)
+
+
+# ---------------------------------------------------------------------------
+# OpenSearch: no SQL DDL. Each dataset is an index created from
+# fixtures/opensearch/<dataset>.json and filled from <dataset>.ndjson, and
+# queries go through the SQL plugin (POST /_plugins/_sql?format=jdbc), as the
+# suite's own runner (cmd/conformance/opensearch.go) does.
+# ---------------------------------------------------------------------------
+
+# The plugin runs each condition it cannot turn into a query as a new script;
+# the default limit (75 every 5 minutes) is less than the cases need.
+_OPENSEARCH_CLUSTER_SETTINGS = {
+    "persistent": {"script.context.filter.max_compilations_rate": "10000/1m"}
+}
+
+
+def _opensearch_param(value: Any) -> dict[str, Any]:
+    """A bound value as an entry of the SQL plugin's ``parameters`` array."""
+    if isinstance(value, bool):  # before int: bool is an int in Python
+        return {"type": "boolean", "value": value}
+    if isinstance(value, int):
+        return {"type": "long", "value": value}
+    if isinstance(value, float):
+        return {"type": "double", "value": value}
+    if isinstance(value, str):
+        return {"type": "string", "value": value}
+    raise ValueError(f"no OpenSearch parameter type for {type(value).__name__}")
+
+
+class OpenSearchSession:
+    """The fixtures loaded into an OpenSearch node, queried through its SQL
+    plugin.
+
+    A query that the plugin's current engine cannot plan falls back to its
+    legacy engine; SPEC.md ("OpenSearch") requires the current engine, so such
+    a query fails here, as a query error does.
+    """
+
+    name = "opensearch"
+
+    def __init__(self, url: str, suite_dir: Path = SUITE_DIR) -> None:
+        self._url = url.rstrip("/")
+        self._request("PUT", "/_cluster/settings", _OPENSEARCH_CLUSTER_SETTINGS)
+        fixtures = suite_dir / "fixtures" / "opensearch"
+        for index_file in sorted(fixtures.glob("*.json")):
+            index = index_file.stem
+            self._request("DELETE", f"/{index}", None, ok=(200, 404))
+            self._request("PUT", f"/{index}", index_file.read_bytes())
+            docs = index_file.with_suffix(".ndjson").read_bytes()
+            result = self._request(
+                "POST", "/_bulk?refresh=true", docs, content_type="application/x-ndjson"
+            )
+            if result.get("errors"):
+                raise RuntimeError(f"fixtures/opensearch/{index}.ndjson: bulk load failed")
+        ENGINE_VERSIONS[self.name] = str(self._request("GET", "/", None)["version"]["number"])
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        body: Any,
+        *,
+        content_type: str = "application/json",
+        ok: tuple[int, ...] = (200,),
+    ) -> Any:
+        import json
+        import urllib.error
+        import urllib.request
+
+        data = body if isinstance(body, bytes) or body is None else json.dumps(body).encode()
+        request = urllib.request.Request(self._url + path, data=data, method=method)
+        if data is not None:
+            request.add_header("Content-Type", content_type)
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                status, payload = response.status, response.read()
+        except urllib.error.HTTPError as exc:
+            status, payload = exc.code, exc.read()
+        if status not in ok:
+            raise RuntimeError(
+                f"{method} {path}: {status} {' '.join(payload.decode('utf-8', 'replace').split())}"
+            )
+        return json.loads(payload) if payload else None
+
+    def query_ids(self, query: str, parameters: Sequence[Any] | None) -> list[int]:
+        body: dict[str, Any] = {"query": query}
+        if parameters:
+            body["parameters"] = [_opensearch_param(v) for v in parameters]
+        result = self._request("POST", "/_plugins/_sql?format=jdbc", body, ok=(200, 400, 500, 503))
+        if not isinstance(result, dict) or "error" in result or "datarows" not in result:
+            error = result.get("error") if isinstance(result, dict) else result
+            if isinstance(error, dict):
+                error = f"{error.get('type')}: {error.get('reason')}: {error.get('details')}"
+            raise RuntimeError(" ".join(str(error).split()))
+        # Asked to explain a query, the current engine answers with its plan
+        # under "root"; the legacy engine with the search request it sends.
+        plan = self._request("POST", "/_plugins/_sql/_explain", body)
+        if not isinstance(plan, dict) or "root" not in plan:
+            raise RuntimeError("the query runs on the SQL plugin's legacy engine only")
+        return sorted({int(row[0]) for row in result["datarows"]})
+
+    def close(self) -> None:
+        pass
+
+
+def open_opensearch(url: str) -> OpenSearchSession:
+    """The fixtures loaded into the OpenSearch node at ``url``."""
+    return OpenSearchSession(url)

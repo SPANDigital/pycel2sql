@@ -115,18 +115,18 @@ def test_write_duration(d: OpenSearchDialect) -> None:
 
 
 def test_comprehension_forms(d: OpenSearchDialect) -> None:
-    w = StringIO()
-
-    def body() -> None:
-        d.write_unnest(w, write_to(w, "p.variants"))
-        w.write(" AS v WHERE v.sku = 'A'")
-
-    d.write_comprehension_exists(w, body)
-    assert w.getvalue() == "EXISTS (SELECT * FROM p.variants AS v WHERE v.sku = 'A')"
-
+    # No subquery over a list: EXISTS (SELECT * FROM parent.field AS x ...)
+    # runs on the plugin's legacy engine only.
+    assert d.exists_as_field_predicate()
     w = StringIO()
     with pytest.raises(UnsupportedDialectFeatureError):
+        d.write_comprehension_exists(w, write_to(w, "p.variants AS v WHERE v.sku = 'A'"))
+    with pytest.raises(UnsupportedDialectFeatureError):
         d.write_comprehension_not_exists(w, write_to(w, "p.variants AS v WHERE NOT (v.qty > 0)"))
+
+    w = StringIO()
+    d.write_nested_field(w, write_to(w, "p.variants.sku"), write_to(w, "p.variants"))
+    assert w.getvalue() == "nested(p.variants.sku, p.variants)"
 
     w = StringIO()
     d.write_comprehension_element(w, "v")
@@ -138,13 +138,13 @@ def test_json_access_is_dot_path(d: OpenSearchDialect) -> None:
     d.write_json_field_access(w, write_to(w, "p.metadata"), "brand", True)
     assert w.getvalue() == "p.metadata.brand"
 
+    # A JSON null is not indexed, so has() cannot tell a null key from a
+    # missing one.
     w = StringIO()
-    d.write_json_existence(w, False, "brand", write_to(w, "p.metadata"))
-    assert w.getvalue() == "p.metadata.brand IS NOT NULL"
-
-    w = StringIO()
-    d.write_json_path_existence(w, False, write_to(w, "p.metadata"), ["specs", "color"])
-    assert w.getvalue() == "p.metadata.specs.color IS NOT NULL"
+    with pytest.raises(UnsupportedDialectFeatureError):
+        d.write_json_existence(w, False, "brand", write_to(w, "p.metadata"))
+    with pytest.raises(UnsupportedDialectFeatureError):
+        d.write_json_path_existence(w, False, write_to(w, "p.metadata"), ["specs", "color"])
 
     w = StringIO()
     with pytest.raises(InvalidFieldNameError):
@@ -167,6 +167,7 @@ def test_unsupported_features(d: OpenSearchDialect) -> None:
         lambda: d.write_nested_json_array_membership(w, noop, noop),
         lambda: d.write_list_concat(w, noop, noop),
         lambda: d.write_format(w, "%s", [noop]),
+        lambda: d.write_string_length(w, noop),
     ]
     for call in calls:
         with pytest.raises(UnsupportedDialectFeatureError):
@@ -181,9 +182,12 @@ def test_capabilities(d: OpenSearchDialect) -> None:
     assert d.max_identifier_length() == 0
 
 
-def test_regex_pass_through(d: OpenSearchDialect) -> None:
-    assert convert_re2_to_opensearch(r"(?i)^user_\d+$") == (r"(?i)^user_\d+$", False)
-    assert d.convert_regex(r"(?i)^user_\d+$") == (r"(?i)^user_\d+$", False)
+def test_regex_matches_any_part(d: OpenSearchDialect) -> None:
+    # REGEXP matches the whole string, so the pattern is wrapped; the (?i)
+    # flag stays inline.
+    wrapped = r"[\s\S]*(?:(?i)^user_\d+$)[\s\S]*"
+    assert convert_re2_to_opensearch(r"(?i)^user_\d+$") == (wrapped, False)
+    assert d.convert_regex(r"(?i)^user_\d+$") == (wrapped, False)
     with pytest.raises(InvalidRegexPatternError):
         d.convert_regex("(a+)+b")
 
@@ -191,11 +195,37 @@ def test_regex_pass_through(d: OpenSearchDialect) -> None:
     d.write_regex_match(w, write_to(w, "name"), "it's", False)
     assert w.getvalue() == "(name REGEXP 'it''s') = 1"
 
+    w = StringIO()
+    d.write_negated_regex_match(w, write_to(w, "name"), "a", False)
+    assert w.getvalue() == "(name REGEXP 'a') != 1"
+
+    w = StringIO()
+    d.write_regex_match_expr(w, write_to(w, "name"), write_to(w, "pattern"))
+    assert w.getvalue() == r"(name REGEXP CONCAT('[\\s\\S]*(?:', pattern, ')[\\s\\S]*')) = 1"
+
 
 def test_write_boolean_field_predicate(d: OpenSearchDialect) -> None:
     w = StringIO()
     d.write_boolean_field_predicate(w, write_to(w, "p.active"))
     assert w.getvalue() == "p.active = true"
+
+
+@pytest.mark.parametrize(
+    ("value", "is_not", "want"),
+    [
+        (True, False, "x = true"),
+        (False, False, "x = false"),
+        (True, True, "NOT x = true"),
+        (False, True, "NOT x = false"),
+    ],
+)
+def test_write_bool_comparison(
+    d: OpenSearchDialect, value: bool, is_not: bool, want: str
+) -> None:
+    # IS TRUE, IS NOT TRUE and IS FALSE run on the legacy engine only.
+    w = StringIO()
+    d.write_bool_comparison(w, write_to(w, "x"), value, is_not=is_not)
+    assert w.getvalue() == want
 
 
 def test_validate_field_name(d: OpenSearchDialect) -> None:
@@ -259,20 +289,23 @@ PRODUCTS = {
     ("cel", "want"),
     [
         ("adult", "adult = true"),
-        ("!adult", "NOT adult = true"),
+        ("!adult", "adult = false"),
         ("adult && age > 20", "adult = true AND age > 20"),
         ("age > 20 || adult", "age > 20 OR adult = true"),
         ("adult ? 1 : 2", "CASE WHEN adult = true THEN 1 ELSE 2 END"),
-        ("adult == true", "adult IS TRUE"),
+        ("adult == true", "adult = true"),
+        ("adult != true", "NOT adult = true"),
+        ("false == adult", "adult = false"),
         ("int(adult) == 1", "CAST(adult AS LONG) = 1"),
         ("string(adult) == 'true'", "CAST(adult AS STRING) = 'true'"),
         ('name in ["a", "b"]', "name IN ('a', 'b')"),
-        ('name.matches("^a+$")', "(name REGEXP '^a+$') = 1"),
-        ('name.startsWith("5_")', "name LIKE '5\\\\_%'"),
+        ('name.matches("^a+$")', r"(name REGEXP '[\\s\\S]*(?:^a+$)[\\s\\S]*') = 1"),
+        ('name.startsWith("5_")', "LOCATE('5_', name) = 1"),
+        ('name.endsWith("%")', "LOCATE(REVERSE('%'), REVERSE(name)) = 1"),
         ('name + "!" == "a!"', "CONCAT(name, '!') = 'a!'"),
-        ('string_list.exists(x, x == "a")', "EXISTS (SELECT * FROM string_list AS x WHERE x = 'a')"),
-        ('!string_list.exists(x, x == "a")', "NOT EXISTS (SELECT * FROM string_list AS x WHERE x = 'a')"),
-        ("[17, 45].exists(a, a == age)", "EXISTS (SELECT * FROM (17, 45) AS a WHERE a = age)"),
+        ('string_list.exists(x, x == "a")', "string_list = 'a'"),
+        ('!string_list.exists(x, x == "a")', "NOT string_list = 'a'"),
+        ("[17, 45].exists(a, a == age)", "(17 = age OR 45 = age)"),
         ("user == 1", "user = 1"),
     ],
 )
@@ -284,16 +317,10 @@ def test_convert(cel: str, want: str) -> None:
     ("cel", "want"),
     [
         ("p.active", "p.active = true"),
-        ("!p.active", "NOT p.active = true"),
+        ("!p.active", "p.active = false"),
         ("p.dims.rotated && p.dims.width > 1.0", "p.dims.rotated = true AND p.dims.width > 1.0"),
-        (
-            "p.variants.exists(v, v.in_stock)",
-            "EXISTS (SELECT * FROM p.variants AS v WHERE v.in_stock = true)",
-        ),
-        (
-            'p.variants.exists(v, v.sku == "A" && !v.in_stock)',
-            "EXISTS (SELECT * FROM p.variants AS v WHERE v.sku = 'A' AND NOT v.in_stock = true)",
-        ),
+        ("!p.dims.rotated", "p.dims.rotated = false"),
+        ('p.variants.exists(v, v.sku == "A")', "nested(p.variants.sku, p.variants) = 'A'"),
     ],
 )
 def test_boolean_columns_in_objects_and_nested(cel: str, want: str) -> None:
@@ -315,11 +342,128 @@ def test_boolean_columns_in_objects_and_nested(cel: str, want: str) -> None:
         "name in string_list",
         'b"ab" == b"ab"',
         'created_at.getHours("Asia/Tokyo") == 1',
+        # LENGTH counts bytes, and there is no CHAR_LENGTH.
+        "size(name) == 3",
+        'name.lastIndexOf("a") == 1',
+        # Only exists(), in three shapes.
+        'string_list.exists(x, x != "a")',
+        "string_list.exists(x, x == name)",
+        'string_list.exists(x, x > "a" && x < "c")',
+        'string_list.exists(x, x.startsWith("a"))',
+        'string_list.exists(x, string_list.exists(y, y == "a"))',
+        '[1, 2].exists(x, string_list.exists(y, y == "a"))',
+        '!["a"].exists(x, x == name)',
+        "[].exists(x, x == age)",
+        "p.variants.exists(v, v.in_stock)",
+        'p.variants.exists(v, v.sku == "A" && !v.in_stock)',
+        # Operands of ! with no negated form.
+        "!(adult ? true : false)",
+        "!(age in string_list)",
+        "!(name in [])",
+        "!has(p.dims)",
     ],
 )
 def test_unsupported_conversions(cel: str) -> None:
     with pytest.raises(UnsupportedDialectFeatureError):
-        convert(cel, dialect=OpenSearchDialect(), schemas=PEOPLE)
+        convert(cel, dialect=OpenSearchDialect(), schemas={**PEOPLE, **PRODUCTS})
+
+
+# NOT is a must_not query on OpenSearch, which selects a document whose field
+# is missing, so the negation is pushed down to the leaves (conformance
+# SPEC.md, "OpenSearch", "Negation").
+@pytest.mark.parametrize(
+    ("cel", "want"),
+    [
+        ('!(name == "a")', "name != 'a'"),
+        ("!(age < 20)", "age >= 20"),
+        ("!(age <= 20)", "age > 20"),
+        ("!(age > 20)", "age <= 20"),
+        ("!(age >= 20)", "age < 20"),
+        ("!(name != null)", "name IS NULL"),
+        ("!(name == null)", "name IS NOT NULL"),
+        ("!(adult == true)", "NOT adult = true"),
+        ("!(adult != false)", "adult = false"),
+        ("!!adult", "adult = true"),
+        ('!!(name == "a" || adult)', "(name = 'a' OR adult = true)"),
+        ('!(name == "a" && age > 20)', "name != 'a' OR age <= 20"),
+        ('!(name == "a" || age > 20)', "name != 'a' AND age <= 20"),
+        # A disjunction that is an operand of AND is parenthesized.
+        ('adult && !(name == "a" && age > 20)', "adult = true AND (name != 'a' OR age <= 20)"),
+        ('!(name == "a" && age > 20) && adult', "(name != 'a' OR age <= 20) AND adult = true"),
+        ('!((name == "a" && age > 20) || adult)', "(name != 'a' OR age <= 20) AND adult = false"),
+        ('!(name in ["a", "b"])', "name != 'a' AND name != 'b'"),
+        ('!name.contains("a")', "LOCATE('a', name) <= 0"),
+        ('!name.startsWith("a")', "LOCATE('a', name) != 1"),
+        ('!name.endsWith("a")', "LOCATE(REVERSE('a'), REVERSE(name)) != 1"),
+        ('!name.matches("a")', r"(name REGEXP '[\\s\\S]*(?:a)[\\s\\S]*') != 1"),
+        ('!matches(name, "a")', r"(name REGEXP '[\\s\\S]*(?:a)[\\s\\S]*') != 1"),
+        ("!name.matches(pattern)",
+         r"(name REGEXP CONCAT('[\\s\\S]*(?:', pattern, ')[\\s\\S]*')) != 1"),
+        ('!string_list.exists(x, x == "a") || adult', "NOT string_list = 'a' OR adult = true"),
+    ],
+)
+def test_negation_pushed_down(cel: str, want: str) -> None:
+    assert convert(cel, dialect=OpenSearchDialect(), schemas=PEOPLE) == want
+
+
+@pytest.mark.parametrize(
+    ("cel", "want"),
+    [
+        # The list is written on the left; a comparison with the element on
+        # the right is mirrored.
+        ('string_list.exists(x, "b" < x)', "string_list > 'b'"),
+        ("string_list.exists(x, (x >= 'b'))", "string_list >= 'b'"),
+        ('["a", "b"].exists(x, name.startsWith(x) || name == x)',
+         "(LOCATE('a', name) = 1 OR name = 'a' OR LOCATE('b', name) = 1 OR name = 'b')"),
+        ("[age, 1].exists(x, x > 2)", "((age) > 2 OR 1 > 2)"),
+        ("[-1, 2.5].exists(x, x < age)", "(-1 < age OR 2.5 < age)"),
+    ],
+)
+def test_exists_shapes(cel: str, want: str) -> None:
+    assert convert(cel, dialect=OpenSearchDialect(), schemas=PEOPLE) == want
+
+
+def test_exists_parameterized() -> None:
+    result = convert_parameterized(
+        'string_list.exists(x, x == "a")', dialect=OpenSearchDialect(), schemas=PEOPLE
+    )
+    assert result.sql == "string_list = ?"
+    assert result.parameters == ["a"]
+
+
+@pytest.mark.parametrize(
+    ("cel", "want"),
+    [
+        # Unary minus of anything but a number literal is 0 - x, in
+        # parentheses as an operand of arithmetic.
+        ("-age < -1", "0 - age < -1"),
+        ("10 - -age > 1", "10 - (0 - age) > 1"),
+        ("-age * 2 < 1", "(0 - age) * 2 < 1"),
+        ("--age == 1", "0 - (0 - age) = 1"),
+        # A date and an interval: DATE_ADD/DATE_SUB, as for a timestamp.
+        ('date("2024-01-01") - interval(1, DAY) > birthday',
+         "DATE_SUB(DATE('2024-01-01'), INTERVAL 1 DAY) > birthday"),
+        # SUBSTRING takes INTEGER positions.
+        ("name.substring(age) == 'a'", "SUBSTRING(name, CAST(age AS INT) + 1) = 'a'"),
+        ("name.charAt(age) == 'a'", "SUBSTRING(name, CAST(age AS INT) + 1, 1) = 'a'"),
+    ],
+)
+def test_arithmetic_and_strings(cel: str, want: str) -> None:
+    assert convert(cel, dialect=OpenSearchDialect(), schemas=PEOPLE) == want
+
+
+@pytest.mark.parametrize(
+    ("cel", "want"),
+    [
+        ("!(a && b)", "NOT (a AND b)"),
+        ('!name.startsWith("a")', r"NOT name LIKE 'a%' ESCAPE E'\\'"),
+        ("adult == true", "adult IS TRUE"),
+        ("-age < 1", "-age < 1"),
+        ('string_list.exists(x, x == "a")', "EXISTS (SELECT 1 FROM UNNEST(string_list) AS x WHERE x = 'a')"),
+    ],
+)
+def test_other_dialects_unchanged(cel: str, want: str) -> None:
+    assert convert(cel, dialect=get_dialect("postgresql"), schemas=PEOPLE) == want
 
 
 @pytest.mark.parametrize("cel", ["match == 1", "p.timestamp == 1", "select == 1"])

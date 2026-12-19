@@ -125,13 +125,17 @@ class TestEndToEndConversion:
         [
             (
                 'p.dims.width > 10.0 && p.variants.exists(v, v.sku == "A")',
-                "p.dims.width > 10.0 AND EXISTS (SELECT * FROM p.variants AS v WHERE v.sku = 'A')",
+                "p.dims.width > 10.0 AND nested(p.variants.sku, p.variants) = 'A'",
             ),
+            # A typed field of a nested document is no JSON number.
+            ("p.variants.exists(v, 0 < v.qty)", "nested(p.variants.qty, p.variants) > 0"),
             (
-                'p.variants.exists(v, v.qty > 0 && v.attrs.color == "red")',
-                "EXISTS (SELECT * FROM p.variants AS v WHERE v.qty > 0 AND v.attrs.color = 'red')",
+                'p.variants.exists(v, v.attrs.color == "red")',
+                "nested(p.variants.attrs.color, p.variants) = 'red'",
             ),
-            ("!p.active || p.stock == 0", "NOT p.active = true OR p.stock = 0"),
+            # A keyword field may hold several values.
+            ('p.name.exists(n, n == "a")', "p.name = 'a'"),
+            ("!p.active || p.stock == 0", "p.active = false OR p.stock = 0"),
             (
                 'p.name in ["a", "b"] && p.created_at < timestamp("2024-06-01T00:00:00Z")',
                 "p.name IN ('a', 'b') AND p.created_at < CAST('2024-06-01T00:00:00Z' AS TIMESTAMP)",
@@ -143,10 +147,23 @@ class TestEndToEndConversion:
     def test_convert(self, cel: str, want: str) -> None:
         assert convert(cel, dialect=OpenSearchDialect(), schemas=self.SCHEMAS) == want
 
-    def test_all_is_rejected(self) -> None:
+    @pytest.mark.parametrize(
+        "cel",
+        [
+            "p.variants.all(v, v.qty > 0)",
+            # Two comparisons may each match a different nested document.
+            'p.variants.exists(v, v.qty > 0 && v.attrs.color == "red")',
+            "!p.variants.exists(v, v.qty > 0)",
+            # Elements of a nested field are objects, a keyword's are strings.
+            'p.variants.exists(v, v == "a")',
+            'p.name.exists(n, n.first == "a")',
+            # An object field is not a list.
+            "p.dims.exists(d, d.width > 1.0)",
+        ],
+    )
+    def test_rejected(self, cel: str) -> None:
         with pytest.raises(UnsupportedDialectFeatureError):
-            convert("p.variants.all(v, v.qty > 0)", dialect=OpenSearchDialect(),
-                    schemas=self.SCHEMAS)
+            convert(cel, dialect=OpenSearchDialect(), schemas=self.SCHEMAS)
 
 
 # ---------------------------------------------------------------------------
