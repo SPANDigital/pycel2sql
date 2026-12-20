@@ -353,13 +353,11 @@ def test_boolean_columns_in_objects_and_nested(cel: str, want: str) -> None:
         'string_list.exists(x, string_list.exists(y, y == "a"))',
         '[1, 2].exists(x, string_list.exists(y, y == "a"))',
         '!["a"].exists(x, x == name)',
-        "[].exists(x, x == age)",
         "p.variants.exists(v, v.in_stock)",
         'p.variants.exists(v, v.sku == "A" && !v.in_stock)',
         # Operands of ! with no negated form.
         "!(adult ? true : false)",
         "!(age in string_list)",
-        "!(name in [])",
         "!has(p.dims)",
     ],
 )
@@ -384,7 +382,11 @@ def test_unsupported_conversions(cel: str) -> None:
         ("!(adult == true)", "NOT adult = true"),
         ("!(adult != false)", "adult = false"),
         ("!!adult", "adult = true"),
-        ('!!(name == "a" || adult)', "(name = 'a' OR adult = true)"),
+        # NOT NOT a is a, without parentheses unless a disjunction is an
+        # operand of AND.
+        ('!!(name == "a" || adult)', "name = 'a' OR adult = true"),
+        ('!!(name == "a" || adult) && age > 1', "(name = 'a' OR adult = true) AND age > 1"),
+        ('!!(name == "a" && adult) && age > 1', "name = 'a' AND adult = true AND age > 1"),
         ('!(name == "a" && age > 20)', "name != 'a' OR age <= 20"),
         ('!(name == "a" || age > 20)', "name != 'a' AND age <= 20"),
         # A disjunction that is an operand of AND is parenthesized.
@@ -403,6 +405,32 @@ def test_unsupported_conversions(cel: str) -> None:
     ],
 )
 def test_negation_pushed_down(cel: str, want: str) -> None:
+    assert convert(cel, dialect=OpenSearchDialect(), schemas=PEOPLE) == want
+
+
+# The plugin drops a boolean literal that is a condition, so a constant
+# condition is 1 = 0 or 1 = 1 (conformance SPEC.md, "OpenSearch", "Constant
+# conditions", and "Empty lists").
+@pytest.mark.parametrize(
+    ("cel", "want"),
+    [
+        ("true", "1 = 1"),
+        ("false", "1 = 0"),
+        ("!true", "1 = 0"),
+        ("!!false", "1 = 0"),
+        ("(false) || age > 1", "1 = 0 OR age > 1"),
+        ("!(age > 1 && true)", "age <= 1 OR 1 = 0"),
+        ("adult ? true : age > 1", "CASE WHEN adult = true THEN TRUE ELSE age > 1 END"),
+        ("age in []", "1 = 0"),
+        ("!(age in [])", "1 = 1"),
+        ("[].exists(x, x == age)", "1 = 0"),
+        ("![].exists(x, x == age)", "1 = 1"),
+        ("[].all(x, x == age) && age > 1", "1 = 1 AND age > 1"),
+        # A literal that is an operand of a comparison is not a condition.
+        ("adult == true", "adult = true"),
+    ],
+)
+def test_constant_conditions(cel: str, want: str) -> None:
     assert convert(cel, dialect=OpenSearchDialect(), schemas=PEOPLE) == want
 
 

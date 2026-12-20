@@ -155,6 +155,26 @@ class MySQLDialect(Dialect):
         write_array()
         w.write(")")
 
+    def write_json_value_membership(
+        self, w: StringIO, write_elem: WriteFunc, write_array: WriteFunc
+    ) -> None:
+        # JSON_ARRAY(NULL) is [null], which overlaps no list of strings, so the
+        # JSON_OVERLAPS form is false for a missing key, where CEL fails; and
+        # its NOT is true. MEMBER OF is NULL for a NULL value.
+        write_elem()
+        w.write(" MEMBER OF(")
+        write_array()
+        w.write(")")
+
+    def write_json_value_in_json_array(
+        self,
+        w: StringIO,
+        json_func: str | None,
+        write_elem: WriteFunc,
+        write_array: WriteFunc,
+    ) -> None:
+        self.write_json_value_membership(w, write_elem, write_array)
+
     # --- Type Casting ---
 
     def write_bool_to_string_cast(

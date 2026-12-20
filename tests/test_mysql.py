@@ -51,6 +51,32 @@ class TestMySQLArrays:
         result = convert("x in [1, 2, 3]", dialect=d)
         assert result == "JSON_OVERLAPS(JSON_ARRAY(x), JSON_ARRAY(1, 2, 3))"
 
+    # A JSON value in a list is v MEMBER OF(list), NULL for a missing key, so
+    # that its negation selects nothing either; JSON_OVERLAPS(JSON_ARRAY(v), ...)
+    # is false there (conformance SPEC.md, "A JSON value in a list"). The suite
+    # covers a JSON column field in a literal list.
+    @pytest.mark.parametrize(
+        ("cel", "want"),
+        [
+            ("t.page.title in t.tags", "t.page->>'$.title' MEMBER OF(t.tags)"),
+            ("!(t.page.title in t.page.labels)",
+             "NOT (t.page->>'$.title' MEMBER OF(t.page->'$.labels'))"),
+            ('ctx.k in ["a"]', "ctx->>'$.k' MEMBER OF(JSON_ARRAY('a'))"),
+            ("ctx.k in ctx.list", "ctx->>'$.k' MEMBER OF(ctx->'$.list')"),
+            # A column keeps JSON_OVERLAPS, also in a JSON array.
+            ("t.name in t.page.labels", "JSON_OVERLAPS(JSON_ARRAY(t.name), t.page->'$.labels')"),
+        ],
+    )
+    def test_json_value_membership(self, d, cel, want):
+        schemas = {
+            "t": Schema([
+                FieldSchema("name"),
+                FieldSchema("tags", repeated=True),
+                FieldSchema("page", "json", is_json=True),
+            ])
+        }
+        assert convert(cel, dialect=d, schemas=schemas, json_variables=["ctx"]) == want
+
     def test_array_index_const(self, d):
         schemas = {"t": Schema([FieldSchema("arr", repeated=True)])}
         result = convert("t.arr[0]", dialect=d, schemas=schemas)
