@@ -26,9 +26,10 @@
 # match. (Every entry the v0.4.0 sync added has since been fixed and removed, and so has every
 # entry the v0.5.0 sync added except the BigQuery COALESCE of
 # json/json_int_compared_with_expression, and every entry the v0.6.0,
-# v0.7.0, v0.8.0, v0.10.0, v0.11.0 and v0.12.1 syncs added. The OpenSearch
-# units of v0.11.0 and v0.12.1 were checked by execution on OpenSearch 3.5.0
-# with the suite's fixtures/opensearch, on the SQL plugin's current engine.)
+# v0.7.0, v0.8.0, v0.10.0, v0.11.0, v0.12.1 and v0.13.0 syncs added. The
+# OpenSearch units of v0.11.0, v0.12.1 and v0.13.0 were checked by execution on
+# OpenSearch 3.5.0 with the suite's fixtures/opensearch, on the SQL plugin's
+# current engine.)
 # "Rows match" means the SQL this library generates selected
 # the ids the case lists on each of those versions, and "values match" that
 # SELECT id, (<generated SQL>) and SELECT id, (<suite SQL>) gave the same value
@@ -85,4 +86,3 @@
     Text only. birthday + INTERVAL (1) MONTH > DATE('2000-01-01') is emitted where the suite
     expects INTERVAL 1 MONTH without parentheses. Rows and values match on DuckDB 1.4.4, 1.4.5,
     1.5.6 and 2.0.0.
-

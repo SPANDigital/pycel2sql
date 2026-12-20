@@ -56,36 +56,50 @@ class TestDynListOfObjects:
     @pytest.mark.parametrize(
         ("dialect", "expected"),
         [
+            # all() over a list read from a JSON key is guarded, over a list of
+            # objects is FALSE NOT IN (SELECT pred ...), and == of a field
+            # there tests for JSON null (conformance SPEC.md, "Missing keys and
+            # JSON null").
             (
                 PG,
-                "NOT EXISTS (SELECT 1 FROM jsonb_array_elements(t.meta->'variants') AS v"
-                " WHERE NOT (v->>'color' = 'red'))",
+                "CASE WHEN t.meta->'variants' IS NOT NULL THEN FALSE NOT IN (SELECT CASE WHEN"
+                " jsonb_typeof(v->'color') = 'null' THEN FALSE ELSE v->>'color' = 'red' END"
+                " FROM jsonb_array_elements(t.meta->'variants') AS v) END",
             ),
             (
                 MY,
-                "(SELECT COUNT(*) FROM JSON_TABLE(t.meta->>'$.variants', '$[*]'"
-                " COLUMNS(value JSON PATH '$')) AS v WHERE NOT (v.value->>'$.color' = 'red')) = 0",
+                "CASE WHEN t.meta->'$.variants' IS NOT NULL THEN FALSE NOT IN (SELECT CASE WHEN"
+                " JSON_TYPE(v.value->'$.color') = 'NULL' THEN FALSE ELSE v.value->>'$.color'"
+                " = 'red' END FROM JSON_TABLE(t.meta->>'$.variants', '$[*]'"
+                " COLUMNS(value JSON PATH '$')) AS v) END",
             ),
             (
                 SQ,
-                "NOT EXISTS (SELECT 1 FROM json_each(json_extract(t.meta, '$.variants')) AS v"
-                " WHERE NOT (json_extract(v.value, '$.color') = 'red'))",
+                "CASE WHEN json_extract(t.meta, '$.variants') IS NOT NULL THEN FALSE NOT IN"
+                " (SELECT CASE WHEN json_type(v.value, '$.color') = 'null' THEN FALSE ELSE"
+                " json_extract(v.value, '$.color') = 'red' END FROM"
+                " json_each(json_extract(t.meta, '$.variants')) AS v) END",
             ),
             (
                 DU,
-                "NOT EXISTS (SELECT 1 FROM UNNEST(CAST(t.meta->'variants' AS JSON[])) AS _t(v)"
-                " WHERE NOT (v->>'color' = 'red'))",
+                "CASE WHEN (t.meta->'variants') IS NOT NULL THEN FALSE NOT IN (SELECT CASE WHEN"
+                " json_type(v->'color') = 'NULL' THEN FALSE ELSE (v->>'color') = 'red' END"
+                " FROM UNNEST(CAST(t.meta->'variants' AS JSON[])) AS _t(v)) END",
             ),
             (
                 BQ,
-                "NOT EXISTS (SELECT 1 FROM UNNEST(JSON_QUERY_ARRAY(JSON_QUERY(t.meta,"
-                " '$.variants'))) AS v WHERE NOT (JSON_VALUE(v, '$.color') = 'red'))",
+                "CASE WHEN JSON_QUERY(t.meta, '$.variants') IS NOT NULL THEN FALSE NOT IN"
+                " (SELECT CASE WHEN JSON_TYPE(JSON_QUERY(v, '$.color')) = 'null' THEN FALSE"
+                " ELSE JSON_VALUE(v, '$.color') = 'red' END FROM"
+                " UNNEST(JSON_QUERY_ARRAY(JSON_QUERY(t.meta, '$.variants'))) AS v) END",
             ),
             (
                 SP,
-                "NOT EXISTS (SELECT 1 FROM EXPLODE(from_json(get_json_object(t.meta,"
-                " '$.variants'), 'ARRAY<STRING>')) AS v"
-                " WHERE NOT (get_json_object(v, '$.color') = 'red'))",
+                "CASE WHEN get_json_object(t.meta, '$.variants') IS NOT NULL THEN FALSE NOT IN"
+                " (SELECT CASE WHEN is_variant_null(variant_get(parse_json(v), '$.color'))"
+                " THEN FALSE ELSE get_json_object(v, '$.color') = 'red' END FROM"
+                " EXPLODE(from_json(get_json_object(t.meta, '$.variants'), 'ARRAY<STRING>'))"
+                " AS v) END",
             ),
         ],
     )
@@ -202,9 +216,11 @@ class TestDuckDBComprehensionConditionIsWhole:
         )
 
     def test_all_like(self):
+        # all() over a list of objects selects its predicate, which is then a
+        # value, not a whole condition: the access is parenthesized.
         assert _convert('t.items.all(i, i.name.startsWith("a"))', DU) == (
-            "NOT EXISTS (SELECT 1 FROM UNNEST(CAST(t.items AS JSON[])) AS _t(i)"
-            " WHERE NOT (i->>'name' LIKE 'a%' ESCAPE '\\'))"
+            "FALSE NOT IN (SELECT (i->>'name') LIKE 'a%' ESCAPE '\\'"
+            " FROM UNNEST(CAST(t.items AS JSON[])) AS _t(i))"
         )
 
     def test_compound_condition_keeps_parentheses(self):

@@ -459,6 +459,48 @@ class Dialect(ABC):
         self.write_json_path(w, write_base, keys)
         w.write(" IS NOT NULL")
 
+    def write_json_null_test(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], is_jsonb: bool
+    ) -> None:
+        """A condition that is true where the value at ``keys`` (at least one)
+        inside the JSON value ``write_base`` is JSON null, and NULL where the
+        key is missing (conformance SPEC.md, "Missing keys and JSON null"):
+        PostgreSQL ``jsonb_typeof(x->'k') = 'null'`` (``json_typeof`` where
+        not ``is_jsonb``). The converter writes ``CASE WHEN <test> THEN ...
+        ELSE <comparison> END`` around ``==`` of a ``dyn`` JSON value away from
+        the top of the condition and around its ``!=``, as SQL gives NULL for
+        a JSON null where CEL compares ``null``.
+
+        Default: raise ``UnsupportedDialectFeatureError`` (OpenSearch, which
+        does not index a JSON null).
+        """
+        raise UnsupportedDialectFeatureError(
+            "comparing a JSON value that may be null is not supported by this dialect",
+            f"{type(self).__name__} has no test for a JSON null",
+        )
+
+    def any_of_subquery_needs_truth_test(self) -> bool:
+        """Whether ``TRUE IN (SELECT p FROM <JSON elements>)`` and ``FALSE NOT
+        IN (...)`` (``exists()`` and ``all()`` over a list of objects) are
+        written ``(<form>) = TRUE`` where the NOTs above them fold away and
+        leave a test of rows the subquery matches.
+
+        MySQL 8.0 and 8.4 turn such a test into a semijoin and lose the
+        correlation to ``JSON_TABLE``, selecting nothing: ``TRUE IN (...)``
+        and ``NOT (FALSE NOT IN (...))`` select no row, where ``(TRUE IN
+        (...)) = TRUE`` and ``NOT ((FALSE NOT IN (...)) = TRUE)`` select the
+        right ones. Default: False."""
+        return False
+
+    def json_array_membership_is_null_safe(self) -> bool:
+        """Whether membership in a list held in JSON is NULL when the list,
+        or the JSON value sought, is NULL (MySQL ``JSON_OVERLAPS`` and ``MEMBER
+        OF``, Spark ``array_contains``). Where it is not, the converter guards
+        membership in a list read from a JSON key away from the top of the
+        condition (conformance SPEC.md, "Missing keys and JSON null").
+        Default: False."""
+        return False
+
     @abstractmethod
     def write_json_array_elements(
         self, w: StringIO, is_jsonb: bool, as_text: bool, write_expr: WriteFunc

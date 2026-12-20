@@ -223,9 +223,23 @@ class SQLiteDialect(Dialect):
         w.write(")")
 
     def write_json_array_length(self, w: StringIO, write_expr: WriteFunc) -> None:
-        w.write("COALESCE(json_array_length(")
+        # The length of an empty JSON array is 0; a missing list stays NULL.
+        w.write("json_array_length(")
         write_expr()
-        w.write("), 0)")
+        w.write(")")
+
+    def write_json_null_test(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], is_jsonb: bool
+    ) -> None:
+        # The outermost json_extract of the read becomes json_type, which is
+        # 'null' for a JSON null and SQL NULL for a missing key.
+        escaped = keys[-1].replace("'", "''")
+        w.write("json_type(")
+        if len(keys) > 1:
+            self.write_json_path_as_json(w, write_base, keys[:-1])
+        else:
+            write_base()
+        w.write(f", '$.{escaped}') = 'null'")
 
     def write_json_array_membership(
         self, w: StringIO, json_func: str, write_elem: WriteFunc, write_array: WriteFunc
