@@ -124,12 +124,14 @@ class TestJsonArrayColumn:
     @pytest.mark.parametrize(
         ("dialect", "expected"),
         [
-            (PG, "COALESCE(jsonb_array_length(t.jtags), 0) = 2"),
-            (MY, "COALESCE(JSON_LENGTH(t.jtags), 0) = 2"),
-            (SQ, "COALESCE(json_array_length(t.jtags), 0) = 2"),
-            (DU, "COALESCE(json_array_length(t.jtags), 0) = 2"),
+            # No COALESCE: an empty JSON array has length 0 (conformance
+            # SPEC.md, "Missing keys and JSON null").
+            (PG, "jsonb_array_length(t.jtags) = 2"),
+            (MY, "JSON_LENGTH(t.jtags) = 2"),
+            (SQ, "json_array_length(t.jtags) = 2"),
+            (DU, "json_array_length(t.jtags) = 2"),
             (BQ, "ARRAY_LENGTH(JSON_QUERY_ARRAY(t.jtags)) = 2"),
-            (SP, "COALESCE(size(from_json(t.jtags, 'ARRAY<STRING>')), 0) = 2"),
+            (SP, "size(from_json(t.jtags, 'ARRAY<STRING>')) = 2"),
         ],
     )
     def test_size(self, dialect, expected):

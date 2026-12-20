@@ -111,9 +111,11 @@ class TestJsonObjectElements:
         assert _convert('t.items.exists(i, i.sku.code == "A1")', dialect) == expected
 
     def test_all_json_column(self):
+        # all() over a list of objects reading a field of the element
+        # (conformance SPEC.md, "Missing keys and JSON null").
         assert _convert("t.parts.all(p, has(p.sku.code))", PG) == (
-            "NOT EXISTS (SELECT 1 FROM json_array_elements(t.parts) AS p"
-            " WHERE NOT (p->'sku'->'code' IS NOT NULL))"
+            "FALSE NOT IN (SELECT p->'sku'->'code' IS NOT NULL"
+            " FROM json_array_elements(t.parts) AS p)"
         )
 
     def test_spark_elements_stay_strings(self):

@@ -61,7 +61,14 @@ DOCS = [
     ("B", {"specs": {"color": "blue", "size": {"w": "2"}}, "brand": "Other"}, ["books"]),
     ("C", {"brand": "Acme"}, []),
 ]
-SCHEMAS = {"d": Schema([FieldSchema("doc", type="json", is_json=True), FieldSchema("tags", type="json", is_json=True)])}
+# The PostgreSQL table is jsonb, and declared so: the JSON null test of != is
+# jsonb_typeof there, and json_typeof does not take jsonb.
+SCHEMAS = {
+    "d": Schema([
+        FieldSchema("doc", type="json", is_json=True, is_jsonb=True),
+        FieldSchema("tags", type="json", is_json=True, is_jsonb=True),
+    ])
+}
 
 
 def _setup(conn: Any, db: str) -> None:

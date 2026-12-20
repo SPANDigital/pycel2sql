@@ -201,9 +201,17 @@ class PostgresDialect(Dialect):
         w.write(")")
 
     def write_json_array_length(self, w: StringIO, write_expr: WriteFunc) -> None:
-        w.write("COALESCE(jsonb_array_length(")
+        # The length of an empty JSON array is 0; a missing list stays NULL.
+        w.write("jsonb_array_length(")
         write_expr()
-        w.write("), 0)")
+        w.write(")")
+
+    def write_json_null_test(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], is_jsonb: bool
+    ) -> None:
+        w.write("jsonb_typeof(" if is_jsonb else "json_typeof(")
+        self.write_json_path_as_json(w, write_base, keys)
+        w.write(") = 'null'")
 
     def write_json_array_membership(
         self, w: StringIO, json_func: str, write_elem: WriteFunc, write_array: WriteFunc

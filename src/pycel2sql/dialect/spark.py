@@ -414,9 +414,25 @@ class SparkDialect(Dialect):
         w.write(", 'ARRAY<STRING>'))")
 
     def write_json_array_length(self, w: StringIO, write_expr: WriteFunc) -> None:
-        w.write("COALESCE(size(from_json(")
+        # size(NULL) is NULL with ANSI mode (the default from Spark 4.0), so a
+        # missing list is not 0.
+        w.write("size(from_json(")
         write_expr()
-        w.write(", 'ARRAY<STRING>')), 0)")
+        w.write(", 'ARRAY<STRING>'))")
+
+    def write_json_null_test(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], is_jsonb: bool
+    ) -> None:
+        # Spark 4.0 or later. True for a JSON null and false for a missing
+        # key, where the CASE takes the ELSE, which is NULL there.
+        path = ".".join(key.replace("'", "''") for key in keys)
+        w.write("is_variant_null(variant_get(parse_json(")
+        write_base()
+        w.write(f"), '$.{path}'))")
+
+    def json_array_membership_is_null_safe(self) -> bool:
+        # array_contains is NULL when the array or the value is NULL.
+        return True
 
     def write_json_array_membership(
         self, w: StringIO, json_func: str, write_elem: WriteFunc, write_array: WriteFunc

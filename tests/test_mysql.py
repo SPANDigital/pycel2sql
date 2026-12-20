@@ -59,8 +59,12 @@ class TestMySQLArrays:
         ("cel", "want"),
         [
             ("t.page.title in t.tags", "t.page->>'$.title' MEMBER OF(t.tags)"),
+            # Below NOT a field of a JSON column is tested for JSON null
+            # (conformance SPEC.md, "Missing keys and JSON null").
             ("!(t.page.title in t.page.labels)",
-             "NOT (t.page->>'$.title' MEMBER OF(t.page->'$.labels'))"),
+             "NOT (CASE WHEN JSON_TYPE(t.page->'$.title') = 'NULL' THEN FALSE"
+             " ELSE t.page->>'$.title' MEMBER OF(t.page->'$.labels') END)"),
+            ("!(ctx.k in ctx.list)", "NOT (ctx->>'$.k' MEMBER OF(ctx->'$.list'))"),
             ('ctx.k in ["a"]', "ctx->>'$.k' MEMBER OF(JSON_ARRAY('a'))"),
             ("ctx.k in ctx.list", "ctx->>'$.k' MEMBER OF(ctx->'$.list')"),
             # A column keeps JSON_OVERLAPS, also in a JSON array.

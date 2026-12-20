@@ -246,9 +246,18 @@ def _tree_is_list_literal(tree: Branch) -> bool:
 
 
 def _is_empty_list_literal(tree: Branch) -> bool:
-    """Whether ``tree`` is the list literal ``[]``."""
+    """Whether ``tree`` is the empty list: the literal ``[]``, or ``map()`` or
+    ``filter()`` of one (conformance SPEC.md, "Empty lists")."""
     node = _unwrap_to_data(tree, "list_lit")
-    return node is not None and not _children(node.children[0] if node.children else None)
+    if node is not None:
+        return not _children(node.children[0] if node.children else None)
+    call = _unwrap_to_data(tree, "member_dot_arg")
+    return (
+        call is not None
+        and len(call.children) == 3
+        and str(call.children[1]) in ("map", "filter")
+        and _is_empty_list_literal(call.children[0])
+    )
 
 
 # The value of a comprehension over an empty list, for the macros that give a
@@ -317,6 +326,21 @@ class Converter(Interpreter[Token, None]):
         self._whole_nodes: set[int] = set()
         # Nodes (by id) that are an operand of AND.
         self._and_operands: set[int] = set()
+        # Conditions (by id) at the top: nothing but AND and OR between them
+        # and the top of the WHERE clause, or of a comprehension subquery's
+        # WHERE (conformance SPEC.md, "Missing keys and JSON null"). There
+        # FALSE and NULL select the same rows; elsewhere a condition must be
+        # NULL exactly where CEL fails.
+        self._top_nodes: set[int] = set()
+        # Nodes (by id) that are the operand of NOT.
+        self._not_operands: set[int] = set()
+        # Conditions (by id) that are a conjunct of the WHERE clause, or of a
+        # comprehension subquery's WHERE, once the NOTs above them are pushed
+        # down (De Morgan): nothing but NOT, parentheses, AND below an even
+        # number of NOTs and OR below an odd one between them and the top. The
+        # value is the number of NOTs. See
+        # Dialect.any_of_subquery_needs_truth_test.
+        self._negations: dict[int, int] = {}
         self._started = False
         if self._validate_schema and not self._schemas:
             raise InvalidSchemaError(
@@ -373,6 +397,8 @@ class Converter(Interpreter[Token, None]):
             # the whole condition.
             self._started = True
             self._mark_whole(tree)
+            self._mark_top(tree)
+            self._mark_conjunct(tree, 0)
             constant = self._constant_condition(tree)
             if constant is not None:
                 self._dialect.write_constant_condition(self._w, constant)
@@ -382,6 +408,29 @@ class Converter(Interpreter[Token, None]):
                 self._dialect.write_boolean_field_predicate(self._w, lambda: visit(tree))
                 return None
         return super().visit(tree)
+
+    def _mark_top(self, tree: Branch) -> None:
+        """Record the condition ``tree`` as one at the top (see ``_top_nodes``)."""
+        self._top_nodes.add(id(self._unwrap_precedence(tree)))
+
+    def _mark_conjunct(self, tree: Branch, negations: int) -> None:
+        """Record the whole condition ``tree`` in ``_negations``, below
+        ``negations`` NOTs."""
+        self._negations[id(self._unwrap_precedence(tree))] = negations
+
+    def _propagate_negations(
+        self, parent: Branch, child: Branch, *, negate: bool = False, parity: int | None = None
+    ) -> None:
+        """Record ``child`` in ``_negations`` where ``parent`` is, with one more
+        NOT if ``negate``; with ``parity``, only where the parent's count of
+        NOTs is even (0) or odd (1)."""
+        count = self._negations.get(id(self._unwrap_precedence(parent)))
+        if count is not None and (parity is None or count % 2 == parity):
+            self._negations[id(self._unwrap_precedence(child))] = count + int(negate)
+
+    def _is_top(self, tree: Branch) -> bool:
+        """Whether the condition ``tree`` is at the top (see ``_top_nodes``)."""
+        return id(self._unwrap_precedence(tree)) in self._top_nodes
 
     def _mark_whole(self, tree: Branch) -> None:
         """Record the node that ``tree`` consists of, below its wrappers, as
@@ -417,6 +466,11 @@ class Converter(Interpreter[Token, None]):
     def conditionalor(self, tree: TreeT) -> None:
         children = tree.children
         if len(children) == 2:
+            if id(tree) in self._top_nodes:
+                self._mark_top(children[0])
+                self._mark_top(children[1])
+            self._propagate_negations(tree, children[0], parity=1)
+            self._propagate_negations(tree, children[1], parity=1)
             self._visit_predicate(children[0])
             self._w.write(" OR ")
             self._visit_predicate(children[1])
@@ -434,6 +488,11 @@ class Converter(Interpreter[Token, None]):
             # An operand of AND: a disjunction that a pushed-down negation
             # gives there is parenthesized (see _visit_negated).
             self._and_operands.update(id(self._unwrap_precedence(c)) for c in children)
+            if id(tree) in self._top_nodes:
+                self._mark_top(children[0])
+                self._mark_top(children[1])
+            self._propagate_negations(tree, children[0], parity=0)
+            self._propagate_negations(tree, children[1], parity=0)
             self._visit_predicate(children[0])
             self._w.write(" AND ")
             self._visit_predicate(children[1])
@@ -481,13 +540,18 @@ class Converter(Interpreter[Token, None]):
         # Nothing precedes the operand written first when the comparison is
         # the whole condition or the whole of a parenthesized group.
         whole = id(tree) in self._whole_nodes
+        # A negation pushed down to this comparison puts it below NOT.
+        top = not negated and id(tree) in self._top_nodes
 
         # Check for IN operator
         if op_name == "relation_in":
-            if negated:
-                self._write_negated_in(lhs, rhs)
-            else:
-                self._visit_in(lhs, rhs, whole=whole)
+            if self._is_json_text_access(lhs) and not top:
+                # x in list is false for a JSON null x.
+                self._write_json_null_guarded(
+                    lhs, False, lambda: self._write_relation_in(lhs, rhs, negated, whole, top)
+                )
+                return
+            self._write_relation_in(lhs, rhs, negated, whole, top)
             return
         if negated:
             inverse = _INVERSE_RELATIONS.get(op_name)
@@ -538,6 +602,54 @@ class Converter(Interpreter[Token, None]):
                 f"unknown relation operator: {op_name}",
             )
 
+        # == of a dyn JSON value away from the top, and its != everywhere, test
+        # for JSON null first (SPEC.md, "Missing keys and JSON null"): CEL's
+        # null == "x" is false and null != "x" true, where SQL gives NULL.
+        dyn = self._json_null_operand(lhs, rhs)
+        if dyn is not None and op_name in ("relation_eq", "relation_ne"):
+            is_ne = op_name == "relation_ne"
+            if is_ne or not top:
+                self._write_json_null_guarded(
+                    dyn, is_ne, lambda: self._write_comparison(lhs, rhs, sql_op, whole=False)
+                )
+                return
+        self._write_comparison(lhs, rhs, sql_op, whole=whole)
+
+    def _write_relation_in(
+        self, lhs: Branch, rhs: Branch, negated: bool, whole: bool, top: bool
+    ) -> None:
+        if negated:
+            self._write_negated_in(lhs, rhs)
+        else:
+            self._visit_in(lhs, rhs, whole=whole, top=top)
+
+    def _json_null_operand(self, lhs: Branch, rhs: Branch) -> Branch | None:
+        """The operand of a comparison that is a JSON value of CEL type
+        ``dyn`` (``_is_json_text_access``), which may be JSON null, if exactly
+        one is; otherwise None."""
+        lhs_dyn = self._is_json_text_access(lhs)
+        rhs_dyn = self._is_json_text_access(rhs)
+        if lhs_dyn == rhs_dyn:
+            return None
+        return lhs if lhs_dyn else rhs
+
+    def _write_json_null_guarded(
+        self, value: Branch, if_null: bool, write_comparison: Callable[[], None]
+    ) -> None:
+        """``CASE WHEN <value is JSON null> THEN <if_null> ELSE <comparison>
+        END`` (SPEC.md, "Missing keys and JSON null"). A missing key gives a
+        NULL type, so the ELSE, and NULL, as CEL fails there. The test is
+        ``Dialect.write_json_null_test``, which raises where the dialect has
+        none (OpenSearch)."""
+        write_base, keys, is_jsonb = self._json_value_path(value)
+        self._w.write("CASE WHEN ")
+        self._dialect.write_json_null_test(self._w, write_base, keys, is_jsonb)
+        self._w.write(" THEN TRUE ELSE " if if_null else " THEN FALSE ELSE ")
+        write_comparison()
+        self._w.write(" END")
+
+    def _write_comparison(self, lhs: Branch, rhs: Branch, sql_op: str, *, whole: bool) -> None:
+        """``lhs <sql_op> rhs``; ``whole`` as in ``_write_comparison_operand``."""
         # A JSON value read as text (a field of a JSON column or of an element
         # of a JSON list) compared with a number is a JSON number
         # (SPEC.md, "JSON numbers"): the other operand says that it is one.
@@ -647,20 +759,30 @@ class Converter(Interpreter[Token, None]):
 
     # ---- IN operator ----
 
-    def _visit_in(self, lhs: Branch, rhs: Branch, *, whole: bool = False) -> None:
+    def _visit_in(
+        self, lhs: Branch, rhs: Branch, *, whole: bool = False, top: bool = False
+    ) -> None:
         """Handle the 'in' operator: x in [1,2,3], x in arr, or x in t.json_arr.
 
         ``whole`` is True when the membership test is the whole condition or
-        the whole of a parenthesized group (see ``_write_comparison_operand``).
+        the whole of a parenthesized group (see ``_write_comparison_operand``);
+        ``top`` when it is at the top (see ``_top_nodes``).
         """
         # x in [] is false whatever x is (SPEC.md, "Empty lists"); where it
-        # is a condition, _visit_predicate has written it already.
+        # is a condition at the top, _visit_predicate has written it already.
+        # Away from the top a JSON value that may be missing is not: CEL
+        # fails on it ("Missing keys and JSON null").
         if _is_empty_list_literal(rhs):
+            if not top and self._is_json_value(lhs):
+                self._w.write("CASE WHEN ")
+                self._write_comparison_operand(lhs, rhs, bare_json=False)
+                self._w.write(" IS NOT NULL THEN FALSE END")
+                return
             self._w.write("FALSE")
             return
         # x in <JSON array field> routes to a dialect-specific membership
         # predicate; a JSON array can't be tested with plain `= ANY(...)`.
-        if not _tree_is_list_literal(rhs) and self._visit_in_json_array(lhs, rhs):
+        if not _tree_is_list_literal(rhs) and self._visit_in_json_array(lhs, rhs, top=top):
             return
         # x in [1, 2, 3] / x in arr -> x = ANY(ARRAY[...]) / x = ANY(arr).
         # The element is written first, as the left operand of a comparison.
@@ -670,7 +792,7 @@ class Converter(Interpreter[Token, None]):
         # JSON value in a list").
         write = (
             self._dialect.write_json_value_membership
-            if self._json_access_steps(lhs) or self._is_json_number_access(lhs)
+            if self._is_json_value(lhs)
             else self._dialect.write_array_membership
         )
         write(
@@ -679,12 +801,24 @@ class Converter(Interpreter[Token, None]):
             lambda: self._visit_child(rhs),
         )
 
-    def _visit_in_json_array(self, lhs: Branch, rhs: Branch) -> bool:
+    def _is_json_value(self, tree: Branch) -> bool:
+        """Whether ``tree`` is a value read from a JSON key, which may be
+        missing: a JSON access read as text, or a JSON number."""
+        return bool(self._json_access_steps(tree) or self._is_json_number_access(tree))
+
+    def _visit_in_json_array(self, lhs: Branch, rhs: Branch, *, top: bool = False) -> bool:
         """Route `x in <json array>` to the JSON-array membership dialect hooks.
 
         Returns True if the RHS is a JSON array (schema-declared JSON field,
         nested JSON access, or a flat JSON variable path) and the membership
         predicate was written; False to fall back to plain array membership.
+
+        Away from the ``top``, a list read from a JSON key is NULL where the
+        key is missing, and the membership is guarded: ``CASE WHEN <list> IS
+        NOT NULL THEN ... END``, with ``<value> IS NOT NULL AND`` first for a
+        JSON value (SPEC.md, "Missing keys and JSON null"), unless the
+        dialect's form is NULL for a NULL list or value already
+        (``Dialect.json_array_membership_is_null_safe``).
         """
         member = self._unwrap_to_member_dot(rhs)
         if member is None:
@@ -720,17 +854,35 @@ class Converter(Interpreter[Token, None]):
                 self._depth -= 1
 
         # A JSON value as the element (SPEC.md, "A JSON value in a list").
-        json_elem = bool(self._json_access_steps(lhs) or self._is_json_number_access(lhs))
+        json_elem = self._is_json_value(lhs)
+
+        def guarded(write_form: Callable[[], None]) -> None:
+            key_list = self._json_key_list(rhs)
+            if top or key_list is None or self._dialect.json_array_membership_is_null_safe():
+                write_form()
+                return
+            self._w.write("CASE WHEN ")
+            if json_elem:
+                write_elem()
+                self._w.write(" IS NOT NULL AND ")
+            self._write_json_key_list_guard(key_list)
+            self._w.write(" THEN ")
+            write_form()
+            self._w.write(" END")
 
         # Flat JSON variable accessed by path (e.g. `x in context.tags`).
         if self._is_json_variable_root(table_name):
             if json_elem:
-                self._dialect.write_json_value_in_json_array(
-                    self._w, None, write_elem, write_nested_array
+                guarded(
+                    lambda: self._dialect.write_json_value_in_json_array(
+                        self._w, None, write_elem, write_nested_array
+                    )
                 )
             else:
-                self._dialect.write_nested_json_array_membership(
-                    self._w, write_elem, write_nested_array
+                guarded(
+                    lambda: self._dialect.write_nested_json_array_membership(
+                        self._w, write_elem, write_nested_array
+                    )
                 )
             return True
 
@@ -748,15 +900,17 @@ class Converter(Interpreter[Token, None]):
         json_func = (
             "jsonb_array_elements_text" if is_jsonb else "json_array_elements_text"
         )
-        (
-            self._dialect.write_json_value_in_json_array
-            if json_elem
-            else self._dialect.write_json_array_membership
-        )(
-            self._w,
-            json_func,
-            write_elem,
-            write_array if self._obj_is_bare_root(obj) else write_nested_array,
+        guarded(
+            lambda: (
+                self._dialect.write_json_value_in_json_array
+                if json_elem
+                else self._dialect.write_json_array_membership
+            )(
+                self._w,
+                json_func,
+                write_elem,
+                write_array if self._obj_is_bare_root(obj) else write_nested_array,
+            )
         )
         return True
 
@@ -943,6 +1097,8 @@ class Converter(Interpreter[Token, None]):
                     if self._dialect.pushes_negation_down():
                         self._visit_negated(operand, in_and=id(tree) in self._and_operands)
                         return
+                    self._not_operands.add(id(self._unwrap_precedence(operand)))
+                    self._propagate_negations(tree, operand, negate=True)
                     self._w.write("NOT ")
                     self._visit_predicate(operand)
                     return
@@ -981,6 +1137,22 @@ class Converter(Interpreter[Token, None]):
             self._depth -= 1
 
     def _write_negated(self, tree: Branch, *, in_and: bool) -> None:
+        if self._is_json_value_in_empty_list(tree):
+            # !(x in []) fails in CEL only where x is missing: x IS NOT NULL.
+            # A dyn value may be JSON null, which no field test tells from a
+            # missing key (SPEC.md, "Missing keys and JSON null").
+            node = self._unwrap(tree)
+            assert isinstance(node, Tree) and isinstance(node.children[0], Tree)
+            value = node.children[0].children[0]
+            if self._is_json_text_access(value):
+                raise UnsupportedDialectFeatureError(
+                    "this negation is not supported by this dialect",
+                    f"{type(self._dialect).__name__} cannot tell a JSON null from a "
+                    "missing key",
+                )
+            self._write_comparison_operand(value, node.children[1], bare_json=False)
+            self._w.write(" IS NOT NULL")
+            return
         constant = self._constant_condition(tree)
         if constant is not None:
             # A constant is negated as the other constant.
@@ -1144,7 +1316,14 @@ class Converter(Interpreter[Token, None]):
 
         # Comprehension macros
         if method_name in ("all", "exists", "exists_one", "map", "filter"):
-            self._visit_comprehension(obj, method_name, args)
+            self._visit_comprehension(
+                obj,
+                method_name,
+                args,
+                top=id(tree) in self._top_nodes,
+                under_not=id(tree) in self._not_operands,
+                negations=self._negations.get(id(tree)),
+            )
             return
 
         # String methods
@@ -1399,6 +1578,9 @@ class Converter(Interpreter[Token, None]):
     def paren_expr(self, tree: TreeT) -> None:
         """Parenthesized expression."""
         self._mark_whole(tree.children[0])
+        if id(tree) in self._top_nodes:
+            self._mark_top(tree.children[0])
+        self._propagate_negations(tree, tree.children[0])
         self._w.write("(")
         self._visit_child(tree.children[0])
         self._w.write(")")
@@ -2307,6 +2489,21 @@ class Converter(Interpreter[Token, None]):
                 return _EMPTY_LIST_COMPREHENSIONS[method]
         return None
 
+    def _is_json_value_in_empty_list(self, tree: Branch) -> bool:
+        """``x in []`` (parentheses ignored) where ``x`` is a JSON value that
+        may be missing: a constant at the top only (SPEC.md, "Missing keys and
+        JSON null")."""
+        node = self._unwrap(tree)
+        if not isinstance(node, Tree) or node.data != "relation" or len(node.children) != 2:
+            return False
+        op = node.children[0]
+        return (
+            isinstance(op, Tree)
+            and op.data == "relation_in"
+            and _is_empty_list_literal(node.children[1])
+            and self._is_json_value(op.children[0])
+        )
+
     def _visit_predicate(self, tree: Branch) -> None:
         """Visit an expression used as a boolean predicate: an operand of
         ``AND``/``OR``/``NOT``, a ``CASE WHEN`` condition or a comprehension's
@@ -2314,7 +2511,9 @@ class Converter(Interpreter[Token, None]):
         ``Dialect.write_constant_condition``, a boolean column through
         ``Dialect.write_boolean_field_predicate``."""
         constant = self._constant_condition(tree)
-        if constant is not None:
+        if constant is not None and not (
+            self._is_json_value_in_empty_list(tree) and not self._is_top(tree)
+        ):
             self._dialect.write_constant_condition(self._w, constant)
             return
         if not self._is_boolean_field(tree):
@@ -2675,12 +2874,23 @@ class Converter(Interpreter[Token, None]):
     # ---- Comprehensions ----
 
     def _visit_comprehension(
-        self, source: Branch, macro_name: str, args: list[Branch], *, negated: bool = False
+        self,
+        source: Branch,
+        macro_name: str,
+        args: list[Branch],
+        *,
+        negated: bool = False,
+        top: bool = False,
+        under_not: bool = False,
+        negations: int | None = None,
     ) -> None:
         """Handle comprehension macros: all, exists, exists_one, map, filter.
 
         ``negated`` (only from ``_visit_negated``) writes the negation of
-        ``exists()`` where the dialect writes it as a field predicate.
+        ``exists()`` where the dialect writes it as a field predicate. ``top``
+        is True for a condition at the top (see ``_top_nodes``), and
+        ``under_not`` for the operand of ``NOT``, and ``negations`` as in
+        ``_negations``.
         """
         if self._comprehension_depth >= MAX_COMPREHENSION_DEPTH:
             raise MaxComprehensionDepthExceededError(
@@ -2703,7 +2913,7 @@ class Converter(Interpreter[Token, None]):
                 )
             self._comprehension_depth += 1
             try:
-                self._write_exists_as_field_predicate(source, args, negated=negated)
+                self._write_exists_as_field_predicate(source, args, negated=negated, top=top)
             finally:
                 self._comprehension_depth -= 1
             return
@@ -2721,9 +2931,11 @@ class Converter(Interpreter[Token, None]):
         self._comprehension_depth += 1
         try:
             if macro_name == "all":
-                self._visit_comp_all(source, args)
+                self._visit_comp_all(source, args, under_not=under_not, negations=negations)
             elif macro_name == "exists":
-                self._visit_comp_exists(source, args)
+                self._visit_comp_exists(
+                    source, args, top=top, under_not=under_not, negations=negations
+                )
             elif macro_name == "exists_one":
                 self._visit_comp_exists_one(source, args)
             elif macro_name == "map":
@@ -2741,7 +2953,7 @@ class Converter(Interpreter[Token, None]):
     # ---- exists() without a subquery (Dialect.exists_as_field_predicate) ----
 
     def _write_exists_as_field_predicate(
-        self, source: Branch, args: list[Branch], *, negated: bool
+        self, source: Branch, args: list[Branch], *, negated: bool, top: bool = False
     ) -> None:
         """``exists()`` as a predicate on the list itself (conformance SPEC.md,
         "OpenSearch", "Comprehensions"):
@@ -2769,8 +2981,15 @@ class Converter(Interpreter[Token, None]):
                 raise _unsupported_comprehension(
                     self._dialect, "a negated exists() over a list literal"
                 )
-            self._write_exists_over_literal_list(src, iter_var, pred)
+            self._write_exists_over_literal_list(src, iter_var, pred, top=top)
             return
+        if negated and self._json_key_list(source) is not None:
+            # A missing list and an empty one both have no values, and the
+            # must_not of NOT selects both (SPEC.md, "Missing keys and JSON
+            # null").
+            raise _unsupported_comprehension(
+                self._dialect, "a negated exists() over a list read from a JSON key"
+            )
         comparison = self._element_comparison(iter_var, pred)
         if comparison is None or not self._is_field_path(src):
             raise _unsupported_comprehension(
@@ -2822,7 +3041,9 @@ class Converter(Interpreter[Token, None]):
         self._w.write(f" {COMPARISON_OPERATORS[op_name]} ")
         self._visit_child(constant)
 
-    def _write_exists_over_literal_list(self, lst: TreeT, iter_var: str, pred: Branch) -> None:
+    def _write_exists_over_literal_list(
+        self, lst: TreeT, iter_var: str, pred: Branch, *, top: bool = False
+    ) -> None:
         elements = _children(lst.children[0]) if lst.children else []
         if not elements:
             raise _unsupported_comprehension(self._dialect, "exists() over an empty list")
@@ -2834,7 +3055,11 @@ class Converter(Interpreter[Token, None]):
         for i, element in enumerate(elements):
             if i:
                 self._w.write(" OR ")
-            self._visit_predicate(_substitute_ident(pred, iter_var, element))
+            # Operands of OR: at the top if the exists() is.
+            each = _substitute_ident(pred, iter_var, element)
+            if top:
+                self._mark_top(each)
+            self._visit_predicate(each)
         self._w.write(")")
 
     def _element_comparison(
@@ -3006,12 +3231,16 @@ class Converter(Interpreter[Token, None]):
             self._unbind_iter_var(inner_var)
             self._comprehension_depth -= 1
 
-    def _visit_condition(self, pred: Branch) -> None:
+    def _visit_condition(self, pred: Branch, *, top: bool = True) -> None:
         """Write the condition of a comprehension's subquery, after ``WHERE``
         or as the whole of ``NOT (...)``: nothing precedes it, so it counts
         as a whole condition (SPEC.md of the conformance suite, "JSON access
-        on DuckDB")."""
+        on DuckDB"). After ``WHERE`` it is at the top (``top``, see
+        ``_top_nodes``); inside ``NOT (...)`` it is not."""
         self._mark_whole(pred)
+        if top:
+            self._mark_top(pred)
+        self._mark_conjunct(pred, 0 if top else 1)
         self._visit_predicate(pred)
 
     def _bind_iter_var(self, iter_var: str, source: Branch, body: Sequence[Branch]) -> None:
@@ -3096,40 +3325,116 @@ class Converter(Interpreter[Token, None]):
             return True
         return self._json_element_vars.get(name, True)
 
-    def _visit_comp_all(self, source: Branch, args: list[Branch]) -> None:
-        """all(x, pred) -> NOT EXISTS (SELECT 1 FROM UNNEST(src) AS x WHERE NOT (pred))"""
+    def _visit_comp_all(
+        self, source: Branch, args: list[Branch], *, under_not: bool, negations: int | None
+    ) -> None:
+        """all(x, pred) -> NOT EXISTS (SELECT 1 FROM UNNEST(src) AS x WHERE NOT (pred));
+        see ``_write_exists_or_all``."""
         if len(args) != 2:
             raise InvalidArgumentsError("all() requires exactly 2 arguments")
-        iter_var = self._get_ident_name(args[0])
-        pred = args[1]
-        self._bind_iter_var(iter_var, source, args[1:])
-        try:
-            def _body() -> None:
-                self._write_unnest_source(source, iter_var)
-                self._w.write(" WHERE NOT (")
-                self._visit_condition(pred)
-                self._w.write(")")
+        self._write_exists_or_all(
+            source, args, is_all=True, top=False, under_not=under_not, negations=negations
+        )
 
-            self._dialect.write_comprehension_not_exists(self._w, _body)
-        finally:
-            self._unbind_iter_var(iter_var)
-
-    def _visit_comp_exists(self, source: Branch, args: list[Branch]) -> None:
-        """exists(x, pred) -> EXISTS (SELECT 1 FROM UNNEST(src) AS x WHERE pred)"""
+    def _visit_comp_exists(
+        self,
+        source: Branch,
+        args: list[Branch],
+        *,
+        top: bool,
+        under_not: bool,
+        negations: int | None,
+    ) -> None:
+        """exists(x, pred) -> EXISTS (SELECT 1 FROM UNNEST(src) AS x WHERE pred);
+        see ``_write_exists_or_all``."""
         if len(args) != 2:
             raise InvalidArgumentsError("exists() requires exactly 2 arguments")
+        self._write_exists_or_all(
+            source, args, is_all=False, top=top, under_not=under_not, negations=negations
+        )
+
+    def _write_exists_or_all(
+        self,
+        source: Branch,
+        args: list[Branch],
+        *,
+        is_all: bool,
+        top: bool,
+        under_not: bool,
+        negations: int | None,
+    ) -> None:
+        """``exists()`` or ``all()`` (SPEC.md, "Missing keys and JSON null").
+
+        At the top, ``exists()`` is ``EXISTS (... WHERE pred)``; ``all()`` is
+        ``NOT EXISTS (... WHERE NOT (pred))``, each the dialect's form. Over a
+        list of objects whose predicate reads a field of the element, which
+        is NULL where the element lacks the field, ``exists()`` away from the
+        top is ``TRUE IN (SELECT pred FROM ...)`` and ``all()`` always
+        ``FALSE NOT IN (SELECT pred FROM ...)``: SQL's ``IN`` is NULL where
+        no element decides and one is NULL, as CEL fails there. Over a list
+        read from a JSON key, NULL where the key is missing, ``all()`` and
+        ``exists()`` away from the top are guarded: ``CASE WHEN <list> IS NOT
+        NULL THEN ... END``. The operand of ``NOT`` is then parenthesized.
+
+        Where ``Dialect.any_of_subquery_needs_truth_test`` (MySQL), the ``IN``
+        form is written ``(<form>) = TRUE`` except where it is a conjunct of
+        the WHERE (``negations``, see ``_negations``) that selects the rows
+        the subquery does not match (``TRUE IN`` below an odd number of NOTs,
+        ``FALSE NOT IN`` below an even one) and inside the list guard.
+        """
         iter_var = self._get_ident_name(args[0])
         pred = args[1]
+        objects = (
+            self._reads_field_of(iter_var, [pred]) and self._json_array_source(source) is not None
+        )
+        any_of = objects and (is_all or not top)
+        key_list = self._json_key_list(source) if (is_all or not top) else None
+        parens = under_not and (any_of or key_list is not None)
+        if parens:
+            self._w.write("(")
+        if key_list is not None:
+            self._w.write("CASE WHEN ")
+            self._write_json_key_list_guard(key_list)
+            self._w.write(" THEN ")
         self._bind_iter_var(iter_var, source, args[1:])
         try:
-            def _body() -> None:
+            if any_of:
+                # Plain only as a conjunct below an odd number of NOTs
+                # (exists()) or an even one (all()), and inside the guard.
+                plain = key_list is not None or (
+                    negations is not None and negations % 2 == int(not is_all)
+                )
+                truth_test = not plain and self._dialect.any_of_subquery_needs_truth_test()
+                if truth_test:
+                    self._w.write("(")
+                self._w.write("FALSE NOT IN (SELECT " if is_all else "TRUE IN (SELECT ")
+                self._visit_predicate(pred)
+                self._w.write(" FROM ")
                 self._write_unnest_source(source, iter_var)
-                self._w.write(" WHERE ")
-                self._visit_condition(pred)
+                self._w.write(")")
+                if truth_test:
+                    self._w.write(") = TRUE")
+            elif is_all:
+                def _all_body() -> None:
+                    self._write_unnest_source(source, iter_var)
+                    self._w.write(" WHERE NOT (")
+                    self._visit_condition(pred, top=False)
+                    self._w.write(")")
 
-            self._dialect.write_comprehension_exists(self._w, _body)
+                self._dialect.write_comprehension_not_exists(self._w, _all_body)
+            else:
+                def _exists_body() -> None:
+                    self._write_unnest_source(source, iter_var)
+                    self._w.write(" WHERE ")
+                    self._visit_condition(pred)
+
+                self._dialect.write_comprehension_exists(self._w, _exists_body)
         finally:
             self._unbind_iter_var(iter_var)
+        if key_list is not None:
+            self._w.write(" END")
+        if parens:
+            self._w.write(")")
 
     def _visit_comp_exists_one(self, source: Branch, args: list[Branch]) -> None:
         """exists_one(x, pred) -> (SELECT COUNT(*) FROM UNNEST(src) AS x WHERE pred) = 1"""
@@ -3371,6 +3676,75 @@ class Converter(Interpreter[Token, None]):
 
         return write_array, is_jsonb
 
+    def _json_key_list(self, tree: Branch) -> tuple[Callable[[], None], int] | None:
+        """A list read from a JSON key (``doc.labels``, ``product.metadata.labels``,
+        a field of a JSON element), which is NULL where the key is missing; not
+        a JSON column itself (``product.tags``). Returns a function that writes
+        the list as JSON and the number of keys read, or None."""
+        source = self._json_array_source(tree)
+        if source is None:
+            return None
+        node = self._unwrap_precedence(tree)
+        assert isinstance(node, Tree)
+        root_node, parts = self._collect_json_chain(node)
+        root = self._get_root_ident(root_node)
+        steps = len(parts) if self._is_json_variable_root(root) else len(parts) - 1
+        if steps < 1:
+            return None
+        write_array = source[0]
+        return (lambda: write_array(True)), steps
+
+    def _write_json_key_list_guard(self, key_list: tuple[Callable[[], None], int]) -> None:
+        """``<list> IS NOT NULL`` for a list from ``_json_key_list``. On DuckDB
+        ``IS NOT NULL`` binds more tightly than ``->``, so a single step is
+        parenthesized (a chain already is)."""
+        write_list, steps = key_list
+        parens = steps == 1 and self._dialect.json_comparison_operand_needs_parentheses()
+        if parens:
+            self._w.write("(")
+        write_list()
+        if parens:
+            self._w.write(")")
+        self._w.write(" IS NOT NULL")
+
+    def _json_value_path(self, tree: Branch) -> tuple[Callable[[], None], list[str], bool]:
+        """For a JSON value of CEL type ``dyn`` (``_is_json_text_access``): a
+        function that writes the JSON value the keys are read from (the column,
+        or the iteration variable), the keys, and whether it is jsonb on
+        PostgreSQL."""
+        node = self._unwrap_precedence(tree)
+        assert isinstance(node, Tree)
+        root_node, parts = self._collect_json_chain(node)
+        root = self._get_root_ident(root_node)
+        if self._is_json_variable_root(root):
+            write_base, keys = self._json_path_base(root_node, parts, root_is_column=True)
+            return write_base, keys, self._json_root_is_jsonb(root)
+        assert root is not None
+        write_base, keys = self._json_path_base(root_node, parts, root_is_column=False)
+        return write_base, keys, self._is_field_jsonb(root, parts[0])
+
+    def _json_path_base(
+        self, root_node: TreeT | Token, parts: list[str], *, root_is_column: bool
+    ) -> tuple[Callable[[], None], list[str]]:
+        """Split a (root, parts) chain into a function that writes the JSON
+        value and the JSON keys read from it (see ``_emit_json_path``)."""
+
+        def visit_root() -> None:
+            if isinstance(root_node, Tree):
+                self._visit_child(root_node)
+            else:
+                self._w.write(str(root_node))
+
+        if root_is_column:
+            return visit_root, parts
+        json_col = parts[0]
+
+        def write_base() -> None:
+            visit_root()
+            self._w.write(f".{json_col}")
+
+        return write_base, parts[1:]
+
     @staticmethod
     def _collect_json_chain(tree: TreeT) -> tuple[TreeT | Token, list[str]]:
         """Split ``root.a["b"].c`` into its root and the keys ``[a, b, c]``.
@@ -3416,34 +3790,18 @@ class Converter(Interpreter[Token, None]):
 
         The last value is text, unless ``as_json``, where it stays JSON.
         """
-        # Bind the root visitor once; visit() already handles bare tokens.
-        def visit_root() -> None:
-            if isinstance(root_node, Tree):
-                self._visit_child(root_node)
-            else:
-                self._w.write(str(root_node))
-
         if not parts:
-            visit_root()
+            self._visit_json_root(root_node)
             return
-
-        if root_is_column:
-            # Root ident is the JSON column. All parts are JSON keys.
-            write_base = visit_root
-            key_parts = parts
-        else:
-            # Schema-driven: first part is the JSON column on the table.
-            json_col = parts[0]
-
-            def write_base() -> None:
-                visit_root()
-                self._w.write(f".{json_col}")
-
-            key_parts = parts[1:]
-            if not key_parts:
-                # Simple table.json_col field access — emit as plain ident.
-                write_base()
-                return
+        # With root_is_column the root ident is the JSON column and every part
+        # a JSON key; otherwise the first part is the JSON column on the table.
+        write_base, key_parts = self._json_path_base(
+            root_node, parts, root_is_column=root_is_column
+        )
+        if not key_parts:
+            # Simple table.json_col field access — emit as plain ident.
+            write_base()
+            return
 
         if as_json:
             self._dialect.write_json_path_as_json(self._w, write_base, key_parts)
