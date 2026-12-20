@@ -239,6 +239,11 @@ class OpenSearchDialect(Dialect):
         write_expr()
         w.write(" = true" if value else " = false")
 
+    def write_constant_condition(self, w: StringIO, value: bool) -> None:
+        # The plugin drops a boolean literal that is a condition: WHERE false
+        # selects every row. A comparison of two constants is planned.
+        w.write("1 = 1" if value else "1 = 0")
+
     def pushes_negation_down(self) -> bool:
         # NOT c is a must_not query: it selects every document c does not
         # match, one whose field is missing or null included, where SQL's NOT

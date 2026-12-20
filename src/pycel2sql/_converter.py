@@ -245,6 +245,17 @@ def _tree_is_list_literal(tree: Branch) -> bool:
     return False
 
 
+def _is_empty_list_literal(tree: Branch) -> bool:
+    """Whether ``tree`` is the list literal ``[]``."""
+    node = _unwrap_to_data(tree, "list_lit")
+    return node is not None and not _children(node.children[0] if node.children else None)
+
+
+# The value of a comprehension over an empty list, for the macros that give a
+# boolean: exists() and exists_one() are false, all() is true.
+_EMPTY_LIST_COMPREHENSIONS = {"exists": False, "exists_one": False, "all": True}
+
+
 def _unwrap_to_data(tree: Branch, target_data: str) -> TreeT | None:
     """Unwrap single-child tree nodes to find a node with the given data."""
     node: TreeT | Token = tree
@@ -362,6 +373,10 @@ class Converter(Interpreter[Token, None]):
             # the whole condition.
             self._started = True
             self._mark_whole(tree)
+            constant = self._constant_condition(tree)
+            if constant is not None:
+                self._dialect.write_constant_condition(self._w, constant)
+                return None
             if self._is_boolean_field(tree):
                 visit = super().visit
                 self._dialect.write_boolean_field_predicate(self._w, lambda: visit(tree))
@@ -638,6 +653,11 @@ class Converter(Interpreter[Token, None]):
         ``whole`` is True when the membership test is the whole condition or
         the whole of a parenthesized group (see ``_write_comparison_operand``).
         """
+        # x in [] is false whatever x is (SPEC.md, "Empty lists"); where it
+        # is a condition, _visit_predicate has written it already.
+        if _is_empty_list_literal(rhs):
+            self._w.write("FALSE")
+            return
         # x in <JSON array field> routes to a dialect-specific membership
         # predicate; a JSON array can't be tested with plain `= ANY(...)`.
         if not _tree_is_list_literal(rhs) and self._visit_in_json_array(lhs, rhs):
@@ -646,7 +666,14 @@ class Converter(Interpreter[Token, None]):
         # The element is written first, as the left operand of a comparison.
         # It is the left operand of = ANY / IN, which a one-step JSON access
         # on DuckDB is parenthesized for even when nothing precedes it.
-        self._dialect.write_array_membership(
+        # A JSON value goes through write_json_value_membership (SPEC.md, "A
+        # JSON value in a list").
+        write = (
+            self._dialect.write_json_value_membership
+            if self._json_access_steps(lhs) or self._is_json_number_access(lhs)
+            else self._dialect.write_array_membership
+        )
+        write(
             self._w,
             lambda: self._write_comparison_operand(lhs, rhs, bare_json=False),
             lambda: self._visit_child(rhs),
@@ -692,11 +719,19 @@ class Converter(Interpreter[Token, None]):
             finally:
                 self._depth -= 1
 
+        # A JSON value as the element (SPEC.md, "A JSON value in a list").
+        json_elem = bool(self._json_access_steps(lhs) or self._is_json_number_access(lhs))
+
         # Flat JSON variable accessed by path (e.g. `x in context.tags`).
         if self._is_json_variable_root(table_name):
-            self._dialect.write_nested_json_array_membership(
-                self._w, write_elem, write_nested_array
-            )
+            if json_elem:
+                self._dialect.write_json_value_in_json_array(
+                    self._w, None, write_elem, write_nested_array
+                )
+            else:
+                self._dialect.write_nested_json_array_membership(
+                    self._w, write_elem, write_nested_array
+                )
             return True
 
         if self._is_comprehension_var(table_name):
@@ -713,7 +748,11 @@ class Converter(Interpreter[Token, None]):
         json_func = (
             "jsonb_array_elements_text" if is_jsonb else "json_array_elements_text"
         )
-        self._dialect.write_json_array_membership(
+        (
+            self._dialect.write_json_value_in_json_array
+            if json_elem
+            else self._dialect.write_json_array_membership
+        )(
             self._w,
             json_func,
             write_elem,
@@ -942,12 +981,30 @@ class Converter(Interpreter[Token, None]):
             self._depth -= 1
 
     def _write_negated(self, tree: Branch, *, in_and: bool) -> None:
+        constant = self._constant_condition(tree)
+        if constant is not None:
+            # A constant is negated as the other constant.
+            self._dialect.write_constant_condition(self._w, not constant)
+            return
         node = self._unwrap(tree)
         if isinstance(node, Tree) and len(node.children) == 2:
             first = node.children[0]
             if node.data == "unary" and isinstance(first, Tree) and first.data == "unary_not":
-                # NOT NOT a is a. The operand keeps any parentheses it has.
-                self._visit_predicate(node.children[1])
+                # NOT NOT a is a. Parentheses around a are dropped, as in the
+                # other operands of a pushed-down negation, except for a
+                # disjunction that is an operand of AND.
+                operand = self._unwrap(node.children[1])
+                parens = (
+                    in_and
+                    and isinstance(operand, Tree)
+                    and operand.data == "conditionalor"
+                    and len(operand.children) == 2
+                )
+                if parens:
+                    self._w.write("(")
+                self._visit_predicate(operand)
+                if parens:
+                    self._w.write(")")
                 return
             if node.data == "conditionaland":
                 # NOT (a AND b) is NOT a OR NOT b.
@@ -2221,11 +2278,45 @@ class Converter(Interpreter[Token, None]):
                     return found.type.strip().lower()
         return None
 
+    @classmethod
+    def _constant_condition(cls, tree: Branch) -> bool | None:
+        """The value of ``tree`` if it is constant whatever the row: a boolean
+        literal, ``x in []``, or ``exists()``/``exists_one()``/``all()`` over
+        ``[]`` (conformance SPEC.md, "Empty lists"); otherwise None.
+        Parentheses around it are ignored."""
+        node = cls._unwrap(tree)
+        if not isinstance(node, Tree):
+            return None
+        if node.data == "literal":
+            token = _get_literal_token(node)
+            if token is not None and _is_bool_token(token):
+                return str(token).lower() == "true"
+            return None
+        if node.data == "relation" and len(node.children) == 2:
+            op = node.children[0]
+            if isinstance(op, Tree) and op.data == "relation_in":
+                return False if _is_empty_list_literal(node.children[1]) else None
+            return None
+        if node.data == "member_dot_arg" and len(node.children) == 3:
+            method = str(node.children[1])
+            if (
+                method in _EMPTY_LIST_COMPREHENSIONS
+                and len(_children(node.children[2])) == 2
+                and _is_empty_list_literal(node.children[0])
+            ):
+                return _EMPTY_LIST_COMPREHENSIONS[method]
+        return None
+
     def _visit_predicate(self, tree: Branch) -> None:
         """Visit an expression used as a boolean predicate: an operand of
         ``AND``/``OR``/``NOT``, a ``CASE WHEN`` condition or a comprehension's
-        condition. A boolean column goes through
+        condition. A constant (``_constant_condition``) goes through
+        ``Dialect.write_constant_condition``, a boolean column through
         ``Dialect.write_boolean_field_predicate``."""
+        constant = self._constant_condition(tree)
+        if constant is not None:
+            self._dialect.write_constant_condition(self._w, constant)
+            return
         if not self._is_boolean_field(tree):
             self._visit_child(tree)
             return
@@ -2596,6 +2687,15 @@ class Converter(Interpreter[Token, None]):
                 "comprehension nesting depth exceeded",
                 f"depth {self._comprehension_depth} exceeds limit {MAX_COMPREHENSION_DEPTH}",
             )
+        if (
+            macro_name in _EMPTY_LIST_COMPREHENSIONS
+            and len(args) == 2
+            and _is_empty_list_literal(source)
+        ):
+            # Over [] the macro is a constant (SPEC.md, "Empty lists"); where
+            # it is a condition, _visit_predicate has written it already.
+            self._w.write("TRUE" if _EMPTY_LIST_COMPREHENSIONS[macro_name] else "FALSE")
+            return
         if self._dialect.exists_as_field_predicate():
             if macro_name != "exists":
                 raise _unsupported_comprehension(

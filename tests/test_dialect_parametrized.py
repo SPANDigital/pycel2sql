@@ -2,7 +2,7 @@
 
 import pytest
 
-from pycel2sql import convert
+from pycel2sql import convert, convert_parameterized
 from pycel2sql.dialect.bigquery import BigQueryDialect
 from pycel2sql.dialect.duckdb import DuckDBDialect
 from pycel2sql.dialect.mysql import MySQLDialect
@@ -165,3 +165,36 @@ class TestJSONArrayMembership:
             "from_json",
         ):
             assert marker not in result
+
+
+class TestEmptyLists:
+    """Membership in, and a boolean comprehension over, an empty list literal
+    is a constant (conformance SPEC.md, "Empty lists"): PostgreSQL cannot type
+    ARRAY[], and MySQL's JSON_TABLE over it fails on a collation mix. The suite
+    covers x in [], its negation and exists(); these cover the rest."""
+
+    @pytest.mark.parametrize("dialect", ALL_DIALECTS)
+    @pytest.mark.parametrize(
+        ("cel", "want"),
+        [
+            ("[].all(x, x == name)", "TRUE"),
+            ("[].exists_one(x, x == name)", "FALSE"),
+            ("age > 1 && [].all(x, x == name)", "age > 1 AND TRUE"),
+            ("!([].exists(x, x == name))", "NOT FALSE"),
+            ("adult ? name in [] : true", "CASE WHEN adult THEN FALSE ELSE TRUE END"),
+            ("(name in []) == false", "(FALSE) IS FALSE"),
+            ("name in [] || name in ['a']", None),
+        ],
+    )
+    def test_constant(self, dialect, cel, want):
+        got = convert(cel, dialect=dialect)
+        if want is None:
+            assert got.startswith("FALSE OR ")
+        else:
+            assert got == want
+
+    @pytest.mark.parametrize("dialect", ALL_DIALECTS)
+    def test_parameterized_binds_nothing(self, dialect):
+        result = convert_parameterized('name + "x" in []', dialect=dialect)
+        assert result.sql == "FALSE"
+        assert result.parameters == []

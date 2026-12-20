@@ -175,6 +175,17 @@ class Dialect(ABC):
         w.write(" IS NOT " if is_not else " IS ")
         w.write("TRUE" if value else "FALSE")
 
+    def write_constant_condition(self, w: StringIO, value: bool) -> None:
+        """A condition that is constant: a boolean literal that is the whole
+        condition or an operand of ``AND``/``OR``/``NOT`` (or a ``CASE WHEN``
+        or comprehension condition), and membership in or ``exists()`` over an
+        empty list literal (conformance SPEC.md, "Empty lists").
+
+        Default: ``TRUE`` / ``FALSE``. Override where a literal is not a
+        condition (OpenSearch drops one: ``1 = 1`` / ``1 = 0``).
+        """
+        w.write("TRUE" if value else "FALSE")
+
     def write_negated_regex_match(
         self, w: StringIO, write_target: WriteFunc, pattern: str, case_insensitive: bool
     ) -> None:
@@ -213,6 +224,39 @@ class Dialect(ABC):
     def write_array_membership(
         self, w: StringIO, write_elem: WriteFunc, write_array: WriteFunc
     ) -> None: ...
+
+    def write_json_value_membership(
+        self, w: StringIO, write_elem: WriteFunc, write_array: WriteFunc
+    ) -> None:
+        """Membership of a JSON value (a field of a JSON column or a JSON
+        variable, read as other comparisons read it) in a list that is not
+        held in JSON. The membership must be NULL where the value is (a
+        missing key), so that its negation selects nothing either
+        (conformance SPEC.md, "A JSON value in a list").
+
+        Default: ``write_array_membership``. MySQL overrides it with
+        ``v MEMBER OF(list)``, as its ``JSON_OVERLAPS(JSON_ARRAY(v), ...)`` is
+        false, not NULL, for a NULL ``v``.
+        """
+        self.write_array_membership(w, write_elem, write_array)
+
+    def write_json_value_in_json_array(
+        self,
+        w: StringIO,
+        json_func: str | None,
+        write_elem: WriteFunc,
+        write_array: WriteFunc,
+    ) -> None:
+        """Membership of a JSON value (as in ``write_json_value_membership``)
+        in a list held in JSON. ``json_func`` is None for a list in a JSON
+        variable, which goes through ``write_nested_json_array_membership``;
+        otherwise ``write_json_array_membership`` with it. MySQL overrides it
+        with ``v MEMBER OF(array)``.
+        """
+        if json_func is None:
+            self.write_nested_json_array_membership(w, write_elem, write_array)
+        else:
+            self.write_json_array_membership(w, json_func, write_elem, write_array)
 
     # --- Type Casting ---
 
