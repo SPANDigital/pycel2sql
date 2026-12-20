@@ -86,3 +86,81 @@
     expects INTERVAL 1 MONTH without parentheses. Rows and values match on DuckDB 1.4.4, 1.4.5,
     1.5.6 and 2.0.0.
 
+
+# Added by the v0.12.1 sync (25 units: 9 real defects, 16 text only).
+
+- id: arrays/in_empty_list
+  dialects: [postgresql, opensearch]
+  reason: >-
+    Real defect. x in [] is written as membership in an empty array, where the suite expects
+    FALSE (OpenSearch 1 = 0). PostgreSQL 16: name = ANY(ARRAY[]) fails with "cannot determine
+    type of empty array". OpenSearch 3.5.0: name IN () runs on the legacy engine only.
+
+- id: arrays/in_empty_list
+  dialects: [mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    Text only. JSON_OVERLAPS(JSON_ARRAY(name), JSON_ARRAY()), name IN (SELECT value FROM
+    json_each(json_array())), name = ANY([]), name IN UNNEST([]) and array_contains(array(), name)
+    are emitted where the suite expects FALSE. Rows match on MySQL 8.4, SQLite and DuckDB;
+    BigQuery and Spark not executed.
+
+- id: arrays/not_in_empty_list
+  dialects: [postgresql, opensearch]
+  reason: >-
+    Real defect. NOT (name = ANY(ARRAY[])) is emitted where the suite expects NOT FALSE, and
+    fails on PostgreSQL 16 ("cannot determine type of empty array"). OpenSearch: conversion fails
+    with UnsupportedDialectFeatureError ("a negated membership test needs a non-empty list
+    literal") where the suite expects 1 = 1.
+
+- id: arrays/not_in_empty_list
+  dialects: [mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    Text only. NOT (<the membership form of arrays/in_empty_list>) is emitted where the suite
+    expects NOT FALSE. Rows match on MySQL 8.4, SQLite and DuckDB; BigQuery and Spark not
+    executed.
+
+- id: comprehensions/exists_empty_list
+  dialects: [postgresql, mysql, opensearch]
+  reason: >-
+    Real defect. [].exists(x, x == name) || age > 40 is written as a subquery over an empty array,
+    where the suite expects FALSE OR age > 40 (OpenSearch 1 = 0 OR age > 40). PostgreSQL 16:
+    UNNEST(ARRAY[]) fails with "cannot determine type of empty array". MySQL 8.4: the JSON_TABLE
+    form fails with "Illegal mix of collations (utf8mb4_0900_ai_ci,IMPLICIT) and
+    (utf8mb4_0900_as_cs,IMPLICIT) for operation '='". OpenSearch: conversion fails with
+    UnsupportedDialectFeatureError ("exists() over an empty list is not supported").
+
+- id: comprehensions/exists_empty_list
+  dialects: [sqlite, duckdb, bigquery, spark]
+  reason: >-
+    Text only. EXISTS (SELECT 1 FROM json_each(json_array()) ...), EXISTS (SELECT 1 FROM
+    UNNEST([]) ...) and EXISTS (SELECT 1 FROM EXPLODE(array()) ...) are emitted where the suite
+    expects FALSE. Rows match on SQLite and DuckDB; BigQuery and Spark not executed.
+
+- id: basic/literal_false_in_condition
+  dialects: [opensearch]
+  reason: >-
+    Real defect. age > 40 AND FALSE is emitted where the suite expects age > 40 AND 1 = 0; the
+    plugin drops the literal, and on OpenSearch 3.5.0 it selects row 3, where the case wants no
+    rows.
+
+- id: json/json_not_in_list
+  dialects: [mysql]
+  reason: >-
+    Real defect. NOT (JSON_OVERLAPS(JSON_ARRAY(page->>'$.title'), JSON_ARRAY('home', 'about'))) is
+    emitted where the suite expects NOT (page->>'$.title' MEMBER OF(JSON_ARRAY('home', 'about'))).
+    JSON_ARRAY(NULL) overlaps nothing, so on MySQL 8.4 it selects every row with no title too:
+    ids [2, 4, ..., 26], want [17].
+
+- id: json/json_in_list
+  dialects: [mysql]
+  reason: >-
+    Text only. JSON_OVERLAPS(JSON_ARRAY(page->>'$.title'), JSON_ARRAY('home', 'test')) is emitted
+    where the suite expects page->>'$.title' MEMBER OF(JSON_ARRAY('home', 'test')). Rows match on
+    MySQL 8.4.
+
+- id: operators/not_of_not
+  dialects: [opensearch]
+  reason: >-
+    Text only. age <= 40 AND (page.title = 'home') is emitted where the suite expects
+    age <= 40 AND page.title = 'home': the parentheses of !(...) stay around the operand that
+    the double negation gives back. Rows match on OpenSearch 3.5.0.
