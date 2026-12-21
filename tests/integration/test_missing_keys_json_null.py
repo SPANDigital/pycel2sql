@@ -71,10 +71,10 @@ def session_duckdb() -> Iterator[cs.Engine]:
         ('!(product.metadata.specs.color == "red")', {2, 5}),
         # A JSON number: JSON null is not 5.
         ("product.metadata.delta != 5", {1, 2, 5}),
-        # != in a CASE condition: row 4's null brand is not "Acme". (A CASE
-        # takes the ELSE where CEL fails, rows 3 and 5, here 0.)
+        # != in a CASE condition: row 4's null brand is not "Acme". The CASE
+        # is NULL where CEL fails, rows 3 and 5 (SPEC.md, "Conditionals").
         ('(product.metadata.brand != "Acme" ? 1 : 0) == 1', {2, 4}),
-        ('(product.metadata.brand == "Acme" ? 0 : 1) == 1', {2, 3, 4, 5}),
+        ('(product.metadata.brand == "Acme" ? 0 : 1) == 1', {2, 4}),
         # A dyn value in an empty list, and in a list read from a JSON key,
         # below NOT: row 4 (JSON null) is selected, rows 3 and 5 (missing) are
         # not.
@@ -91,6 +91,9 @@ def session_duckdb() -> Iterator[cs.Engine]:
         # MySQL 8.0 and 8.4 would make a semijoin of them and select nothing
         # (Dialect.any_of_subquery_needs_truth_test). Row 4's item has no qty.
         ("!!product.items.exists(i, i.qty > 5)", {1, 5}),
+        ("!(!product.items.exists(i, i.qty > 5))", {1, 5}),
+        ('product.name == "x" || !product.items.exists(i, i.qty > 5)', {2, 3}),
+        ('product.name == "x" && product.items.all(i, i.qty < 10)', set()),
         ('!(product.name == "x" || !product.items.exists(i, i.qty > 5))', {1, 5}),
         # CEL's false && error is false, so its negation selects every row.
         ('!(product.name == "x" && !product.items.exists(i, i.qty > 5))', {1, 2, 3, 4, 5}),

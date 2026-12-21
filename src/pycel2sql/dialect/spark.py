@@ -413,7 +413,9 @@ class SparkDialect(Dialect):
         write_expr()
         w.write(", 'ARRAY<STRING>'))")
 
-    def write_json_array_length(self, w: StringIO, write_expr: WriteFunc) -> None:
+    def write_json_array_length(
+        self, w: StringIO, write_expr: WriteFunc, *, is_jsonb: bool = True
+    ) -> None:
         # size(NULL) is NULL with ANSI mode (the default from Spark 4.0), so a
         # missing list is not 0.
         w.write("size(from_json(")

@@ -107,7 +107,7 @@ class TestParameterizedInOperator:
 class TestParameterizedTernary:
     def test_ternary(self):
         result = convert_parameterized('age > 18 ? "adult" : "minor"')
-        assert result.sql == "CASE WHEN age > $1 THEN $2 ELSE $3 END"
+        assert result.sql == "CASE age > $1 WHEN TRUE THEN $2 WHEN FALSE THEN $3 END"
         assert result.parameters == [18, "adult", "minor"]
 
 
