@@ -95,9 +95,12 @@ class TestSplit:
         with pytest.raises(InvalidArgumentsError, match="split"):
             convert('name.split(",", "x")')
 
-    def test_negative_limit_raises(self):
+    def test_negative_limit_is_no_limit(self):
+        assert convert('name.split(",", -5)') == "STRING_TO_ARRAY(name, ',')"
+
+    def test_non_literal_limit_raises(self):
         with pytest.raises(UnsupportedOperationError, match="split"):
-            convert('name.split(",", -5)')
+            convert('name.split(",", age)')
 
 
 class TestJoin:

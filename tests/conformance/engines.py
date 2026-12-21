@@ -120,15 +120,41 @@ def open_postgresql(container: Any) -> _Session:
 
 
 def _run_mysql(conn: Any, query: str, parameters: Sequence[Any] | None) -> Any:
-    # With no parameters the text is sent untouched. A prepared cursor binds
-    # MySQL's own "?" placeholders.
-    cursor = conn.cursor(prepared=True) if parameters else conn.cursor()
+    """Run a statement; with parameters, as a server-side prepared statement.
+
+    With no parameters the text is sent untouched. With parameters the
+    statement, with MySQL's own "?" placeholders, is prepared and executed by
+    the server through SQL: PREPARE, a user variable for each value, and
+    EXECUTE ... USING. mysql-connector-python's prepared cursor (the binary
+    protocol) is not used: its pure-Python client (9.6.0) waits forever for
+    the rows of some statements the server answers at once, such as
+    ``SELECT id FROM people WHERE DATE(?) > birthday + INTERVAL age - ? DAY``
+    (timestamps/date_plus_interval_expression) or ``EXTRACT(...) - ? = ?``,
+    and its C extension, which does not hang, is not installed everywhere
+    and reports a statement that fails to prepare as "2006 MySQL server has
+    gone away" rather than the server's error. A user variable takes the type
+    of its value, as a bound parameter does: an int is a BIGINT, a float a
+    DOUBLE, a str a string, bytes a binary string, None NULL.
+    """
+    cursor = conn.cursor()
     try:
-        if parameters:
-            cursor.execute(query, tuple(parameters))
-        else:
+        if not parameters:
             cursor.execute(query)
-        return cursor.fetchall() if cursor.with_rows else None
+            return cursor.fetchall() if cursor.with_rows else None
+        cursor.execute("SET @pycel2sql_query = %s", (query,))
+        cursor.execute("PREPARE pycel2sql_statement FROM @pycel2sql_query")
+        try:
+            names = []
+            for number, value in enumerate(parameters, start=1):
+                name = f"@pycel2sql_p{number}"
+                # A float written as a literal would be a DECIMAL.
+                cast = "CAST(%s AS DOUBLE)" if isinstance(value, float) else "%s"
+                cursor.execute(f"SET {name} = {cast}", (value,))
+                names.append(name)
+            cursor.execute(f"EXECUTE pycel2sql_statement USING {', '.join(names)}")
+            return cursor.fetchall() if cursor.with_rows else None
+        finally:
+            cursor.execute("DEALLOCATE PREPARE pycel2sql_statement")
     finally:
         cursor.close()
 

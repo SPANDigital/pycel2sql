@@ -548,12 +548,18 @@ class SparkDialect(Dialect):
     def write_split_with_limit(
         self, w: StringIO, write_str: WriteFunc, write_delim: WriteFunc, limit: int
     ) -> None:
-        # Spark 3.x+ supports the 3-arg split.
+        # Spark's split takes the limit itself and keeps the rest of the string
+        # in the last piece (a limit of 0 or less there is no limit, so 0 and 1
+        # go through write_split_short).
         w.write("split(")
         write_str()
         w.write(", ")
         write_delim()
         w.write(f", {limit})")
+
+    def split_with_limit_is_case(self, limit: int) -> bool:
+        # A limit of 2 or more is split(s, d, n), a function call.
+        return 0 <= limit < 2
 
     def write_join(
         self, w: StringIO, write_array: WriteFunc, write_delim: WriteFunc

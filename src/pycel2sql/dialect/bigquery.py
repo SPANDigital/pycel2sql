@@ -331,12 +331,25 @@ class BigQueryDialect(Dialect):
     def write_split_with_limit(
         self, w: StringIO, write_str: WriteFunc, write_delim: WriteFunc, limit: int
     ) -> None:
-        # BigQuery doesn't have a native split with limit; use subquery approach
-        w.write("ARRAY(SELECT x FROM UNNEST(SPLIT(")
-        write_str()
-        w.write(", ")
+        # BigQuery's SPLIT has no limit: where the split has more than `limit`
+        # pieces, keep the first `limit - 1` and join the rest back together
+        # with the delimiter as the last. ARRAY_SLICE counts from 0 and takes
+        # -1 for the last element. A subquery over UNNEST would give an empty
+        # array, not NULL, for a NULL string.
+        def write_whole() -> None:
+            self.write_split(w, write_str, write_delim)
+
+        w.write("CASE WHEN ARRAY_LENGTH(")
+        write_whole()
+        w.write(f") > {limit} THEN ARRAY_CONCAT(ARRAY_SLICE(")
+        write_whole()
+        w.write(f", 0, {limit - 2}), [ARRAY_TO_STRING(ARRAY_SLICE(")
+        write_whole()
+        w.write(f", {limit - 1}, -1), ")
         write_delim()
-        w.write(f")) AS x WITH OFFSET WHERE OFFSET < {limit})")
+        w.write(")]) ELSE ")
+        write_whole()
+        w.write(" END")
 
     def write_join(
         self, w: StringIO, write_array: WriteFunc, write_delim: WriteFunc

@@ -425,6 +425,12 @@ class MySQLDialect(Dialect):
             "MySQL has no function that splits a string into an array",
         )
 
+    def write_split_short(self, w: StringIO, write_str: WriteFunc, limit: int) -> None:
+        raise UnsupportedDialectFeatureError(
+            "split() is not supported in MySQL",
+            "MySQL has no function that splits a string into an array",
+        )
+
     def write_join(
         self, w: StringIO, write_array: WriteFunc, write_delim: WriteFunc
     ) -> None:

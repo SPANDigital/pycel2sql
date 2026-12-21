@@ -20,6 +20,7 @@ from pycel2sql._constants import (
 )
 from pycel2sql._errors import (
     ERR_MSG_SCHEMA_VALIDATION_FAILED,
+    ConversionError,
     InvalidArgumentsError,
     InvalidByteArrayLengthError,
     InvalidDurationError,
@@ -1447,8 +1448,11 @@ class Converter(Interpreter[Token, None]):
 
     def _visit_subscript_operand(self, obj: Branch) -> None:
         """Write the list being subscripted, parenthesized where the dialect
-        subscripts only a column reference without parentheses (PostgreSQL)."""
-        if self._dialect.subscript_needs_parentheses() and not self._is_column_reference(obj):
+        subscripts only a column reference without parentheses (PostgreSQL),
+        and where it is a split with a limit written as ``CASE ... END``."""
+        if (
+            self._dialect.subscript_needs_parentheses() and not self._is_column_reference(obj)
+        ) or self._split_with_case_limit(obj):
             self._w.write("(")
             self._visit_child(obj)
             self._w.write(")")
@@ -2190,39 +2194,63 @@ class Converter(Interpreter[Token, None]):
             )
             return
 
-        # split(delimiter, limit)
-        limit_token = _get_literal_token(args[1])
-        if limit_token and _is_int_token(limit_token):
-            limit = int(str(limit_token))
-            if limit == -1:
-                # Unlimited split
-                self._dialect.write_split(
-                    self._w,
-                    lambda: self._visit_child(obj),
-                    lambda: self._visit_child(args[0]),
-                )
-            elif limit == 0:
-                # Empty array
-                self._dialect.write_empty_typed_array(self._w, "text")
-            elif limit == 1:
-                # No split - return single-element array
-                self._dialect.write_array_literal_open(self._w)
-                self._visit_child(obj)
-                self._dialect.write_array_literal_close(self._w)
-            elif limit < -1:
-                raise UnsupportedOperationError(
-                    "split() with negative limit other than -1 is not supported",
-                    f"split() limit={limit} not supported",
-                )
-            else:
-                self._dialect.write_split_with_limit(
-                    self._w,
-                    lambda: self._visit_child(obj),
-                    lambda: self._visit_child(args[0]),
-                    limit,
-                )
+        # split(delimiter, limit). The limit decides the form, so it must be an
+        # integer literal, and it is written as a number, never bound (the
+        # conformance suite's SPEC.md, "Splitting a string").
+        limit = self._split_limit(args[1])
+        if limit < 0:
+            # A negative limit is no limit.
+            self._dialect.write_split(
+                self._w,
+                lambda: self._visit_child(obj),
+                lambda: self._visit_child(args[0]),
+            )
+        elif limit < 2:
+            # The empty list (0) or the string itself (1), NULL for a NULL
+            # string; the delimiter is not written.
+            self._dialect.write_split_short(
+                self._w, lambda: self._visit_child(obj), limit
+            )
         else:
+            self._dialect.write_split_with_limit(
+                self._w,
+                lambda: self._visit_child(obj),
+                lambda: self._visit_child(args[0]),
+                limit,
+            )
+
+    @staticmethod
+    def _split_limit(arg: Branch) -> int:
+        """The limit of ``split(d, n)``, which must be an integer literal.
+
+        A limit that is not a literal decides at run time which form is right,
+        and is refused with ``UnsupportedOperationError``."""
+        token = _get_literal_token(arg)
+        if token is None:
+            raise UnsupportedOperationError(
+                "split() limit must be an integer literal",
+                "split() with a limit that is not a literal is not supported",
+            )
+        if not _is_int_token(token):
             raise InvalidArgumentsError("split() limit must be an integer literal")
+        return int(str(token))
+
+    def _split_with_case_limit(self, tree: Branch) -> bool:
+        """Whether ``tree`` is ``s.split(d, n)`` whose SQL on this dialect is a
+        ``CASE`` expression, which needs parentheses to be subscripted."""
+        if not self._is_split_call(tree):
+            return False
+        node = tree
+        while not (isinstance(node, Tree) and node.data == "member_dot_arg"):
+            node = node.children[0]  # type: ignore[union-attr]
+        args = _children(node.children[2] if len(node.children) > 2 else None)
+        if len(args) != 2:
+            return False
+        try:
+            limit = self._split_limit(args[1])
+        except ConversionError:
+            return False
+        return self._dialect.split_with_limit_is_case(limit)
 
     def _visit_join(self, obj: Branch, args: list[Branch]) -> None:
         if len(args) > 1:
@@ -2776,7 +2804,12 @@ class Converter(Interpreter[Token, None]):
         wrap = arithmetic_operand and self._accessor_is_compound(method_name, bool(args))
         if wrap:
             self._w.write("(")
-        self._write_accessor(self._w, method_name, lambda: self._visit_child(obj), write_tz)
+        # The value is a function argument (EXTRACT(MONTH FROM x),
+        # strftime('%m', x)), where nothing outside binds to it, so CEL's
+        # parentheses around it are dropped. With a time zone it is followed
+        # by AT TIME ZONE, which binds more tightly than + and -, so they stay.
+        value = obj if write_tz is not None else self._unwrap(obj)
+        self._write_accessor(self._w, method_name, lambda: self._visit_child(value), write_tz)
         if wrap:
             self._w.write(")")
 
@@ -4076,42 +4109,48 @@ class Converter(Interpreter[Token, None]):
         )
 
     def _write_temporal_arithmetic(self, op: str, value: Branch, duration: Branch) -> None:
-        """``value <op> duration``, where ``value`` is a timestamp, date or datetime."""
-        write = (
-            self._dialect.write_date_arithmetic
-            if self._is_date_or_datetime_expression(value)
-            else self._dialect.write_timestamp_arithmetic
-        )
-        write(
+        """``value <op> duration``, where ``value`` is a timestamp, date,
+        datetime or time."""
+        self._dialect.write_temporal_arithmetic(
             self._w, op,
+            self._date_kind(value) or "timestamp",
             lambda: self._visit_child(value),
             lambda: self._visit_child(duration),
         )
 
-    _DATE_TYPE_NAMES = frozenset({"date", "datetime"})
+    _DATE_KINDS = frozenset({"date", "datetime", "time"})
+    _DATE_CONSTRUCTOR_KINDS = {
+        "date": "date",
+        "current_date": "date",
+        "datetime": "datetime",
+        "current_datetime": "datetime",
+        "time": "time",
+    }
 
-    def _is_date_or_datetime_expression(self, tree: Branch) -> bool:
-        """True if the expression is known to be a SQL DATE or DATETIME, not a
-        TIMESTAMP: ``date(...)``, ``datetime(...)``, ``current_date()``,
-        ``current_datetime()``, a column declared ``date`` or ``datetime``, or
-        such a value plus or minus a duration."""
+    def _date_kind(self, tree: Branch) -> str | None:
+        """``"date"``, ``"datetime"`` or ``"time"`` if the expression is known
+        to be a SQL DATE, DATETIME or TIME, not a TIMESTAMP: ``date(...)``,
+        ``datetime(...)``, ``time(...)``, ``current_date()``,
+        ``current_datetime()``, a column declared ``date``, ``datetime`` or
+        ``time``, or such a value plus or minus a duration. Otherwise None."""
         node = self._unwrap(tree)
         if not isinstance(node, Tree):
-            return False
+            return None
         if node.data == "ident_arg":
-            return bool(node.children) and str(node.children[0]) in (
-                "date", "datetime", "current_date", "current_datetime",
-            )
+            if not node.children:
+                return None
+            return self._DATE_CONSTRUCTOR_KINDS.get(str(node.children[0]))
         if node.data == "addition" and len(node.children) == 2:
             op_node, rhs = node.children
             if isinstance(op_node, Tree) and op_node.children:
                 lhs = op_node.children[0]
                 if self._is_duration_expression(rhs):
-                    return self._is_date_or_datetime_expression(lhs)
+                    return self._date_kind(lhs)
                 if op_node.data == "addition_add" and self._is_duration_expression(lhs):
-                    return self._is_date_or_datetime_expression(rhs)
-            return False
-        return self._declared_type(node) in self._DATE_TYPE_NAMES
+                    return self._date_kind(rhs)
+            return None
+        declared = self._declared_type(node)
+        return declared if declared in self._DATE_KINDS else None
 
     def _is_timestamp_or_duration_context(self, lhs: Branch, rhs: Branch) -> bool:
         """Detect if this is a timestamp/duration arithmetic context.

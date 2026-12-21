@@ -338,8 +338,10 @@ class TestMySQLSplit:
         with pytest.raises(UnsupportedDialectFeatureError):
             convert_parameterized(cel, dialect=MySQLDialect())
 
-    def test_limits_without_split_still_convert(self):
-        # split(d, 0) is [] and split(d, 1) is [s]: no splitting happens.
-        assert convert('size(name.split(",", 1)) == 1', dialect=MySQLDialect()) == (
-            "COALESCE(JSON_LENGTH(JSON_ARRAY(name)), 0) = 1"
-        )
+    @pytest.mark.parametrize("limit", [0, 1, -2])
+    def test_limits_without_split_refused(self, limit):
+        # split(d, 0) and split(d, 1) split nothing, but they are still a
+        # split, which MySQL has none of (conformance strings/split_limit_zero).
+        cel = f'size(name.split(",", {limit})) == 1'
+        with pytest.raises(UnsupportedDialectFeatureError):
+            convert(cel, dialect=MySQLDialect())

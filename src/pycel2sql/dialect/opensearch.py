@@ -514,6 +514,9 @@ class OpenSearchDialect(Dialect):
     ) -> None:
         raise _unsupported("split()")
 
+    def write_split_short(self, w: StringIO, write_str: WriteFunc, limit: int) -> None:
+        raise _unsupported("split()")
+
     def write_join(
         self, w: StringIO, write_array: WriteFunc, write_delim: WriteFunc
     ) -> None:

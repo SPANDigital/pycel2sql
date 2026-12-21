@@ -23,10 +23,10 @@
 # 3.53.1 (Python's sqlite3), DuckDB 1.4.4, 1.4.5, 1.5.6 and 2.0.0. With the
 # suite at v0.4.0 their rows were checked again on PostgreSQL 16.12, MySQL
 # 8.4.13, SQLite 3.53.1 and DuckDB 1.4.4, 1.4.5, 1.5.6 and 2.0.0; they still
-# match. (Every entry the v0.3.0 to v0.14.1 syncs added has since been fixed
-# and removed; the last ones, the BigQuery COALESCE around an array length,
-# the SQLite and DuckDB spelling of interval(1, MONTH) and size() of a split,
-# went with v0.14.1. The
+# match. (Every entry the v0.3.0 to v0.15.0 syncs added has since been fixed
+# and removed; the last ones, split() with a limit, SQLite intervals with a
+# negative or computed quantity and the parentheses around an accessor's
+# value, went with v0.15.0. The
 # OpenSearch units of v0.11.0, v0.12.1 and v0.13.0 were checked by execution on
 # OpenSearch 3.5.0 with the suite's fixtures/opensearch, on the SQL plugin's
 # current engine.)
