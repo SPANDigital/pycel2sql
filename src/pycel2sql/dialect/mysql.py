@@ -303,7 +303,9 @@ class MySQLDialect(Dialect):
         write_expr()
         w.write(", '$[*]' COLUMNS(value TEXT PATH '$'))")
 
-    def write_json_array_length(self, w: StringIO, write_expr: WriteFunc) -> None:
+    def write_json_array_length(
+        self, w: StringIO, write_expr: WriteFunc, *, is_jsonb: bool = True
+    ) -> None:
         # The length of an empty JSON array is 0; a missing list stays NULL.
         w.write("JSON_LENGTH(")
         write_expr()

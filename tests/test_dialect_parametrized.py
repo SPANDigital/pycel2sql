@@ -87,7 +87,7 @@ class TestTernary:
     @pytest.mark.parametrize("dialect", ALL_DIALECTS)
     def test_ternary(self, dialect):
         result = convert("age > 18 ? true : false", dialect=dialect)
-        assert result == "CASE WHEN age > 18 THEN TRUE ELSE FALSE END"
+        assert result == "CASE age > 18 WHEN TRUE THEN TRUE WHEN FALSE THEN FALSE END"
 
 
 class TestComparisonOperators:
@@ -181,7 +181,7 @@ class TestEmptyLists:
             ("[].exists_one(x, x == name)", "FALSE"),
             ("age > 1 && [].all(x, x == name)", "age > 1 AND TRUE"),
             ("!([].exists(x, x == name))", "NOT FALSE"),
-            ("adult ? name in [] : true", "CASE WHEN adult THEN FALSE ELSE TRUE END"),
+            ("adult ? name in [] : true", "CASE adult WHEN TRUE THEN FALSE WHEN FALSE THEN TRUE END"),
             ("(name in []) == false", "(FALSE) IS FALSE"),
             ("name in [] || name in ['a']", None),
         ],

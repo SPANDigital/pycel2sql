@@ -482,12 +482,15 @@ class Dialect(ABC):
     def any_of_subquery_needs_truth_test(self) -> bool:
         """Whether ``TRUE IN (SELECT p FROM <JSON elements>)`` and ``FALSE NOT
         IN (...)`` (``exists()`` and ``all()`` over a list of objects) are
-        written ``(<form>) = TRUE`` where the NOTs above them fold away and
-        leave a test of rows the subquery matches.
+        written ``(<form>) = TRUE`` everywhere but ``FALSE NOT IN`` at the top
+        of the condition, ``TRUE IN`` as the operand of a ``NOT`` at the top,
+        and inside the ``CASE`` of a guarded list (conformance SPEC.md,
+        "Missing keys and JSON null", v0.14.0).
 
-        MySQL 8.0 and 8.4 turn such a test into a semijoin and lose the
-        correlation to ``JSON_TABLE``, selecting nothing: ``TRUE IN (...)``
-        and ``NOT (FALSE NOT IN (...))`` select no row, where ``(TRUE IN
+        MySQL 8.0 and 8.4 make a semijoin of an ``IN`` subquery that is a
+        conjunct once NOT is pushed through, and lose the correlation to
+        ``JSON_TABLE``, selecting nothing: ``TRUE IN (...)``, ``NOT NOT (TRUE
+        IN (...))`` and ``NOT (FALSE NOT IN (...))`` select no row, where ``(TRUE IN
         (...)) = TRUE`` and ``NOT ((FALSE NOT IN (...)) = TRUE)`` select the
         right ones. Default: False."""
         return False
@@ -507,7 +510,12 @@ class Dialect(ABC):
     ) -> None: ...
 
     @abstractmethod
-    def write_json_array_length(self, w: StringIO, write_expr: WriteFunc) -> None: ...
+    def write_json_array_length(
+        self, w: StringIO, write_expr: WriteFunc, *, is_jsonb: bool = True
+    ) -> None:
+        """The length of the JSON array ``write_expr`` writes, read as JSON;
+        NULL for a NULL array. ``is_jsonb`` is False for a PostgreSQL json
+        value."""
 
     @abstractmethod
     def write_json_array_membership(

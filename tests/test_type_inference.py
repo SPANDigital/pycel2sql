@@ -42,7 +42,7 @@ BOOL_SHAPES = [
     ("x in [1, 2]", "x = ANY(ARRAY[1, 2])"),
     ('name.startsWith("a")', "name LIKE 'a%' ESCAPE E'\\\\'"),
     ("bool(x)", "CAST(x AS BOOLEAN)"),
-    ("x ? true : false", "CASE WHEN x THEN TRUE ELSE FALSE END"),
+    ("x ? true : false", "CASE x WHEN TRUE THEN TRUE WHEN FALSE THEN FALSE END"),
 ]
 
 
@@ -67,7 +67,7 @@ class TestBoolToInt:
             ("int(3.7)", "CAST(3.7 AS BIGINT)"),
             ("int(age)", "CAST(age AS BIGINT)"),
             ("int(a + b)", "CAST(a + b AS BIGINT)"),
-            ("int(x ? 1 : 2)", "CAST(CASE WHEN x THEN 1 ELSE 2 END AS BIGINT)"),
+            ("int(x ? 1 : 2)", "CAST(CASE x WHEN TRUE THEN 1 WHEN FALSE THEN 2 END AS BIGINT)"),
         ],
     )
     def test_postgres_other_operands_keep_bigint(self, cel: str, sql: str) -> None:

@@ -1,6 +1,6 @@
-"""The rules of conformance SPEC.md "Missing keys and JSON null" (suite v0.13.0)
-in forms the suite has no case for. tests/integration/test_missing_keys_json_null.py
-executes them.
+"""The rules of conformance SPEC.md "Missing keys and JSON null" (suite v0.13.0;
+the MySQL any-of rule as of v0.14.0) in forms the suite has no case for.
+tests/integration/test_missing_keys_json_null.py executes them.
 
 - A condition at the top (nothing but AND and OR above it) keeps its plain
   form; elsewhere it must be NULL exactly where CEL fails.
@@ -103,8 +103,8 @@ class TestJsonNullNestedPath:
 
     def test_ternary_condition_is_not_at_the_top(self):
         assert _convert('p.meta.brand == "Acme" ? 1 : 0', PG) == (
-            "CASE WHEN CASE WHEN jsonb_typeof(p.meta->'brand') = 'null' THEN FALSE"
-            " ELSE p.meta->>'brand' = 'Acme' END THEN 1 ELSE 0 END"
+            "CASE CASE WHEN jsonb_typeof(p.meta->'brand') = 'null' THEN FALSE"
+            " ELSE p.meta->>'brand' = 'Acme' END WHEN TRUE THEN 1 WHEN FALSE THEN 0 END"
         )
 
     def test_operands_of_and_or_at_the_top_keep_the_plain_form(self):
@@ -175,8 +175,8 @@ class TestComprehensions:
     @pytest.mark.parametrize(
         ("cel", "expected"),
         [
-            # As in the suite: a conjunct that selects the rows the subquery
-            # does not match.
+            # Bare, as in the suite (v0.14.0): FALSE NOT IN at the top, TRUE
+            # IN as the operand of a NOT at the top.
             (
                 "p.items.all(i, i.qty < 10)",
                 "FALSE NOT IN (SELECT (i.value->>'$.qty') + 0 < 10 FROM {src})",
@@ -185,7 +185,17 @@ class TestComprehensions:
                 "!p.items.exists(i, i.qty > 5)",
                 "NOT (TRUE IN (SELECT (i.value->>'$.qty') + 0 > 5 FROM {src}))",
             ),
-            # Anywhere else (Dialect.any_of_subquery_needs_truth_test).
+            (
+                'p.name == "x" && p.items.all(i, i.qty < 10)',
+                "p.name = 'x' AND FALSE NOT IN (SELECT (i.value->>'$.qty') + 0 < 10 FROM {src})",
+            ),
+            (
+                'p.name == "x" || !p.items.exists(i, i.qty > 5)',
+                "p.name = 'x' OR NOT (TRUE IN (SELECT (i.value->>'$.qty') + 0 > 5 FROM {src}))",
+            ),
+            # Anywhere else (Dialect.any_of_subquery_needs_truth_test), also
+            # where an even number of NOTs folds away: NOT NOT (TRUE IN ...)
+            # selects nothing on 8.0 and 8.4.
             (
                 "!p.items.all(i, i.qty < 10)",
                 "NOT ((FALSE NOT IN (SELECT (i.value->>'$.qty') + 0 < 10 FROM {src})) = TRUE)",
@@ -200,9 +210,22 @@ class TestComprehensions:
                 " FROM {src})) = TRUE))",
             ),
             (
-                'p.name == "x" || !p.items.exists(i, i.qty > 5)',
-                "p.name = 'x' OR NOT ((TRUE IN (SELECT (i.value->>'$.qty') + 0 > 5"
-                " FROM {src})) = TRUE)",
+                "!(!p.items.exists(i, i.qty > 5))",
+                "NOT (NOT ((TRUE IN (SELECT (i.value->>'$.qty') + 0 > 5 FROM {src})) = TRUE))",
+            ),
+            (
+                "!p.items.exists(i, i.qty > 5) ? 1 : 0",
+                "CASE NOT ((TRUE IN (SELECT (i.value->>'$.qty') + 0 > 5 FROM {src})) = TRUE)"
+                " WHEN TRUE THEN 1 WHEN FALSE THEN 0 END",
+            ),
+            (
+                'p.name == "x" ? p.items.all(i, i.qty < 10) : false',
+                "CASE p.name = 'x' WHEN TRUE THEN (FALSE NOT IN (SELECT (i.value->>'$.qty') + 0"
+                " < 10 FROM {src})) = TRUE WHEN FALSE THEN FALSE END",
+            ),
+            (
+                "p.items.all(i, i.qty < 10) == false",
+                "(FALSE NOT IN (SELECT (i.value->>'$.qty') + 0 < 10 FROM {src})) = TRUE IS FALSE",
             ),
         ],
     )

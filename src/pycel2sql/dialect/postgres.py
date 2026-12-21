@@ -200,9 +200,12 @@ class PostgresDialect(Dialect):
         write_expr()
         w.write(")")
 
-    def write_json_array_length(self, w: StringIO, write_expr: WriteFunc) -> None:
+    def write_json_array_length(
+        self, w: StringIO, write_expr: WriteFunc, *, is_jsonb: bool = True
+    ) -> None:
         # The length of an empty JSON array is 0; a missing list stays NULL.
-        w.write("jsonb_array_length(")
+        # A json column takes json_array_length.
+        w.write("jsonb_array_length(" if is_jsonb else "json_array_length(")
         write_expr()
         w.write(")")
 

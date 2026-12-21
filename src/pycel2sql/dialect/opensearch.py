@@ -349,7 +349,9 @@ class OpenSearchDialect(Dialect):
         # nested query.
         write_expr()
 
-    def write_json_array_length(self, w: StringIO, write_expr: WriteFunc) -> None:
+    def write_json_array_length(
+        self, w: StringIO, write_expr: WriteFunc, *, is_jsonb: bool = True
+    ) -> None:
         raise _unsupported("array length")
 
     def write_json_array_membership(

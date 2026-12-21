@@ -203,7 +203,9 @@ class BigQueryDialect(Dialect):
         write_expr()
         w.write("))")
 
-    def write_json_array_length(self, w: StringIO, write_expr: WriteFunc) -> None:
+    def write_json_array_length(
+        self, w: StringIO, write_expr: WriteFunc, *, is_jsonb: bool = True
+    ) -> None:
         w.write("ARRAY_LENGTH(JSON_QUERY_ARRAY(")
         write_expr()
         w.write("))")

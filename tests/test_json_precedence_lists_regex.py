@@ -103,7 +103,7 @@ class TestDuckDBJsonPrecedence:
                 "age > 1 AND (page->>'title') LIKE '%a' ESCAPE '\\'",
             ),
             ('"x" + page.title == "xy"', "'x' || (page->>'title') = 'xy'"),
-            ('page.title == "a" ? 1 : 2', "CASE WHEN (page->>'title') = 'a' THEN 1 ELSE 2 END"),
+            ('page.title == "a" ? 1 : 2', "CASE (page->>'title') = 'a' WHEN TRUE THEN 1 WHEN FALSE THEN 2 END"),
             (
                 "page.title in doc.labels",
                 "EXISTS (SELECT 1 FROM json_each(doc->'labels')"
