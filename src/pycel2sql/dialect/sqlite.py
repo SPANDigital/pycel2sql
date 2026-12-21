@@ -288,9 +288,9 @@ class SQLiteDialect(Dialect):
         unit_lower = unit.lower()
         if unit_lower.endswith("s"):
             unit_lower = unit_lower[:-1]
-        w.write("'+' || ")
+        w.write("'+'||")
         write_value()
-        w.write(f" || ' {unit_lower}s'")
+        w.write(f"||' {unit_lower}s'")
 
     def write_extract(
         self,

@@ -128,6 +128,11 @@ class DuckDBDialect(Dialect):
         write_expr()
         w.write("), 0)")
 
+    def write_split_length(self, w: StringIO, write_split: WriteFunc) -> None:
+        w.write("array_length(")
+        write_split()
+        w.write(")")
+
     def write_list_index(
         self, w: StringIO, write_array: WriteFunc, write_index: WriteFunc
     ) -> None:
@@ -266,6 +271,10 @@ class DuckDBDialect(Dialect):
         w.write("INTERVAL (")
         write_value()
         w.write(f") {unit}")
+
+    def write_interval_literal(self, w: StringIO, value: str, unit: str) -> None:
+        # A non-negative integer literal needs no parentheses.
+        w.write(f"INTERVAL {value} {unit}")
 
     def write_extract(
         self,

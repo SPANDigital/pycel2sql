@@ -245,7 +245,7 @@ class TestBigQueryDateArithmetic:
     @pytest.mark.parametrize(
         ("dialect", "expected"),
         [
-            (DuckDBDialect(), "birthday + INTERVAL (1) MONTH > DATE('2000-01-01')"),
+            (DuckDBDialect(), "birthday + INTERVAL 1 MONTH > DATE('2000-01-01')"),
         ],
     )
     def test_other_dialects_unchanged(self, dialect, expected):

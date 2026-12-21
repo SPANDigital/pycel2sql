@@ -151,9 +151,12 @@ class BigQueryDialect(Dialect):
     def write_array_length(
         self, w: StringIO, dimension: int, write_expr: WriteFunc
     ) -> None:
-        w.write("COALESCE(ARRAY_LENGTH(")
+        # A BigQuery table cannot hold a NULL array ("When you write a NULL
+        # array to a table, it's converted to an empty array", GoogleSQL data
+        # types), so no COALESCE(..., 0) is needed.
+        w.write("ARRAY_LENGTH(")
         write_expr()
-        w.write("), 0)")
+        w.write(")")
 
     def write_list_index(
         self, w: StringIO, write_array: WriteFunc, write_index: WriteFunc

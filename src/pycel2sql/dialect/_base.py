@@ -358,6 +358,17 @@ class Dialect(ABC):
         self, w: StringIO, dimension: int, write_expr: WriteFunc
     ) -> None: ...
 
+    def write_split_length(self, w: StringIO, write_split: WriteFunc) -> None:
+        """Length of the array a string's split() produces.
+
+        The split of a NULL string is NULL, and so is its length: CEL fails on
+        ``null.split(...)``, so no COALESCE(..., 0) goes around it (the
+        conformance suite's SPEC.md, "Splitting a string"). The default is the
+        array length; dialects whose array length takes a COALESCE override
+        this.
+        """
+        self.write_array_length(w, 1, write_split)
+
     @abstractmethod
     def write_list_index(
         self, w: StringIO, write_array: WriteFunc, write_index: WriteFunc
@@ -548,6 +559,16 @@ class Dialect(ABC):
         w.write("INTERVAL ")
         write_value()
         w.write(f" {unit}")
+
+    def write_interval_literal(self, w: StringIO, value: str, unit: str) -> None:
+        """An interval whose quantity is a non-negative integer literal, given
+        as its digits. Default: as :meth:`write_interval`. Override where a
+        literal quantity takes a simpler form (DuckDB)."""
+
+        def write_value() -> None:
+            w.write(value)
+
+        self.write_interval(w, write_value, unit)
 
     @abstractmethod
     def write_extract(

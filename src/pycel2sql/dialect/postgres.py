@@ -126,6 +126,12 @@ class PostgresDialect(Dialect):
         write_expr()
         w.write(f", {dimension}), 0)")
 
+    def write_split_length(self, w: StringIO, write_split: WriteFunc) -> None:
+        # CARDINALITY is 0 for an empty array, where ARRAY_LENGTH(a, 1) is NULL.
+        w.write("CARDINALITY(")
+        write_split()
+        w.write(")")
+
     def write_list_index(
         self, w: StringIO, write_array: WriteFunc, write_index: WriteFunc
     ) -> None:

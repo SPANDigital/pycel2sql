@@ -23,10 +23,10 @@
 # 3.53.1 (Python's sqlite3), DuckDB 1.4.4, 1.4.5, 1.5.6 and 2.0.0. With the
 # suite at v0.4.0 their rows were checked again on PostgreSQL 16.12, MySQL
 # 8.4.13, SQLite 3.53.1 and DuckDB 1.4.4, 1.4.5, 1.5.6 and 2.0.0; they still
-# match. (Every entry the v0.4.0 sync added has since been fixed and removed, and so has every
-# entry the v0.5.0 sync added except the BigQuery COALESCE of
-# json/json_int_compared_with_expression, and every entry the v0.6.0,
-# v0.7.0, v0.8.0, v0.10.0, v0.11.0, v0.12.1, v0.13.0 and v0.14.0 syncs added. The
+# match. (Every entry the v0.3.0 to v0.14.1 syncs added has since been fixed
+# and removed; the last ones, the BigQuery COALESCE around an array length,
+# the SQLite and DuckDB spelling of interval(1, MONTH) and size() of a split,
+# went with v0.14.1. The
 # OpenSearch units of v0.11.0, v0.12.1 and v0.13.0 were checked by execution on
 # OpenSearch 3.5.0 with the suite's fixtures/opensearch, on the SQL plugin's
 # current engine.)
@@ -42,64 +42,4 @@
 # This file belongs to this repository. scripts/sync-conformance.sh never
 # touches it.
 
-- id: arrays/size_list
-  dialects: [bigquery]
-  reason: >-
-    Text only. size() of a list is emitted as COALESCE(ARRAY_LENGTH(string_list), 0); the suite
-    expects the bare ARRAY_LENGTH(string_list). The two differ only for a NULL array, which a
-    BigQuery table cannot hold: the GoogleSQL data types reference says "When you write a NULL
-    array to a table, it's converted to an empty array". Not executed.
-
-- id: arrays/size_list_comparison
-  dialects: [bigquery]
-  reason: >-
-    Text only, as arrays/size_list: COALESCE(ARRAY_LENGTH(string_list), 0) > 0 is emitted where
-    the suite expects ARRAY_LENGTH(string_list) > 0. For a NULL array both forms leave the row
-    out (FALSE against NULL). Not executed.
-
-- id: comprehensions/filter_size
-  dialects: [bigquery]
-  reason: >-
-    Text only. COALESCE(ARRAY_LENGTH(ARRAY(SELECT x FROM UNNEST(string_list) AS x WHERE x !=
-    'bad')), 0) = 1 is emitted where the suite expects the ARRAY_LENGTH without COALESCE, as in
-    arrays/size_list; ARRAY(subquery) is never NULL, so the COALESCE changes nothing. Not
-    executed.
-
-- id: json/json_int_compared_with_expression
-  dialects: [bigquery]
-  reason: >-
-    Text only, as arrays/size_list: COALESCE(ARRAY_LENGTH(string_list), 0) = CAST(JSON_VALUE(...)
-    AS FLOAT64) is emitted where the suite expects ARRAY_LENGTH(string_list) without COALESCE.
-    A BigQuery table cannot hold a NULL array. Not executed.
-
-- id: strings/split_size
-  dialects: [postgresql, duckdb, bigquery, spark]
-  reason: >-
-    Text only. size() of a split is wrapped in COALESCE(..., 0), with ARRAY_LENGTH(..., 1) on
-    PostgreSQL: COALESCE(ARRAY_LENGTH(STRING_TO_ARRAY(name, ' '), 1), 0) = 3,
-    COALESCE(array_length(STRING_SPLIT(name, ' ')), 0) = 3, COALESCE(ARRAY_LENGTH(SPLIT(name,
-    ' ')), 0) = 3 and COALESCE(size(split(name, ' ')), 0) = 3 are emitted where v0.14.1 expects
-    CARDINALITY(STRING_TO_ARRAY(name, ' ')) and the bare length elsewhere. They differ only for
-    a NULL name (0 instead of NULL), which the fixtures do not hold: rows match on PostgreSQL
-    and DuckDB.
-
-- id: strings/split_literal_size
-  dialects: [postgresql, duckdb, bigquery, spark]
-  reason: >-
-    Text only, as strings/split_size: COALESCE(..., 0) around the length of a split of a
-    literal; rows match on PostgreSQL and DuckDB.
-
-- id: timestamps/interval_month
-  dialects: [sqlite, duckdb]
-  reason: >-
-    Text only; interval(1, MONTH) differs in spelling. SQLite: '+' || 1 || ' months' is emitted
-    where the suite expects '+'||1||' months'. DuckDB: INTERVAL (1) MONTH is emitted where the
-    suite expects INTERVAL 1 MONTH. The case is not a condition, so there are no rows; values
-    match on SQLite 3.53.1 and on DuckDB 1.4.4, 1.4.5, 1.5.6 and 2.0.0.
-
-- id: timestamps/date_plus_interval
-  dialects: [duckdb]
-  reason: >-
-    Text only. birthday + INTERVAL (1) MONTH > DATE('2000-01-01') is emitted where the suite
-    expects INTERVAL 1 MONTH without parentheses. Rows and values match on DuckDB 1.4.4, 1.4.5,
-    1.5.6 and 2.0.0.
+[]

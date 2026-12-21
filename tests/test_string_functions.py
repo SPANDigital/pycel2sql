@@ -4,7 +4,14 @@ import pytest
 
 from pycel2sql import convert, convert_parameterized
 from pycel2sql._errors import InvalidArgumentsError, UnsupportedOperationError
-from pycel2sql.dialect import DuckDBDialect, MySQLDialect, PostgresDialect, SQLiteDialect
+from pycel2sql.dialect import (
+    BigQueryDialect,
+    DuckDBDialect,
+    MySQLDialect,
+    PostgresDialect,
+    SparkDialect,
+    SQLiteDialect,
+)
 
 
 class TestLowerAscii:
@@ -205,7 +212,7 @@ class TestSplit:
 
     def test_with_limit_zero(self):
         result = convert("'a,b,c'.split(',', 0).size() == 0")
-        assert result == "COALESCE(ARRAY_LENGTH(ARRAY[]::text[], 1), 0) = 0"
+        assert result == "CARDINALITY(ARRAY[]::text[]) = 0"
 
     def test_with_limit_one(self):
         result = convert("'a,b,c'.split(',', 1) == ['a,b,c']")
@@ -213,7 +220,7 @@ class TestSplit:
 
     def test_with_limit_two(self):
         result = convert("'a,b,c,d'.split(',', 2).size() == 2")
-        assert result == "COALESCE(ARRAY_LENGTH((STRING_TO_ARRAY('a,b,c,d', ','))[1:2], 1), 0) = 2"
+        assert result == "CARDINALITY((STRING_TO_ARRAY('a,b,c,d', ','))[1:2]) = 2"
 
     def test_with_limit_three(self):
         result = convert("'one;two;three;four'.split(';', 3) == ['one', 'two', 'three']")
@@ -271,3 +278,81 @@ class TestFormatPerDialect:
         from pycel2sql.dialect.mysql import MySQLDialect
         with pytest.raises(UnsupportedDialectFeatureError, match="format"):
             convert("'%s'.format([name])", dialect=MySQLDialect())
+
+
+class TestSplitSize:
+    """size() of a split has no COALESCE(..., 0): the split of a NULL string is
+    NULL, and so is its length (conformance SPEC.md, "Splitting a string").
+    The length of a native array keeps its own form."""
+
+    @pytest.mark.parametrize(
+        ("dialect", "expected"),
+        [
+            (PostgresDialect(), "CARDINALITY(STRING_TO_ARRAY(name, ' ')) = 3"),
+            (DuckDBDialect(), "array_length(STRING_SPLIT(name, ' ')) = 3"),
+            (BigQueryDialect(), "ARRAY_LENGTH(SPLIT(name, ' ')) = 3"),
+            (SparkDialect(), "size(split(name, ' ')) = 3"),
+        ],
+    )
+    def test_function_form(self, dialect, expected):
+        assert convert('size(name.split(" ")) == 3', dialect=dialect) == expected
+
+    @pytest.mark.parametrize(
+        ("dialect", "expected"),
+        [
+            (PostgresDialect(), "CARDINALITY((STRING_TO_ARRAY(name, ' '))[1:2]) = 2"),
+            (DuckDBDialect(), "array_length(STRING_SPLIT(name, ' ')[1:2]) = 2"),
+            (SparkDialect(), "size(split(name, ' ', 2)) = 2"),
+        ],
+    )
+    def test_with_limit(self, dialect, expected):
+        assert convert('name.split(" ", 2).size() == 2', dialect=dialect) == expected
+
+    def test_parameterized(self):
+        result = convert_parameterized('name.split(" ").size() == 3', dialect=PostgresDialect())
+        assert result.sql == "CARDINALITY(STRING_TO_ARRAY(name, $1)) = $2"
+        assert result.parameters == [" ", 3]
+
+    @pytest.mark.parametrize(
+        ("dialect", "expected"),
+        [
+            (PostgresDialect(), "COALESCE(ARRAY_LENGTH(ARRAY[1, 2], 1), 0) = 2"),
+            (DuckDBDialect(), "COALESCE(array_length([1, 2]), 0) = 2"),
+            (BigQueryDialect(), "ARRAY_LENGTH([1, 2]) = 2"),
+            (SparkDialect(), "COALESCE(size(array(1, 2)), 0) = 2"),
+        ],
+    )
+    def test_native_array_unchanged(self, dialect, expected):
+        assert convert("[1, 2].size() == 2", dialect=dialect) == expected
+
+
+class TestIntervalLiteral:
+    """A non-negative integer literal quantity is written bare on DuckDB; a
+    negative one, an expression or a parameter stays in parentheses."""
+
+    @pytest.mark.parametrize(
+        ("cel", "expected"),
+        [
+            ("interval(1, MONTH)", "INTERVAL 1 MONTH"),
+            ("interval(-1, MONTH)", "INTERVAL (-1) MONTH"),
+            ("interval(n, MONTH)", "INTERVAL (n) MONTH"),
+            ("interval(n + 1, MONTH)", "INTERVAL (n + 1) MONTH"),
+        ],
+    )
+    def test_duckdb(self, cel, expected):
+        assert convert(cel, dialect=DuckDBDialect()) == expected
+
+    def test_duckdb_parameterized(self):
+        result = convert_parameterized("interval(1, MONTH)", dialect=DuckDBDialect())
+        assert result.sql == "INTERVAL ($1) MONTH"
+        assert result.parameters == [1]
+
+    @pytest.mark.parametrize(
+        ("cel", "expected"),
+        [
+            ("interval(1, MONTH)", "'+'||1||' months'"),
+            ("interval(n, DAY)", "'+'||n||' days'"),
+        ],
+    )
+    def test_sqlite(self, cel, expected):
+        assert convert(cel, dialect=SQLiteDialect()) == expected
