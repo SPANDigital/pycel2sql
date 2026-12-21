@@ -1921,6 +1921,11 @@ class Converter(Interpreter[Token, None]):
         """size() as a method call on an object."""
         if self._write_json_list_size(obj):
             return
+        if self._is_split_call(obj):
+            self._dialect.write_split_length(
+                self._w, lambda: self._visit_child(obj)
+            )
+            return
         if self._is_array_expression(obj):
             self._dialect.write_array_length(
                 self._w, 1, lambda: self._visit_child(obj)
@@ -1950,6 +1955,11 @@ class Converter(Interpreter[Token, None]):
     def _visit_size_func(self, arg: Branch) -> None:
         """size(x) function call."""
         if self._write_json_list_size(arg):
+            return
+        if self._is_split_call(arg):
+            self._dialect.write_split_length(
+                self._w, lambda: self._visit_child(arg)
+            )
             return
         if self._is_array_expression(arg):
             self._dialect.write_array_length(
@@ -2662,6 +2672,15 @@ class Converter(Interpreter[Token, None]):
                 unit = str(ident_node.children[0])
             else:
                 raise InvalidArgumentsError("interval() requires a unit identifier")
+        value_token = _get_literal_token(args[0])
+        if (
+            not self._parameterize
+            and value_token is not None
+            and str(value_token).isdigit()
+        ):
+            # A quantity written into the SQL as a plain non-negative integer.
+            self._dialect.write_interval_literal(self._w, str(value_token), unit)
+            return
         self._dialect.write_interval(
             self._w,
             lambda: self._visit_child(args[0]),
@@ -3911,6 +3930,22 @@ class Converter(Interpreter[Token, None]):
         if tok is None:
             return False
         return _is_int_token(tok) or _is_float_token(tok) or _is_uint_token(tok)
+
+    @staticmethod
+    def _is_split_call(tree: Branch) -> bool:
+        """Whether ``tree`` is a call of the strings extension's split()."""
+        node = tree
+        while isinstance(node, Tree) and node.data in (
+            "expr", "conditionalor", "conditionaland", "relation",
+            "addition", "multiplication", "unary", "member", "primary",
+        ) and len(node.children) == 1:
+            node = node.children[0]
+        return (
+            isinstance(node, Tree)
+            and node.data == "member_dot_arg"
+            and len(node.children) > 1
+            and str(node.children[1]) == "split"
+        )
 
     def _is_array_expression(self, tree: Branch) -> bool:
         """Check if a tree produces an array result.

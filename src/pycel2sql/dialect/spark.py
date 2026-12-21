@@ -366,6 +366,11 @@ class SparkDialect(Dialect):
         write_expr()
         w.write("), 0)")
 
+    def write_split_length(self, w: StringIO, write_split: WriteFunc) -> None:
+        w.write("size(")
+        write_split()
+        w.write(")")
+
     def write_list_index(
         self, w: StringIO, write_array: WriteFunc, write_index: WriteFunc
     ) -> None:
