@@ -29,7 +29,8 @@
 # split and time(), went with v0.16.0. The
 # OpenSearch units of v0.11.0, v0.12.1 and v0.13.0 were checked by execution on
 # OpenSearch 3.5.0 with the suite's fixtures/opensearch, on the SQL plugin's
-# current engine.)
+# current engine.) The entries the v0.17.0 sync added were checked the same
+# way on PostgreSQL 16.12, MySQL 8.4.13, SQLite 3.53.1 and DuckDB 1.4.4.
 # "Rows match" means the SQL this library generates selected
 # the ids the case lists on each of those versions, and "values match" that
 # SELECT id, (<generated SQL>) and SELECT id, (<suite SQL>) gave the same value
@@ -42,4 +43,183 @@
 # This file belongs to this repository. scripts/sync-conformance.sh never
 # touches it.
 
-[]
+- id: arrays/list_index_computed
+  dialects: [sqlite]
+  reason: >-
+    Real defect. A computed list index is written '$[' || i || ']' without parentheses, where SPEC.md
+    "Computed list indexes" wants '$[' || (i) || ']'; || binds before +, and SQLite 3.53.1 fails ("bad
+    JSON path").
+
+- id: casts/cast_double_string
+  dialects: [mysql]
+  reason: >-
+    Real defect. double() is CAST(x AS DECIMAL) on MySQL, DECIMAL(10, 0), which rounds, where SPEC.md
+    "double()" wants CAST(x AS DOUBLE). Wrong rows on MySQL 8.4.
+
+- id: casts/cast_double_int
+  dialects: [mysql]
+  reason: >-
+    Text only. double() is CAST(x AS DECIMAL) on MySQL where SPEC.md "double()" wants CAST(x AS DOUBLE);
+    an integer column casts the same either way. Rows match on MySQL 8.4.
+
+- id: json/json_has_field
+  dialects: [bigquery, spark]
+  reason: >-
+    Real defect. has() on a JSON field is JSON_VALUE(x, '$.k') IS NOT NULL on BigQuery and
+    get_json_object(x, '$.k') IS NOT NULL on Spark, false for a key whose value is JSON null, where
+    SPEC.md "has() on BigQuery and Spark" wants JSON_QUERY(x, '$.k') IS NOT NULL and
+    array_contains(json_object_keys(x), 'k'). BigQuery and Spark not executed; wrong by their
+    documentation.
+
+- id: json/json_has_nested_field
+  dialects: [bigquery, spark]
+  reason: >-
+    Real defect. has() on a JSON field is JSON_VALUE(x, '$.k') IS NOT NULL on BigQuery and
+    get_json_object(x, '$.k') IS NOT NULL on Spark, false for a key whose value is JSON null, where
+    SPEC.md "has() on BigQuery and Spark" wants JSON_QUERY(x, '$.k') IS NOT NULL and
+    array_contains(json_object_keys(x), 'k'). BigQuery and Spark not executed; wrong by their
+    documentation.
+
+- id: json/json_has_field_json_column
+  dialects: [bigquery, spark]
+  reason: >-
+    Real defect. has() on a JSON field is JSON_VALUE(x, '$.k') IS NOT NULL on BigQuery and
+    get_json_object(x, '$.k') IS NOT NULL on Spark, false for a key whose value is JSON null, where
+    SPEC.md "has() on BigQuery and Spark" wants JSON_QUERY(x, '$.k') IS NOT NULL and
+    array_contains(json_object_keys(x), 'k'). BigQuery and Spark not executed; wrong by their
+    documentation.
+
+- id: json/json_has_field_negated
+  dialects: [bigquery, spark]
+  reason: >-
+    Real defect. has() on a JSON field is JSON_VALUE(x, '$.k') IS NOT NULL on BigQuery and
+    get_json_object(x, '$.k') IS NOT NULL on Spark, false for a key whose value is JSON null, where
+    SPEC.md "has() on BigQuery and Spark" wants JSON_QUERY(x, '$.k') IS NOT NULL and
+    array_contains(json_object_keys(x), 'k'). BigQuery and Spark not executed; wrong by their
+    documentation.
+
+- id: json/json_array_objects_has_nested
+  dialects: [bigquery, spark]
+  reason: >-
+    Real defect. has() on a JSON field is JSON_VALUE(x, '$.k') IS NOT NULL on BigQuery and
+    get_json_object(x, '$.k') IS NOT NULL on Spark, false for a key whose value is JSON null, where
+    SPEC.md "has() on BigQuery and Spark" wants JSON_QUERY(x, '$.k') IS NOT NULL and
+    array_contains(json_object_keys(x), 'k'). BigQuery and Spark not executed; wrong by their
+    documentation.
+
+- id: json/json_array_objects_has_nested_json_column
+  dialects: [bigquery, spark]
+  reason: >-
+    Real defect. has() on a JSON field is JSON_VALUE(x, '$.k') IS NOT NULL on BigQuery and
+    get_json_object(x, '$.k') IS NOT NULL on Spark, false for a key whose value is JSON null, where
+    SPEC.md "has() on BigQuery and Spark" wants JSON_QUERY(x, '$.k') IS NOT NULL and
+    array_contains(json_object_keys(x), 'k'). BigQuery and Spark not executed; wrong by their
+    documentation.
+
+- id: json/json_dyn_list_objects_has_nested
+  dialects: [bigquery, spark]
+  reason: >-
+    Real defect. has() on a JSON field is JSON_VALUE(x, '$.k') IS NOT NULL on BigQuery and
+    get_json_object(x, '$.k') IS NOT NULL on Spark, false for a key whose value is JSON null, where
+    SPEC.md "has() on BigQuery and Spark" wants JSON_QUERY(x, '$.k') IS NOT NULL and
+    array_contains(json_object_keys(x), 'k'). BigQuery and Spark not executed; wrong by their
+    documentation.
+
+- id: json/json_dyn_list_objects_has_nested_json_column
+  dialects: [bigquery, spark]
+  reason: >-
+    Real defect. has() on a JSON field is JSON_VALUE(x, '$.k') IS NOT NULL on BigQuery and
+    get_json_object(x, '$.k') IS NOT NULL on Spark, false for a key whose value is JSON null, where
+    SPEC.md "has() on BigQuery and Spark" wants JSON_QUERY(x, '$.k') IS NOT NULL and
+    array_contains(json_object_keys(x), 'k'). BigQuery and Spark not executed; wrong by their
+    documentation.
+
+- id: regex/non_capturing_group_quantified
+  dialects: [postgresql, mysql, duckdb, bigquery]
+  reason: >-
+    Text only. (?: is rewritten to ( where SPEC.md "Rewriting regular expressions" passes it unchanged;
+    (ab)+ and (?:ab)+ match the same strings. Rows match on PostgreSQL 16, MySQL 8.4, DuckDB 1.4.4.
+
+- id: regex/non_capturing_group_quantified
+  dialects: [spark]
+  reason: >-
+    Real defect. Spark refuses (?:ab)+ as a nested quantifier (invalid-regex) where SPEC.md "Rewriting
+    regular expressions" converts it: the ? of (?: opens a group and is not a quantifier.
+
+- id: regex/group_opening_in_bracket_expression
+  dialects: [postgresql, mysql, duckdb, bigquery]
+  reason: >-
+    Real defect. Every (?: of the pattern is rewritten to ( (and on PostgreSQL every class escape to its
+    POSIX form), also inside a bracket expression or after a backslash, where SPEC.md "Rewriting regular
+    expressions" passes the pattern unchanged. Wrong rows on PostgreSQL 16, MySQL 8.4, DuckDB 1.4.4;
+    BigQuery not executed, the same rewrite is wrong there by RE2's syntax.
+
+- id: regex/escaped_parenthesis_before_question_colon
+  dialects: [postgresql, mysql, duckdb, bigquery]
+  reason: >-
+    Real defect. Every (?: of the pattern is rewritten to ( (and on PostgreSQL every class escape to its
+    POSIX form), also inside a bracket expression or after a backslash, where SPEC.md "Rewriting regular
+    expressions" passes the pattern unchanged. Wrong rows on PostgreSQL 16, MySQL 8.4, DuckDB 1.4.4;
+    BigQuery not executed, the same rewrite is wrong there by RE2's syntax.
+
+- id: regex/class_escape_in_bracket_expression
+  dialects: [postgresql]
+  reason: >-
+    Real defect. On PostgreSQL a class escape inside a bracket expression is rewritten, [\d-] to
+    [[[:digit:]]-], where SPEC.md "Rewriting regular expressions" leaves it. Wrong rows on PostgreSQL
+    16.
+
+- id: strings/join
+  dialects: [mysql]
+  reason: >-
+    Real defect. join() converts on MySQL (JSON_UNQUOTE of the list) where SPEC.md "Joining a list"
+    wants unsupported-dialect-feature.
+
+- id: strings/split_regex_metacharacter
+  dialects: [spark]
+  reason: >-
+    Real defect. The literal delimiter of split() is passed unescaped to Spark's split, which takes a
+    Java regular expression, where SPEC.md "Splitting a string" escapes each of \^$.|?*+()[]{}. Spark
+    not executed; wrong by its documentation (split at '.' splits at every character).
+
+- id: strings/split_regex_metacharacter_parameterized
+  dialects: [spark]
+  reason: >-
+    Real defect. As strings/split_regex_metacharacter, with the bound value '.' where SPEC.md wants
+    '\.'.
+
+- id: strings/split_delimiter_not_literal
+  dialects: [spark]
+  reason: >-
+    Real defect. A split() delimiter that is not a literal converts on Spark, where SPEC.md "Splitting a
+    string" wants unsupported-dialect-feature (it would be read as a regular expression).
+
+- id: timestamps/timestamp_literal_milliseconds
+  dialects: [mysql, sqlite]
+  reason: >-
+    Real defect. A timestamp literal with a fraction of a second is CAST(s AS DATETIME) on MySQL (which
+    rounds it) and datetime(s) on SQLite (which drops it), where SPEC.md "Timestamp literals" wants
+    CAST(s AS DATETIME(6)) and strftime('%Y-%m-%d %H:%M:%f', s). Wrong rows on MySQL 8.4 and SQLite
+    3.53.1.
+
+- id: timestamps/timestamp_literal_getMilliseconds
+  dialects: [mysql, sqlite]
+  reason: >-
+    Real defect. A timestamp literal with a fraction of a second is CAST(s AS DATETIME) on MySQL (which
+    rounds it) and datetime(s) on SQLite (which drops it), where SPEC.md "Timestamp literals" wants
+    CAST(s AS DATETIME(6)) and strftime('%Y-%m-%d %H:%M:%f', s). Wrong rows on MySQL 8.4 and SQLite
+    3.53.1.
+
+- id: timestamps/timestamp_literal_microseconds
+  dialects: [mysql]
+  reason: >-
+    Real defect. A timestamp literal with a fraction of a second is CAST(s AS DATETIME) on MySQL (which
+    rounds it) and datetime(s) on SQLite (which drops it), where SPEC.md "Timestamp literals" wants
+    CAST(s AS DATETIME(6)) and strftime('%Y-%m-%d %H:%M:%f', s). Wrong rows on MySQL 8.4 and SQLite
+    3.53.1.
+
+- id: timestamps/timestamp_literal_microseconds
+  dialects: [sqlite]
+  reason: >-
+    Real defect. A timestamp literal with four to six fraction digits converts on SQLite (datetime(s),
+    which drops the fraction) where SPEC.md "Timestamp literals" wants unsupported-dialect-feature.
