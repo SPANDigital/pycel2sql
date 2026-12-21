@@ -343,7 +343,7 @@ class TestDurationArithmetic:
         _cases({
             "postgres": "created_at + (n) * INTERVAL '1 HOUR' < other_at",
             "mysql": "created_at + INTERVAL n HOUR < other_at",
-            "sqlite": "datetime(created_at, '+'||n||' hours') < other_at",
+            "sqlite": "datetime(created_at, (n)||' hours') < other_at",
             "duckdb": "created_at + INTERVAL (n) HOUR < other_at",
             "bigquery": "TIMESTAMP_ADD(created_at, INTERVAL n HOUR) < other_at",
             "spark": "created_at + (n) * INTERVAL 1 HOUR < other_at",

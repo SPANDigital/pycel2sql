@@ -11,6 +11,12 @@ from pycel2sql.dialect._base import Dialect, WriteFunc
 
 # A literal datetime() modifier as write_duration writes it: '+1 hours'.
 _SIGNED_MODIFIER_RE = re.compile(r"'[+-][^']*'")
+# An interval of an unsigned integer literal: '+'||2||' days'.
+_PLUS_LITERAL_INTERVAL_RE = re.compile(r"'\+'\|\|(\d+)(\|\|' [a-z]+')")
+# Any other interval, its quantity in parentheses: (age - 19)||' days'.
+_QUANTITY_INTERVAL_RE = re.compile(r"\(.*\)\|\|' [a-z]+'", re.DOTALL)
+# The function that applies a modifier to each kind of value.
+_MODIFIER_FUNCTIONS = {"date": "date", "time": "time"}
 
 # SQLite reserved keywords
 _SQLITE_RESERVED: set[str] = {
@@ -282,15 +288,29 @@ class SQLiteDialect(Dialect):
         else:
             w.write(f"'{sign}{magnitude} {unit_lower}s'")
 
-    def write_interval(
-        self, w: StringIO, write_value: WriteFunc, unit: str
-    ) -> None:
+    @staticmethod
+    def _modifier_unit(unit: str) -> str:
         unit_lower = unit.lower()
         if unit_lower.endswith("s"):
             unit_lower = unit_lower[:-1]
-        w.write("'+'||")
+        return f"{unit_lower}s"
+
+    def write_interval(
+        self, w: StringIO, write_value: WriteFunc, unit: str
+    ) -> None:
+        # SQLite has no interval type: an interval is a date()/datetime()
+        # modifier string. A quantity that is not an unsigned integer literal
+        # (a negative number, an expression, a parameter) is in parentheses,
+        # with no sign of its own: '+'||-2||' days' is '+-2 days', which
+        # date() rejects, and `||` binds more tightly than `-` (the conformance
+        # suite's SPEC.md, "Intervals").
+        w.write("(")
         write_value()
-        w.write(f"||' {unit_lower}s'")
+        w.write(f")||' {self._modifier_unit(unit)}'")
+
+    def write_interval_literal(self, w: StringIO, value: str, unit: str) -> None:
+        # An unsigned integer literal follows an explicit '+'.
+        w.write(f"'+'||{value}||' {self._modifier_unit(unit)}'")
 
     def write_extract(
         self,
@@ -330,8 +350,29 @@ class SQLiteDialect(Dialect):
         write_ts: WriteFunc,
         write_dur: WriteFunc,
     ) -> None:
-        w.write("datetime(")
-        write_ts()
+        self.write_temporal_arithmetic(w, op, "timestamp", write_ts, write_dur)
+
+    def write_date_arithmetic(
+        self,
+        w: StringIO,
+        op: str,
+        write_date: WriteFunc,
+        write_dur: WriteFunc,
+    ) -> None:
+        self.write_temporal_arithmetic(w, op, "datetime", write_date, write_dur)
+
+    def write_temporal_arithmetic(
+        self,
+        w: StringIO,
+        op: str,
+        kind: str,
+        write_value: WriteFunc,
+        write_dur: WriteFunc,
+    ) -> None:
+        # x + modifier is date(x, m) for a date, time(x, m) for a time and
+        # datetime(x, m) otherwise; x - modifier takes the negated modifier.
+        w.write(f"{_MODIFIER_FUNCTIONS.get(kind, 'datetime')}(")
+        write_value()
         w.write(", ")
         start = w.tell()
         write_dur()
@@ -339,10 +380,18 @@ class SQLiteDialect(Dialect):
             modifier = w.getvalue()[start:]
             w.seek(start)
             w.truncate()
+            plus_literal = _PLUS_LITERAL_INTERVAL_RE.fullmatch(modifier)
             if _SIGNED_MODIFIER_RE.fullmatch(modifier):
                 # A literal modifier from write_duration: flip its sign.
                 flipped = "-" if modifier[1] == "+" else "+"
                 w.write(f"'{flipped}{modifier[2:]}")
+            elif plus_literal:
+                # '+'||1||' months' becomes '-'||1||' months'.
+                w.write(f"'-'||{plus_literal.group(1)}{plus_literal.group(2)}")
+            elif _QUANTITY_INTERVAL_RE.fullmatch(modifier):
+                # (q)||' days' becomes -(q)||' days'; flipping a leading sign
+                # of '+'||-2||' days' would give '--2 days'.
+                w.write(f"-{modifier}")
             else:
                 # A modifier built at run time: replace '+' with '-'.
                 w.write(f"REPLACE({modifier}, '+', '-')")
@@ -386,6 +435,12 @@ class SQLiteDialect(Dialect):
     def write_split_with_limit(
         self, w: StringIO, write_str: WriteFunc, write_delim: WriteFunc, limit: int
     ) -> None:
+        raise UnsupportedDialectFeatureError(
+            "split not supported by SQLite dialect",
+            "SQLite does not have a native string split function",
+        )
+
+    def write_split_short(self, w: StringIO, write_str: WriteFunc, limit: int) -> None:
         raise UnsupportedDialectFeatureError(
             "split not supported by SQLite dialect",
             "SQLite does not have a native string split function",

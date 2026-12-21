@@ -212,27 +212,44 @@ class TestSplit:
 
     def test_with_limit_zero(self):
         result = convert("'a,b,c'.split(',', 0).size() == 0")
-        assert result == "CARDINALITY(ARRAY[]::text[]) = 0"
+        assert result == (
+            "CARDINALITY(CASE WHEN 'a,b,c' IS NOT NULL THEN ARRAY[]::text[] END) = 0"
+        )
 
     def test_with_limit_one(self):
         result = convert("'a,b,c'.split(',', 1) == ['a,b,c']")
-        assert result == "ARRAY['a,b,c'] = ARRAY['a,b,c']"
+        assert result == (
+            "CASE WHEN 'a,b,c' IS NOT NULL THEN ARRAY['a,b,c'] END = ARRAY['a,b,c']"
+        )
 
     def test_with_limit_two(self):
         result = convert("'a,b,c,d'.split(',', 2).size() == 2")
-        assert result == "CARDINALITY((STRING_TO_ARRAY('a,b,c,d', ','))[1:2]) = 2"
+        whole = "STRING_TO_ARRAY('a,b,c,d', ',')"
+        assert result == (
+            f"CARDINALITY(CASE WHEN CARDINALITY({whole}) > 2 THEN ({whole})[1:1] || "
+            f"ARRAY_TO_STRING(({whole})[2:], ',') ELSE {whole} END) = 2"
+        )
 
     def test_with_limit_three(self):
-        result = convert("'one;two;three;four'.split(';', 3) == ['one', 'two', 'three']")
-        assert result == "(STRING_TO_ARRAY('one;two;three;four', ';'))[1:3] = ARRAY['one', 'two', 'three']"
+        result = convert("'one;two;three;four'.split(';', 3) == ['one', 'two', 'three;four']")
+        whole = "STRING_TO_ARRAY('one;two;three;four', ';')"
+        assert result == (
+            f"CASE WHEN CARDINALITY({whole}) > 3 THEN ({whole})[1:2] || "
+            f"ARRAY_TO_STRING(({whole})[3:], ';') ELSE {whole} END "
+            "= ARRAY['one', 'two', 'three;four']"
+        )
 
     def test_with_space_delimiter(self):
         result = convert("'hello world'.split(' ') == ['hello', 'world']")
         assert result == "STRING_TO_ARRAY('hello world', ' ') = ARRAY['hello', 'world']"
 
-    def test_negative_limit_error(self):
-        with pytest.raises(UnsupportedOperationError, match="split.*negative limit"):
-            convert("'a,b,c'.split(',', -2)")
+    def test_negative_limit_is_no_limit(self):
+        result = convert("'a,b,c'.split(',', -2) == ['a', 'b', 'c']")
+        assert result == "STRING_TO_ARRAY('a,b,c', ',') = ARRAY['a', 'b', 'c']"
+
+    def test_non_literal_limit_error(self):
+        with pytest.raises(UnsupportedOperationError, match="split"):
+            convert("'a,b,c'.split(',', size(name))")
 
 
 class TestJoin:
@@ -300,8 +317,18 @@ class TestSplitSize:
     @pytest.mark.parametrize(
         ("dialect", "expected"),
         [
-            (PostgresDialect(), "CARDINALITY((STRING_TO_ARRAY(name, ' '))[1:2]) = 2"),
-            (DuckDBDialect(), "array_length(STRING_SPLIT(name, ' ')[1:2]) = 2"),
+            (
+                PostgresDialect(),
+                "CARDINALITY(CASE WHEN CARDINALITY(STRING_TO_ARRAY(name, ' ')) > 2 THEN "
+                "(STRING_TO_ARRAY(name, ' '))[1:1] || ARRAY_TO_STRING((STRING_TO_ARRAY("
+                "name, ' '))[2:], ' ') ELSE STRING_TO_ARRAY(name, ' ') END) = 2",
+            ),
+            (
+                DuckDBDialect(),
+                "array_length(CASE WHEN array_length(STRING_SPLIT(name, ' ')) > 2 THEN "
+                "STRING_SPLIT(name, ' ')[1:1] || [array_to_string(STRING_SPLIT(name, ' ')"
+                "[2:], ' ')] ELSE STRING_SPLIT(name, ' ') END) = 2",
+            ),
             (SparkDialect(), "size(split(name, ' ', 2)) = 2"),
         ],
     )
@@ -351,7 +378,8 @@ class TestIntervalLiteral:
         ("cel", "expected"),
         [
             ("interval(1, MONTH)", "'+'||1||' months'"),
-            ("interval(n, DAY)", "'+'||n||' days'"),
+            ("interval(n, DAY)", "(n)||' days'"),
+            ("interval(-2, DAY)", "(-2)||' days'"),
         ],
     )
     def test_sqlite(self, cel, expected):

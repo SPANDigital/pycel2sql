@@ -608,6 +608,27 @@ class Dialect(ABC):
         """
         self.write_timestamp_arithmetic(w, op, write_date, write_dur)
 
+    def write_temporal_arithmetic(
+        self,
+        w: StringIO,
+        op: str,
+        kind: str,
+        write_value: WriteFunc,
+        write_dur: WriteFunc,
+    ) -> None:
+        """``<value> <op> <duration or interval>``, where ``kind`` is what the
+        value is known to be: ``"date"``, ``"datetime"``, ``"time"`` or
+        ``"timestamp"`` (anything else).
+
+        Default: ``write_date_arithmetic`` for a date or a datetime and
+        ``write_timestamp_arithmetic`` otherwise. Override where each kind
+        takes its own form (SQLite's ``date()``, ``datetime()`` and ``time()``).
+        """
+        if kind in ("date", "datetime"):
+            self.write_date_arithmetic(w, op, write_value, write_dur)
+        else:
+            self.write_timestamp_arithmetic(w, op, write_value, write_dur)
+
     # --- String Functions ---
 
     @abstractmethod
@@ -719,7 +740,35 @@ class Dialect(ABC):
     @abstractmethod
     def write_split_with_limit(
         self, w: StringIO, write_str: WriteFunc, write_delim: WriteFunc, limit: int
-    ) -> None: ...
+    ) -> None:
+        """``s.split(d, n)`` for a literal ``n`` of 2 or more: at most ``n``
+        pieces, the last holding the rest of the string (the conformance
+        suite's SPEC.md, "Splitting a string"). ``write_str`` and
+        ``write_delim`` may be called more than once; each call binds its
+        parameters again."""
+        ...
+
+    def write_split_short(self, w: StringIO, write_str: WriteFunc, limit: int) -> None:
+        """``s.split(d, 0)`` (the empty list) or ``s.split(d, 1)`` (the list of
+        ``s``), NULL where ``s`` is NULL, as CEL fails on ``null.split()``:
+        ``CASE WHEN s IS NOT NULL THEN <list> END``. The delimiter is not
+        written. Override to raise where the dialect has no split."""
+        w.write("CASE WHEN ")
+        write_str()
+        w.write(" IS NOT NULL THEN ")
+        if limit == 0:
+            self.write_empty_typed_array(w, "text")
+        else:
+            self.write_array_literal_open(w)
+            write_str()
+            self.write_array_literal_close(w)
+        w.write(" END")
+
+    def split_with_limit_is_case(self, limit: int) -> bool:
+        """Whether ``s.split(d, limit)`` is written as ``CASE ... END`` here,
+        which is parenthesized as the operand of a subscript. Default: for
+        every limit of 0 or more."""
+        return limit >= 0
 
     @abstractmethod
     def write_join(

@@ -3,9 +3,9 @@
 The split of a NULL string is NULL, and so is its length: CEL fails on
 ``null.split(...)``. Up to 0.16.0 a COALESCE(..., 0) made it 0, so that
 ``email.split("@").size() == 0`` selected Charlie, whose email is NULL. The
-suite's fixtures hold no NULL name, so it does not cover this. Nor does it
-cover the limited splits, whose length on PostgreSQL is CARDINALITY, as
-ARRAY_LENGTH(a, 1) is NULL for an empty array.
+suite's fixtures hold no NULL name, so it does not cover this. The limited
+splits' length on PostgreSQL is CARDINALITY, as ARRAY_LENGTH(a, 1) is NULL for
+an empty array.
 """
 
 from __future__ import annotations
@@ -25,8 +25,11 @@ CASES = [
     ('email.split("@").size() == 0', set()),
     ('size(email.split("@")) == 2', WITH_EMAIL),
     ('!(email.split("@").size() == 0)', WITH_EMAIL),
-    ('email.split("@", 0).size() == 0', ALL_NAMES),
-    ('email.split("@", 1).size() == 1', ALL_NAMES),
+    # A limit of 0 or 1 splits nothing, but the list is still NULL for a NULL
+    # email (Charlie). Up to 0.17.0 they were the bare ARRAY[]::text[] and
+    # ARRAY[email] and selected him.
+    ('email.split("@", 0).size() == 0', WITH_EMAIL),
+    ('email.split("@", 1).size() == 1', WITH_EMAIL),
     ('email.split(".", 2).size() == 2', WITH_EMAIL),
     ('"a,b,c".split(",").size() == 3', ALL_NAMES),
 ]

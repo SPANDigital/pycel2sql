@@ -321,11 +321,23 @@ class PostgresDialect(Dialect):
     def write_split_with_limit(
         self, w: StringIO, write_str: WriteFunc, write_delim: WriteFunc, limit: int
     ) -> None:
-        w.write("(STRING_TO_ARRAY(")
-        write_str()
-        w.write(", ")
+        # No limit in PostgreSQL: where the split has more than `limit`
+        # pieces, keep the first `limit - 1` and join the rest back together
+        # with the delimiter as the last.
+        def write_whole() -> None:
+            self.write_split(w, write_str, write_delim)
+
+        w.write("CASE WHEN CARDINALITY(")
+        write_whole()
+        w.write(f") > {limit} THEN (")
+        write_whole()
+        w.write(f")[1:{limit - 1}] || ARRAY_TO_STRING((")
+        write_whole()
+        w.write(f")[{limit}:], ")
         write_delim()
-        w.write(f"))[1:{limit}]")
+        w.write(") ELSE ")
+        write_whole()
+        w.write(" END")
 
     def write_join(
         self, w: StringIO, write_array: WriteFunc, write_delim: WriteFunc

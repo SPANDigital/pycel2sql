@@ -69,8 +69,11 @@ class TestBigQueryStringFunctions:
 
     def test_split_with_limit(self, d):
         result = convert('"a,b,c".split(",", 2)', dialect=d)
-        assert "UNNEST(SPLIT(" in result
-        assert "OFFSET < 2" in result
+        assert result == (
+            "CASE WHEN ARRAY_LENGTH(SPLIT('a,b,c', ',')) > 2 THEN ARRAY_CONCAT("
+            "ARRAY_SLICE(SPLIT('a,b,c', ','), 0, 0), [ARRAY_TO_STRING(ARRAY_SLICE("
+            "SPLIT('a,b,c', ','), 1, -1), ',')]) ELSE SPLIT('a,b,c', ',') END"
+        )
 
     def test_join(self, d):
         result = convert('[1, 2, 3].join(",")', dialect=d)
