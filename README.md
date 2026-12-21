@@ -6,16 +6,16 @@
 [![License: MIT](https://img.shields.io/pypi/l/pycel2sql)](https://github.com/SPANDigital/pycel2sql/blob/main/LICENSE)
 
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
-[![DuckDB](https://img.shields.io/badge/DuckDB-FFF000?logo=duckdb&logoColor=black)](https://duckdb.org/)
-[![BigQuery](https://img.shields.io/badge/BigQuery-669DF6?logo=googlebigquery&logoColor=white)](https://cloud.google.com/bigquery)
 [![MySQL](https://img.shields.io/badge/MySQL-4479A1?logo=mysql&logoColor=white)](https://www.mysql.com/)
 [![SQLite](https://img.shields.io/badge/SQLite-003B57?logo=sqlite&logoColor=white)](https://www.sqlite.org/)
+[![DuckDB](https://img.shields.io/badge/DuckDB-FFF000?logo=duckdb&logoColor=black)](https://duckdb.org/)
+[![BigQuery](https://img.shields.io/badge/BigQuery-669DF6?logo=googlebigquery&logoColor=white)](https://cloud.google.com/bigquery)
 [![Apache Spark](https://img.shields.io/badge/Apache%20Spark-E25A1C?logo=apachespark&logoColor=white)](https://spark.apache.org/)
 [![OpenSearch](https://img.shields.io/badge/OpenSearch-005EB8?logo=opensearch&logoColor=white)](https://opensearch.org/)
 
 Convert [CEL (Common Expression Language)](https://cel.dev/) expressions to SQL WHERE clauses.
 
-Python port of [cel2sql](https://github.com/SPANDigital/cel2sql) (Go).
+pycel2sql is a Python port of [cel2sql](https://github.com/SPANDigital/cel2sql), the original Go library. See [The cel2sql family](#the-cel2sql-family) for the other implementations.
 
 ## Installation
 
@@ -499,7 +499,7 @@ uv run mypy src/pycel2sql/
 
 ### Conformance suite
 
-pycel2sql is one of four implementations of cel2sql (Go, Java, .NET, Python). They share one set of test cases, [cel2sql-conformance](https://github.com/SPANDigital/cel2sql-conformance): each case is a CEL expression, the SQL it must become on each dialect, and the rows that SQL must select on a real database. A pinned copy lives in `conformance/`, at the ref recorded in `conformance/VERSION`.
+pycel2sql shares one set of test cases with the rest of [the cel2sql family](#the-cel2sql-family), [cel2sql-conformance](https://github.com/SPANDigital/cel2sql-conformance): each case is a CEL expression, the SQL it must become on each dialect, and the rows that SQL must select on a real database. A pinned copy lives in `conformance/`, at the ref recorded in `conformance/VERSION`.
 
 ```bash
 # Text, parameter and error checks: no database needed
@@ -526,6 +526,24 @@ One case on one dialect is one unit: its text, parameters and rows are listed, a
 
 Cases are skipped, not failed, for the `type-check` capability (pycel2sql parses CEL but does not type-check it).
 
+## Contributing
+
+Issues and pull requests are welcome on [GitHub](https://github.com/SPANDigital/pycel2sql). Run the tests, the conformance suite and the lint and type checks under [Development](#development) before opening a pull request. If a case of the conformance suite looks wrong, report it to [cel2sql-conformance](https://github.com/SPANDigital/cel2sql-conformance) rather than editing `conformance/` here.
+
+## The cel2sql family
+
+cel2sql is implemented in five languages. Every implementation converts CEL to SQL for the same seven dialects — PostgreSQL, MySQL, SQLite, DuckDB, BigQuery, Spark and OpenSearch — and is held to the same [conformance suite](https://github.com/SPANDigital/cel2sql-conformance): each case is a CEL expression, the SQL it must become on each dialect, and the rows that SQL must select on a real database.
+
+| Language | Repository | Package | Install |
+|---|---|---|---|
+| Go (the original) | [cel2sql](https://github.com/SPANDigital/cel2sql) | [`github.com/spandigital/cel2sql/v4`](https://pkg.go.dev/github.com/spandigital/cel2sql/v4) | `go get github.com/spandigital/cel2sql/v4` |
+| Python — this library | [pycel2sql](https://github.com/SPANDigital/pycel2sql) | [`pycel2sql`](https://pypi.org/project/pycel2sql/) | `pip install pycel2sql` |
+| Java | [cel2sql4j](https://github.com/SPANDigital/cel2sql4j) | [`com.spandigital:cel2sql4j`](https://central.sonatype.com/artifact/com.spandigital/cel2sql4j) | Gradle or Maven, see the cel2sql4j README |
+| .NET | [Cel2Sql.NET](https://github.com/SPANDigital/Cel2Sql.NET) | `Cel2Sql` (not yet on NuGet) | build from source |
+| Rust | [cel2sql-rs](https://github.com/SPANDigital/cel2sql-rs) | `cel2sql` (in development) | not yet on crates.io |
+
+This library pins suite [v0.16.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.16.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
+
 ## License
 
-MIT
+[MIT](LICENSE) &copy; Span Digital
