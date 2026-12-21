@@ -103,7 +103,7 @@ def test_type_check_is_not_claimed() -> None:
 
 def test_bare_list_variable_is_typed_by_the_schema() -> None:
     options = cs.build_options(SUITE, "default")
-    assert convert("size(string_list)", **options) == "COALESCE(ARRAY_LENGTH(string_list, 1), 0)"
+    assert convert("size(string_list)", **options) == "CARDINALITY(string_list)"
     assert convert("size(string_list)") == "LENGTH(string_list)"
 
 

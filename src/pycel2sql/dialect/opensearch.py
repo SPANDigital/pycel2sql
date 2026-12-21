@@ -239,6 +239,42 @@ class OpenSearchDialect(Dialect):
         write_expr()
         w.write(" = true" if value else " = false")
 
+    def write_condition_bool_comparison(
+        self, w: StringIO, write_expr: WriteFunc, value: bool, *, is_not: bool
+    ) -> None:
+        # As on the other dialects, with the literal in lower case. The
+        # comparison runs as a script, NULL for a missing field.
+        w.write("(")
+        write_expr()
+        w.write(") != " if is_not else ") = ")
+        w.write("true" if value else "false")
+
+    def write_null_safe_ne(self, w: StringIO, write_lhs: WriteFunc, write_rhs: WriteFunc) -> None:
+        # NOT x = v is a must_not query, which selects a document with no
+        # value, as CEL's null != v is true; x != v does not select one.
+        w.write("NOT ")
+        write_lhs()
+        w.write(" = ")
+        write_rhs()
+
+    def write_null_safe_eq(self, w: StringIO, write_lhs: WriteFunc, write_rhs: WriteFunc) -> None:
+        # In the condition of a CASE, which runs as a script, x = v is NULL
+        # for a missing field.
+        write_lhs()
+        w.write(" IS NOT NULL AND ")
+        write_lhs()
+        w.write(" = ")
+        write_rhs()
+
+    def null_safe_eq_in_case_condition_only(self) -> bool:
+        # Under a pushed-down negation x = v and NOT x = v are each other's
+        # negation.
+        return True
+
+    def literal_list_membership_is_null_safe(self) -> bool:
+        # x IN (a, b) is a terms query; its negation is NOT x = a AND NOT x = b.
+        return True
+
     def write_constant_condition(self, w: StringIO, value: bool) -> None:
         # The plugin drops a boolean literal that is a condition: WHERE false
         # selects every row. A comparison of two constants is planned.
@@ -425,6 +461,30 @@ class OpenSearchDialect(Dialect):
         w.write(", ")
         write_dur()
         w.write(")")
+
+    def write_conditional_int_literal(self, w: StringIO, write_literal: WriteFunc) -> None:
+        # "All result types of CASE clause must be the same, but found [LONG,
+        # INTEGER]": an int column is a LONG, an integer literal an INTEGER.
+        w.write("CAST(")
+        write_literal()
+        w.write(" AS LONG)")
+
+    def write_temporal_arithmetic(
+        self,
+        w: StringIO,
+        op: str,
+        kind: str,
+        write_value: WriteFunc,
+        write_dur: WriteFunc,
+    ) -> None:
+        # DATE_ADD of a TIME is a TIMESTAMP on the current day, which equals no
+        # TIME: the result is cast back (conformance SPEC.md, "Intervals").
+        if kind != "time":
+            super().write_temporal_arithmetic(w, op, kind, write_value, write_dur)
+            return
+        w.write("CAST(")
+        self.write_timestamp_arithmetic(w, op, write_value, write_dur)
+        w.write(" AS TIME)")
 
     # write_date_arithmetic is the default, write_timestamp_arithmetic: there
     # is no + or - between a DATE, TIME or TIMESTAMP and an INTERVAL ("+

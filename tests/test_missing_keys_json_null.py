@@ -116,8 +116,8 @@ class TestJsonNullNestedPath:
         assert _convert("!(p.meta.brand in p.meta.labels)", PG) == (
             "NOT (CASE WHEN jsonb_typeof(p.meta->'brand') = 'null' THEN FALSE ELSE CASE WHEN"
             " p.meta->>'brand' IS NOT NULL AND p.meta->'labels' IS NOT NULL THEN"
-            " p.meta->>'brand' = ANY(ARRAY(SELECT jsonb_array_elements_text(p.meta->'labels')))"
-            " END END)"
+            " COALESCE(p.meta->>'brand' = ANY(ARRAY(SELECT"
+            " jsonb_array_elements_text(p.meta->'labels'))), FALSE) END END)"
         )
 
     def test_in_an_empty_list_below_not(self):
@@ -206,7 +206,7 @@ class TestComprehensions:
             ),
             (
                 '!(p.name == "x" || !p.items.exists(i, i.qty > 5))',
-                "NOT (p.name = 'x' OR NOT ((TRUE IN (SELECT (i.value->>'$.qty') + 0 > 5"
+                "NOT (p.name <=> 'x' OR NOT ((TRUE IN (SELECT (i.value->>'$.qty') + 0 > 5"
                 " FROM {src})) = TRUE))",
             ),
             (
@@ -220,7 +220,7 @@ class TestComprehensions:
             ),
             (
                 'p.name == "x" ? p.items.all(i, i.qty < 10) : false',
-                "CASE p.name = 'x' WHEN TRUE THEN (FALSE NOT IN (SELECT (i.value->>'$.qty') + 0"
+                "CASE p.name <=> 'x' WHEN TRUE THEN (FALSE NOT IN (SELECT (i.value->>'$.qty') + 0"
                 " < 10 FROM {src})) = TRUE WHEN FALSE THEN FALSE END",
             ),
             (

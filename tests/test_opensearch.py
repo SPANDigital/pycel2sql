@@ -304,7 +304,6 @@ PRODUCTS = {
         ('name.endsWith("%")', "LOCATE(REVERSE('%'), REVERSE(name)) = 1"),
         ('name + "!" == "a!"', "CONCAT(name, '!') = 'a!'"),
         ('string_list.exists(x, x == "a")', "string_list = 'a'"),
-        ('!string_list.exists(x, x == "a")', "NOT string_list = 'a'"),
         ("[17, 45].exists(a, a == age)", "(17 = age OR 45 = age)"),
         ("user == 1", "user = 1"),
     ],
@@ -359,6 +358,10 @@ def test_boolean_columns_in_objects_and_nested(cel: str, want: str) -> None:
         "!(adult ? true : false)",
         "!(age in string_list)",
         "!has(p.dims)",
+        # A NULL list column and an empty one both have no values (SPEC.md,
+        # "NULL list columns").
+        '!string_list.exists(x, x == "a")',
+        '!string_list.exists(x, x == "a") || adult',
     ],
 )
 def test_unsupported_conversions(cel: str) -> None:
@@ -372,7 +375,10 @@ def test_unsupported_conversions(cel: str) -> None:
 @pytest.mark.parametrize(
     ("cel", "want"),
     [
-        ('!(name == "a")', "name != 'a'"),
+        # A column's = and NOT = are each other's negation: NOT x = v selects
+        # a missing x, as CEL's null != v is true (SPEC.md, "NULL columns").
+        ('!(name == "a")', "NOT name = 'a'"),
+        ('!(name != "a")', "name = 'a'"),
         ("!(age < 20)", "age >= 20"),
         ("!(age <= 20)", "age > 20"),
         ("!(age > 20)", "age <= 20"),
@@ -387,13 +393,13 @@ def test_unsupported_conversions(cel: str) -> None:
         ('!!(name == "a" || adult)', "name = 'a' OR adult = true"),
         ('!!(name == "a" || adult) && age > 1', "(name = 'a' OR adult = true) AND age > 1"),
         ('!!(name == "a" && adult) && age > 1', "name = 'a' AND adult = true AND age > 1"),
-        ('!(name == "a" && age > 20)', "name != 'a' OR age <= 20"),
-        ('!(name == "a" || age > 20)', "name != 'a' AND age <= 20"),
+        ('!(name == "a" && age > 20)', "NOT name = 'a' OR age <= 20"),
+        ('!(name == "a" || age > 20)', "NOT name = 'a' AND age <= 20"),
         # A disjunction that is an operand of AND is parenthesized.
-        ('adult && !(name == "a" && age > 20)', "adult = true AND (name != 'a' OR age <= 20)"),
-        ('!(name == "a" && age > 20) && adult', "(name != 'a' OR age <= 20) AND adult = true"),
-        ('!((name == "a" && age > 20) || adult)', "(name != 'a' OR age <= 20) AND adult = false"),
-        ('!(name in ["a", "b"])', "name != 'a' AND name != 'b'"),
+        ('adult && !(name == "a" && age > 20)', "adult = true AND (NOT name = 'a' OR age <= 20)"),
+        ('!(name == "a" && age > 20) && adult', "(NOT name = 'a' OR age <= 20) AND adult = true"),
+        ('!((name == "a" && age > 20) || adult)', "(NOT name = 'a' OR age <= 20) AND adult = false"),
+        ('!(name in ["a", "b"])', "NOT name = 'a' AND NOT name = 'b'"),
         ('!name.contains("a")', "LOCATE('a', name) <= 0"),
         ('!name.startsWith("a")', "LOCATE('a', name) != 1"),
         ('!name.endsWith("a")', "LOCATE(REVERSE('a'), REVERSE(name)) != 1"),
@@ -401,7 +407,6 @@ def test_unsupported_conversions(cel: str) -> None:
         ('!matches(name, "a")', r"(name REGEXP '[\\s\\S]*(?:a)[\\s\\S]*') != 1"),
         ("!name.matches(pattern)",
          r"(name REGEXP CONCAT('[\\s\\S]*(?:', pattern, ')[\\s\\S]*')) != 1"),
-        ('!string_list.exists(x, x == "a") || adult', "NOT string_list = 'a' OR adult = true"),
     ],
 )
 def test_negation_pushed_down(cel: str, want: str) -> None:

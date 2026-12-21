@@ -314,6 +314,19 @@ class SparkDialect(Dialect):
         w.write(" RLIKE ")
         write_pattern()
 
+    def write_null_safe_ne(self, w: StringIO, write_lhs: WriteFunc, write_rhs: WriteFunc) -> None:
+        # <=> is the null-safe equality.
+        w.write("NOT (")
+        write_lhs()
+        w.write(" <=> ")
+        write_rhs()
+        w.write(")")
+
+    def write_null_safe_eq(self, w: StringIO, write_lhs: WriteFunc, write_rhs: WriteFunc) -> None:
+        write_lhs()
+        w.write(" <=> ")
+        write_rhs()
+
     def write_like_escape(self, w: StringIO) -> None:
         w.write(" ESCAPE '\\\\'")
 
@@ -437,8 +450,10 @@ class SparkDialect(Dialect):
         write_base()
         w.write(f"), '$.{path}'))")
 
-    def json_array_membership_is_null_safe(self) -> bool:
-        # array_contains is NULL when the array or the value is NULL.
+    def json_array_membership_needs_coalesce(self) -> bool:
+        # array_contains is NULL when the array or the value is NULL, and for
+        # an array that holds a NULL and not the value: guarded, then
+        # COALESCE(..., FALSE) (conformance SPEC.md, "NULL columns").
         return True
 
     def write_json_array_membership(

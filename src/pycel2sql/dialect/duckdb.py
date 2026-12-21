@@ -121,6 +121,10 @@ class DuckDBDialect(Dialect):
     def write_array_literal_close(self, w: StringIO) -> None:
         w.write("]")
 
+    def list_column_membership_needs_guard(self) -> bool:
+        # x = ANY(NULL) is false (1.4.5, 1.5.6 and 2.0.0).
+        return True
+
     def write_array_length(
         self, w: StringIO, dimension: int, write_expr: WriteFunc
     ) -> None:

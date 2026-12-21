@@ -52,7 +52,8 @@ class TestDuckDBArrays:
     def test_array_length(self, d):
         schemas = {"t": Schema([FieldSchema("arr", repeated=True)])}
         result = convert("t.arr.size()", dialect=d, schemas=schemas)
-        assert "COALESCE(array_length(" in result
+        # NULL for a NULL list (conformance SPEC.md, "NULL list columns").
+        assert result == "array_length(t.arr)"
 
 
 class TestDuckDBStringFunctions:

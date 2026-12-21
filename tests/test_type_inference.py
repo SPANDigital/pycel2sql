@@ -34,12 +34,14 @@ BOOL_SHAPES = [
     ("true", "TRUE"),
     ("false", "FALSE"),
     ("age > 18", "age > 18"),
-    ('name == "a"', "name = 'a'"),
+    # Not a column: a column compared below the top is null-safe
+    # (conformance SPEC.md, "NULL columns").
+    ("age + 1 == 2", "age + 1 = 2"),
     ("a && b", "a AND b"),
     ("a || b", "a OR b"),
     ("!a", "NOT a"),
     ("(age > 18)", "(age > 18)"),
-    ("x in [1, 2]", "x = ANY(ARRAY[1, 2])"),
+    ("x + 1 in [1, 2]", "x + 1 = ANY(ARRAY[1, 2])"),
     ('name.startsWith("a")', "name LIKE 'a%' ESCAPE E'\\\\'"),
     ("bool(x)", "CAST(x AS BOOLEAN)"),
     ("x ? true : false", "CASE x WHEN TRUE THEN TRUE WHEN FALSE THEN FALSE END"),
@@ -193,7 +195,7 @@ class TestStringLength:
     def test_mysql_list_size_unchanged(self) -> None:
         schemas = {"t": Schema([FieldSchema("tags", repeated=True)])}
         assert convert("size(t.tags)", dialect=MySQLDialect(), schemas=schemas) == (
-            "COALESCE(JSON_LENGTH(t.tags), 0)"
+            "JSON_LENGTH(t.tags)"
         )
 
     @pytest.mark.parametrize(

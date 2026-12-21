@@ -6,6 +6,7 @@ import math
 import re
 from collections.abc import Callable, Mapping, Sequence
 from fractions import Fraction
+from functools import partial
 from io import StringIO
 from typing import Any
 
@@ -344,6 +345,8 @@ class Converter(Interpreter[Token, None]):
         # comparison. On OpenSearch an exists() over a list held in a field
         # has no value there.
         self._value_depth = 0
+        # Conditions (by id, below parentheses) of a conditional's CASE.
+        self._case_conditions: set[int] = set()
         self._started = False
         if self._validate_schema and not self._schemas:
             raise InvalidSchemaError(
@@ -439,12 +442,13 @@ class Converter(Interpreter[Token, None]):
             # (see _value_depth).
             self._value_depth += 1
             try:
+                self._case_conditions.add(id(self._unwrap(children[0])))
                 self._w.write("CASE ")
                 self._visit_predicate(children[0])
                 self._w.write(" WHEN TRUE THEN ")
-                self._visit_child(children[1])
+                self._write_conditional_branch(children[1], children[2])
                 self._w.write(" WHEN FALSE THEN ")
-                self._visit_child(children[2])
+                self._write_conditional_branch(children[2], children[1])
                 self._w.write(" END")
             finally:
                 self._value_depth -= 1
@@ -455,6 +459,15 @@ class Converter(Interpreter[Token, None]):
                 "unsupported expression structure",
                 f"expr node has {len(children)} children",
             )
+
+    def _write_conditional_branch(self, branch: Branch, other: Branch) -> None:
+        """A branch of a conditional. An integer literal next to a branch that
+        is not one goes through ``Dialect.write_conditional_int_literal``
+        (OpenSearch: ``CAST(n AS LONG)``, conformance SPEC.md, "Conditionals")."""
+        if _int_literal(branch) is not None and _int_literal(other) is None:
+            self._dialect.write_conditional_int_literal(self._w, lambda: self._visit_child(branch))
+            return
+        self._visit_child(branch)
 
     # ---- Logical operators ----
 
@@ -578,22 +591,59 @@ class Converter(Interpreter[Token, None]):
                 return
 
             # BOOL comparisons
-            if rhs_literal and _is_bool_token(rhs_literal):
+            for operand, other, literal in ((lhs, rhs, rhs_literal), (rhs, lhs, lhs_literal)):
+                if not (literal and _is_bool_token(literal)):
+                    continue
+                value = str(literal).lower() == "true"
+                is_not = op_name != "relation_eq"
+                if self._is_condition_expression(operand) and (is_not or not top):
+                    # A condition that is not a column is NULL only where CEL
+                    # fails, and so must the comparison be: (e) != TRUE
+                    # wherever it is, (e) = TRUE below the top (SPEC.md,
+                    # "Comparisons with true and false"). Nothing precedes e
+                    # inside the parentheses, which the dialect writes.
+                    inner = self._unwrap_precedence(operand)
+                    while isinstance(inner, Tree) and inner.data == "paren_expr":
+                        inner = self._unwrap_precedence(inner.children[0])
+                    self._mark_whole(inner)
+                    self._dialect.write_condition_bool_comparison(
+                        self._w,
+                        partial(self._write_comparison_operand, inner, other, bare_json=True),
+                        value,
+                        is_not=is_not,
+                    )
+                    return
                 self._dialect.write_bool_comparison(
                     self._w,
-                    lambda: self._write_comparison_operand(lhs, rhs, bare_json=whole),
-                    str(rhs_literal).lower() == "true",
-                    is_not=op_name != "relation_eq",
+                    partial(self._write_comparison_operand, operand, other, bare_json=whole),
+                    value,
+                    is_not=is_not,
                 )
                 return
-            if lhs_literal and _is_bool_token(lhs_literal):
-                self._dialect.write_bool_comparison(
-                    self._w,
-                    lambda: self._write_comparison_operand(rhs, lhs, bare_json=whole),
-                    str(lhs_literal).lower() == "true",
-                    is_not=op_name != "relation_eq",
+
+            # A column or an element of a list of scalars, whose NULL is CEL's
+            # null, compared with a literal, a parameter or another such
+            # value: != is null-safe wherever it is, and == below the top
+            # (SPEC.md, "NULL columns"), where FALSE and NULL do not select
+            # the same rows.
+            if self._null_safe_operands(lhs, rhs):
+                def write_lhs() -> None:
+                    self._write_comparison_operand(lhs, rhs, bare_json=whole)
+
+                def write_rhs() -> None:
+                    self._write_comparison_operand(rhs, lhs, bare_json=False)
+
+                if op_name == "relation_ne":
+                    self._dialect.write_null_safe_ne(self._w, write_lhs, write_rhs)
+                    return
+                below = (
+                    id(tree) in self._case_conditions
+                    if self._dialect.null_safe_eq_in_case_condition_only()
+                    else not top
                 )
-                return
+                if below:
+                    self._dialect.write_null_safe_eq(self._w, write_lhs, write_rhs)
+                    return
 
         sql_op = COMPARISON_OPERATORS.get(op_name)
         if sql_op is None:
@@ -632,6 +682,70 @@ class Converter(Interpreter[Token, None]):
         if lhs_dyn == rhs_dyn:
             return None
         return lhs if lhs_dyn else rhs
+
+    def _is_null_column(self, tree: Branch) -> bool:
+        """Whether ``tree`` is a value whose NULL is CEL's ``null`` (SPEC.md,
+        "NULL columns"): a column (a variable, or a field of a row-typed
+        variable such as ``product.name``) that is not JSON and not a list, or
+        the iteration variable of a comprehension over a list of scalars.
+        Without a type checker this is read from the schemas and
+        ``json_variables``: an identifier that is neither a JSON variable nor
+        declared JSON or repeated is a column."""
+        node = self._unwrap(tree)
+        if not isinstance(node, Tree):
+            return False
+        if node.data == "ident":
+            name = str(node.children[0])
+            if self._is_comprehension_var(name):
+                return name not in self._json_element_vars and name not in self._iter_var_fields
+            if name in self._json_variables:
+                return False
+            for schema in self._schemas.values():
+                found = schema.find_field(name)
+                if found is not None:
+                    return not (found.is_json or found.is_jsonb or found.repeated)
+            return True
+        if node.data != "member_dot":
+            return False
+        cur: Branch = node
+        while isinstance(cur, Tree) and cur.data == "member_dot":
+            cur = self._unwrap(cur.children[0])
+        if not (isinstance(cur, Tree) and cur.data == "ident"):
+            return False
+        root = str(cur.children[0])
+        if self._is_comprehension_var(root) or self._is_json_variable_root(root):
+            return False
+        if self._is_field_json(root, self._get_first_field(node.children[0], str(node.children[1]))):
+            return False
+        if root not in self._schemas:
+            return True
+        found = self._object_path_field(node)
+        return found is not None and not found.repeated
+
+    def _null_safe_operands(self, lhs: Branch, rhs: Branch) -> bool:
+        """Whether a comparison of ``lhs`` and ``rhs`` is written null-safe:
+        one is a column or an element (``_is_null_column``) and the other a
+        literal other than ``null`` or a boolean, or another such value."""
+
+        def is_literal(tree: Branch) -> bool:
+            tok = _get_literal_token(tree)
+            return tok is not None and not (_is_null_token(tok) or _is_bool_token(tok))
+
+        lhs_col = self._is_null_column(lhs)
+        rhs_col = self._is_null_column(rhs)
+        return (lhs_col and (rhs_col or is_literal(rhs))) or (rhs_col and is_literal(lhs))
+
+    def _is_condition_expression(self, tree: Branch) -> bool:
+        """A boolean expression that is not a column: a comparison, a logical
+        operator, a negation, a conditional, a boolean method (comprehensions
+        included) or function. NULL only where CEL fails (SPEC.md,
+        "Comparisons with true and false")."""
+        node = self._unwrap(tree)
+        if not isinstance(node, Tree):
+            return False
+        if node.data == "literal" or node.data in ("ident", "member_dot"):
+            return False
+        return self._is_bool_expression(node)
 
     def _write_json_null_guarded(
         self, value: Branch, if_null: bool, write_comparison: Callable[[], None]
@@ -784,6 +898,43 @@ class Converter(Interpreter[Token, None]):
         # predicate; a JSON array can't be tested with plain `= ANY(...)`.
         if not _tree_is_list_literal(rhs) and self._visit_in_json_array(lhs, rhs, top=top):
             return
+        # A column or an element in a literal list below the top: CEL's
+        # null in [...] is false, where SQL's membership is NULL (SPEC.md,
+        # "NULL columns").
+        if (
+            not top
+            and _tree_is_list_literal(rhs)
+            and self._is_null_column(lhs)
+            and not self._dialect.literal_list_membership_is_null_safe()
+        ):
+            self._w.write("CASE WHEN ")
+            self._write_comparison_operand(lhs, rhs, bare_json=False)
+            self._w.write(" IS NULL THEN FALSE ELSE ")
+            self._dialect.write_array_membership(
+                self._w,
+                lambda: self._write_comparison_operand(lhs, rhs, bare_json=False),
+                lambda: self._visit_child(rhs),
+            )
+            self._w.write(" END")
+            return
+        # Membership in a native list column away from the top, where the
+        # dialect's form is false, not NULL, for a NULL list (SPEC.md, "NULL
+        # list columns").
+        if (
+            not top
+            and self._dialect.list_column_membership_needs_guard()
+            and self._is_native_list_column(rhs)
+        ):
+            self._w.write("CASE WHEN ")
+            self._visit_child(rhs)
+            self._w.write(" IS NOT NULL THEN ")
+            self._dialect.write_array_membership(
+                self._w,
+                lambda: self._write_comparison_operand(lhs, rhs, bare_json=False),
+                lambda: self._visit_child(rhs),
+            )
+            self._w.write(" END")
+            return
         # x in [1, 2, 3] / x in arr -> x = ANY(ARRAY[...]) / x = ANY(arr).
         # The element is written first, as the left operand of a comparison.
         # It is the left operand of = ANY / IN, which a one-step JSON access
@@ -867,7 +1018,14 @@ class Converter(Interpreter[Token, None]):
                 self._w.write(" IS NOT NULL AND ")
             self._write_json_key_list_guard(key_list)
             self._w.write(" THEN ")
-            write_form()
+            if self._dialect.json_array_membership_needs_coalesce():
+                # NULL for a list that holds a JSON null and not the value,
+                # where CEL gives false (SPEC.md, "NULL columns").
+                self._w.write("COALESCE(")
+                write_form()
+                self._w.write(", FALSE)")
+            else:
+                write_form()
             self._w.write(" END")
 
         # Flat JSON variable accessed by path (e.g. `x in context.tags`).
@@ -1260,9 +1418,19 @@ class Converter(Interpreter[Token, None]):
                 "a negated membership test needs a non-empty list literal of numbers "
                 "or strings",
             )
+        column = self._is_null_column(lhs)
         for i, element in enumerate(elements):
             if i:
                 self._w.write(" AND ")
+            if column:
+                # NOT x = a selects a missing x, as CEL's null != a is true
+                # (SPEC.md, "NULL columns").
+                self._dialect.write_null_safe_ne(
+                    self._w,
+                    partial(self._write_comparison_operand, lhs, element, bare_json=False),
+                    partial(self._write_comparison_operand, element, lhs, bare_json=False),
+                )
+                continue
             self._write_comparison_operand(lhs, element, bare_json=False)
             self._w.write(" != ")
             self._write_comparison_operand(element, lhs, bare_json=False)
@@ -1930,6 +2098,11 @@ class Converter(Interpreter[Token, None]):
                 self._w, lambda: self._visit_child(obj)
             )
             return
+        if self._is_native_list_column(obj):
+            # NULL for a NULL list, as CEL fails on size(null) (SPEC.md, "NULL
+            # list columns").
+            self._dialect.write_list_column_length(self._w, lambda: self._visit_child(obj))
+            return
         if self._is_array_expression(obj):
             self._dialect.write_array_length(
                 self._w, 1, lambda: self._visit_child(obj)
@@ -1964,6 +2137,11 @@ class Converter(Interpreter[Token, None]):
             self._dialect.write_split_length(
                 self._w, lambda: self._visit_child(arg)
             )
+            return
+        if self._is_native_list_column(arg):
+            # NULL for a NULL list, as CEL fails on size(null) (SPEC.md, "NULL
+            # list columns").
+            self._dialect.write_list_column_length(self._w, lambda: self._visit_child(arg))
             return
         if self._is_array_expression(arg):
             self._dialect.write_array_length(
@@ -2717,6 +2895,9 @@ class Converter(Interpreter[Token, None]):
 
     def _visit_datetime_constructor(self, func_name: str, args: list[Branch]) -> None:
         """Handle date(), time(), datetime() constructors."""
+        if func_name == "time" and len(args) == 1:
+            self._dialect.write_time_constructor(self._w, lambda: self._visit_child(args[0]))
+            return
         self._w.write(func_name.upper())
         self._w.write("(")
         for i, arg in enumerate(args):
@@ -2997,7 +3178,7 @@ class Converter(Interpreter[Token, None]):
                     source, args, top=top, under_not=under_not, top_not_operand=top_not_operand
                 )
             elif macro_name == "exists_one":
-                self._visit_comp_exists_one(source, args)
+                self._visit_comp_exists_one(source, args, top=top, under_not=under_not)
             elif macro_name == "map":
                 if len(args) == 3:
                     self._visit_comp_map_filter(source, args)
@@ -3055,6 +3236,12 @@ class Converter(Interpreter[Token, None]):
         if value:
             raise _unsupported_comprehension(
                 self._dialect, "exists() over a list held in a field, used as a value"
+            )
+        if negated and self._is_native_list_column(source):
+            # A NULL list and an empty one both have no values, and the
+            # must_not of NOT selects both (SPEC.md, "NULL list columns").
+            raise _unsupported_comprehension(
+                self._dialect, "a negated exists() over a list column"
             )
         if negated and self._json_key_list(source) is not None:
             # A missing list and an empty one both have no values, and the
@@ -3462,13 +3649,13 @@ class Converter(Interpreter[Token, None]):
             self._reads_field_of(iter_var, [pred]) and self._json_array_source(source) is not None
         )
         any_of = objects and (is_all or not top)
-        key_list = self._json_key_list(source) if (is_all or not top) else None
+        key_list = self._null_list_guard(source) if (is_all or not top) else None
         parens = under_not and (any_of or key_list is not None)
         if parens:
             self._w.write("(")
         if key_list is not None:
             self._w.write("CASE WHEN ")
-            self._write_json_key_list_guard(key_list)
+            key_list()
             self._w.write(" THEN ")
         self._bind_iter_var(iter_var, source, args[1:])
         try:
@@ -3508,21 +3695,55 @@ class Converter(Interpreter[Token, None]):
         if parens:
             self._w.write(")")
 
-    def _visit_comp_exists_one(self, source: Branch, args: list[Branch]) -> None:
-        """exists_one(x, pred) -> (SELECT COUNT(*) FROM UNNEST(src) AS x WHERE pred) = 1"""
+    def _visit_comp_exists_one(
+        self, source: Branch, args: list[Branch], *, top: bool = False, under_not: bool = False
+    ) -> None:
+        """exists_one(x, pred) -> (SELECT COUNT(*) FROM UNNEST(src) AS x WHERE pred) = 1.
+
+        Over a list of objects whose predicate reads a field of the element,
+        wherever it is: ``(SELECT CASE WHEN COUNT(*) = COUNT(p) THEN
+        COUNT(CASE WHEN p THEN 1 END) = 1 END FROM ...)``, NULL unless ``p``
+        is not NULL on every element, as CEL fails if it fails on any; ``p``
+        is written (and its parameters bound) twice. Away from the ``top`` a
+        list that may be NULL is guarded as ``exists()`` is (SPEC.md, "Missing
+        keys and JSON null", "NULL list columns")."""
         if len(args) != 2:
             raise InvalidArgumentsError("exists_one() requires exactly 2 arguments")
         iter_var = self._get_ident_name(args[0])
         pred = args[1]
+        objects = (
+            self._reads_field_of(iter_var, [pred]) and self._json_array_source(source) is not None
+        )
+        guard = None if top else self._null_list_guard(source)
+        parens = under_not and guard is not None
+        if parens:
+            self._w.write("(")
+        if guard is not None:
+            self._w.write("CASE WHEN ")
+            guard()
+            self._w.write(" THEN ")
         self._bind_iter_var(iter_var, source, args[1:])
         try:
-            self._w.write("(SELECT COUNT(*) FROM ")
-            self._write_unnest_source(source, iter_var)
-            self._w.write(" WHERE ")
-            self._visit_condition(pred)
-            self._w.write(") = 1")
+            if objects:
+                self._w.write("(SELECT CASE WHEN COUNT(*) = COUNT(")
+                self._visit_predicate(pred)
+                self._w.write(") THEN COUNT(CASE WHEN ")
+                self._visit_predicate(pred)
+                self._w.write(" THEN 1 END) = 1 END FROM ")
+                self._write_unnest_source(source, iter_var)
+                self._w.write(")")
+            else:
+                self._w.write("(SELECT COUNT(*) FROM ")
+                self._write_unnest_source(source, iter_var)
+                self._w.write(" WHERE ")
+                self._visit_condition(pred)
+                self._w.write(") = 1")
         finally:
             self._unbind_iter_var(iter_var)
+        if guard is not None:
+            self._w.write(" END")
+        if parens:
+            self._w.write(")")
 
     def _visit_comp_map(self, source: Branch, args: list[Branch]) -> None:
         """map(x, transform) -> ARRAY(SELECT transform FROM UNNEST(src) AS x)"""
@@ -3911,6 +4132,45 @@ class Converter(Interpreter[Token, None]):
                 ERR_MSG_SCHEMA_VALIDATION_FAILED,
                 f"field '{field_name}' not found in schema for '{table_name}'",
             )
+
+    def _is_native_list_column(self, tree: Branch) -> bool:
+        """Whether ``tree`` is a column of a native list type (SPEC.md, "NULL
+        list columns"): an identifier or ``table.field`` that a schema declares
+        repeated and not JSON. A repeated JSON column (``product.tags``) is
+        not one."""
+        node = self._unwrap(tree)
+        if not isinstance(node, Tree):
+            return False
+        found: FieldSchema | None = None
+        if node.data == "ident":
+            name = str(node.children[0])
+            if self._is_comprehension_var(name) or name in self._json_variables:
+                return False
+            for schema in self._schemas.values():
+                found = schema.find_field(name)
+                if found is not None:
+                    break
+        elif node.data == "member_dot":
+            found = self._object_path_field(node)
+        return (
+            found is not None and found.repeated and not (found.is_json or found.is_jsonb)
+        )
+
+    def _null_list_guard(self, source: Branch) -> Callable[[], None] | None:
+        """A function that writes ``<list> IS NOT NULL`` for a list that is
+        NULL where CEL fails: a list read from a JSON key (SPEC.md, "Missing
+        keys and JSON null"), or a native list column where the dialect
+        stores NULL lists (SPEC.md, "NULL list columns"). None otherwise."""
+        key_list = self._json_key_list(source)
+        if key_list is not None:
+            return lambda: self._write_json_key_list_guard(key_list)
+        if self._is_native_list_column(source) and self._dialect.list_columns_can_be_null():
+            def write_guard() -> None:
+                self._visit_child(source)
+                self._w.write(" IS NOT NULL")
+
+            return write_guard
+        return None
 
     def _is_member_dot_array_field(self, tree: Branch) -> bool:
         """Check if a tree represents an array field via schema."""

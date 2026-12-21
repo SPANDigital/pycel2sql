@@ -46,7 +46,7 @@ class TestComprehensionWithSchemaFields:
             "data.tags.all(t, t.size() > 0)",
             schemas=self._schemas(),
         )
-        assert result == "NOT EXISTS (SELECT 1 FROM UNNEST(data.tags) AS t WHERE NOT (LENGTH(t) > 0))"
+        assert result == "CASE WHEN data.tags IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM UNNEST(data.tags) AS t WHERE NOT (LENGTH(t) > 0)) END"
 
     def test_filter_with_field(self):
         result = convert(
@@ -103,19 +103,19 @@ class TestComprehensionStringFunctions:
 class TestSplitInComprehensions:
     def test_split_in_exists(self):
         result = convert("person.csv.split(',').exists(x, x == 'target')")
-        assert result == "EXISTS (SELECT 1 FROM UNNEST(STRING_TO_ARRAY(person.csv, ',')) AS x WHERE x = 'target')"
+        assert result == "EXISTS (SELECT 1 FROM UNNEST(regexp_split_to_array(person.csv, '***=' || ',')) AS x WHERE x = 'target')"
 
     def test_split_in_all(self):
         result = convert("person.csv.split(',').all(x, x.size() > 0)")
-        assert result == "NOT EXISTS (SELECT 1 FROM UNNEST(STRING_TO_ARRAY(person.csv, ',')) AS x WHERE NOT (LENGTH(x) > 0))"
+        assert result == "NOT EXISTS (SELECT 1 FROM UNNEST(regexp_split_to_array(person.csv, '***=' || ',')) AS x WHERE NOT (LENGTH(x) > 0))"
 
     def test_split_in_filter(self):
         result = convert("person.csv.split(',').filter(x, x.startsWith('a')).size() > 0")
-        assert result == "COALESCE(ARRAY_LENGTH(ARRAY(SELECT x FROM UNNEST(STRING_TO_ARRAY(person.csv, ',')) AS x WHERE x LIKE 'a%' ESCAPE E'\\\\'), 1), 0) > 0"
+        assert result == "COALESCE(ARRAY_LENGTH(ARRAY(SELECT x FROM UNNEST(regexp_split_to_array(person.csv, '***=' || ',')) AS x WHERE x LIKE 'a%' ESCAPE E'\\\\'), 1), 0) > 0"
 
     def test_split_in_map(self):
         result = convert("person.csv.split(',').map(x, x.upperAscii())")
-        assert result == "ARRAY(SELECT UPPER(x) FROM UNNEST(STRING_TO_ARRAY(person.csv, ',')) AS x)"
+        assert result == "ARRAY(SELECT UPPER(x) FROM UNNEST(regexp_split_to_array(person.csv, '***=' || ',')) AS x)"
 
 
 class TestJoinWithComprehensions:

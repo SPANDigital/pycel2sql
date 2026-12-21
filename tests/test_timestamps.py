@@ -83,7 +83,7 @@ class TestDateTimeFunctions:
 
     def test_time(self):
         result = convert('fixed_time == time("18:00:00")')
-        assert result == "fixed_time = TIME('18:00:00')"
+        assert result == "fixed_time = CAST('18:00:00' AS TIME)"
 
     def test_datetime(self):
         result = convert('scheduled_at != datetime(date("2021-09-01"), fixed_time)')
@@ -99,11 +99,11 @@ class TestDateTimeFunctions:
 
     def test_time_add(self):
         result = convert('time("09:00:00") + interval(1, MINUTE)')
-        assert result == "TIME('09:00:00') + INTERVAL '1 MINUTE'"
+        assert result == "CAST('09:00:00' AS TIME) + INTERVAL '1 MINUTE'"
 
     def test_time_sub(self):
         result = convert('time("09:00:00") - interval(1, MINUTE)')
-        assert result == "TIME('09:00:00') - INTERVAL '1 MINUTE'"
+        assert result == "CAST('09:00:00' AS TIME) - INTERVAL '1 MINUTE'"
 
     def test_datetime_add(self):
         result = convert('datetime("2021-09-01 18:00:00") + interval(1, MINUTE)')

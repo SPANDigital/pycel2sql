@@ -149,7 +149,9 @@ COLUMN_CASES = [
     ('data == b"zoë"', {1}),
     (r'data == b"\164\145\163\164"', {3}),
     ('data == b"test"', {3}),
-    ('data != b"test"', {1, 2}),
+    # Row 4's NULL is CEL's null, and null != b"test" is true (conformance
+    # SPEC.md, "NULL columns").
+    ('data != b"test"', {1, 2, 4}),
     ('data == b""', {2}),
     (r'size(data) == size(b"\xc3\xab") + 2', {1, 3}),
 ]
