@@ -119,9 +119,35 @@ def open_postgresql(container: Any) -> _Session:
     return _Session("postgresql", connect(DATABASE), _run_postgresql)
 
 
+class _MySQLConnections:
+    """The pure-Python connection, for statements without parameters, and a
+    C extension connection to the same database, for prepared statements.
+
+    The C extension reports a statement that fails to prepare as "2006 MySQL
+    server has gone away"; the pure-Python client gives the server's own
+    error, which is what a gap's reason should quote. But the pure-Python
+    client (mysql-connector-python 9.6.0) waits forever for the rows of some
+    prepared statements whose result the server sends at once, such as
+    ``SELECT id FROM people WHERE DATE(?) > birthday + INTERVAL age - ? DAY``
+    (MySQL 8.4; the same statement through PREPARE and EXECUTE, and through
+    the C extension, returns its rows). So bound parameters go through the C
+    extension.
+    """
+
+    def __init__(self, pure: Any, prepared: Any):
+        self.pure = pure
+        self.prepared = prepared
+
+    def close(self) -> None:
+        self.pure.close()
+        self.prepared.close()
+
+
 def _run_mysql(conn: Any, query: str, parameters: Sequence[Any] | None) -> Any:
     # With no parameters the text is sent untouched. A prepared cursor binds
     # MySQL's own "?" placeholders.
+    if isinstance(conn, _MySQLConnections):
+        conn = conn.prepared if parameters else conn.pure
     cursor = conn.cursor(prepared=True) if parameters else conn.cursor()
     try:
         if parameters:
@@ -137,28 +163,34 @@ def open_mysql(container: Any) -> _Session:
     """An empty database in the given testcontainers MySQL container."""
     import mysql.connector
 
-    conn = mysql.connector.connect(
-        host=container.get_container_host_ip(),
-        port=int(container.get_exposed_port(3306)),
-        user="root",  # the container's test user may not create databases
-        password=container.root_password,
-        autocommit=True,
-        # The fixtures hold characters outside ASCII; SPEC.md requires utf8mb4.
-        charset="utf8mb4",
-        collation="utf8mb4_0900_ai_ci",
-        use_unicode=True,
-        # The C extension reports a statement that fails to prepare as "2006
-        # MySQL server has gone away"; the pure-Python client gives the
-        # server's own error, which is what a gap's reason should quote.
-        use_pure=True,
-    )
+    def connect(*, use_pure: bool, database: str | None = None) -> Any:
+        return mysql.connector.connect(
+            host=container.get_container_host_ip(),
+            port=int(container.get_exposed_port(3306)),
+            user="root",  # the container's test user may not create databases
+            password=container.root_password,
+            database=database,
+            autocommit=True,
+            # The fixtures hold characters outside ASCII; SPEC.md requires utf8mb4.
+            charset="utf8mb4",
+            collation="utf8mb4_0900_ai_ci",
+            use_unicode=True,
+            use_pure=use_pure,
+        )
+
+    pure = connect(use_pure=True)
     for statement in (
         f"DROP DATABASE IF EXISTS {DATABASE}",
         f"CREATE DATABASE {DATABASE} CHARACTER SET utf8mb4",
         f"USE {DATABASE}",
     ):
-        _run_mysql(conn, statement, None)
-    return _Session("mysql", conn, _run_mysql)
+        cursor = pure.cursor()
+        try:
+            cursor.execute(statement)
+        finally:
+            cursor.close()
+    conns = _MySQLConnections(pure, connect(use_pure=False, database=DATABASE))
+    return _Session("mysql", conns, _run_mysql)
 
 
 # ---------------------------------------------------------------------------
