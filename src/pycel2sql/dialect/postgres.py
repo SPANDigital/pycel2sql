@@ -126,6 +126,10 @@ class PostgresDialect(Dialect):
         write_expr()
         w.write(f", {dimension}), 0)")
 
+    def json_array_membership_needs_coalesce(self) -> bool:
+        # NULL for a list holding a null and not the value.
+        return True
+
     def write_split_length(self, w: StringIO, write_split: WriteFunc) -> None:
         # CARDINALITY is 0 for an empty array, where ARRAY_LENGTH(a, 1) is NULL.
         w.write("CARDINALITY(")
@@ -312,9 +316,15 @@ class PostgresDialect(Dialect):
     def write_split(
         self, w: StringIO, write_str: WriteFunc, write_delim: WriteFunc
     ) -> None:
-        w.write("STRING_TO_ARRAY(")
+        # regexp_split_to_array with the director ***=, which makes the rest
+        # of the pattern a literal string: "".split(d) is [""] and
+        # s.split("") the characters of s, as in CEL, where STRING_TO_ARRAY
+        # gives {} and {s} (conformance SPEC.md, "Splitting a string"). The
+        # delimiter is concatenated, not folded in, so it is written (and
+        # bound) as it is elsewhere.
+        w.write("regexp_split_to_array(")
         write_str()
-        w.write(", ")
+        w.write(", '***=' || ")
         write_delim()
         w.write(")")
 

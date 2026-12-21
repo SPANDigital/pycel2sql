@@ -73,7 +73,7 @@ def session_duckdb() -> Iterator[cs.Engine]:
         ('(product.name == "Thing" ? 1 : (product.metadata.brand == "Acme" ? 2 : 3)) == 3', {2, 4}),
         # On MySQL an exists() over a list of objects under a NOT that is not
         # at the top is compared with TRUE; row 4's item has no qty.
-        ("(!product.items.exists(i, i.qty > 5) ? 1 : 0) == 1", {2, 3}),
+        ("(!product.items.exists(i, i.qty > 5) ? 1 : 0) == 1", {2, 3, 7}),
         ('(product.name == "x" ? true : product.items.all(i, i.qty < 10)) == false', {1}),
         # size() of a dyn JSON list, by method: row 3 has no labels.
         ("product.metadata.labels.size() == 1", {2, 4}),

@@ -131,19 +131,21 @@ class TestDynListOfObjects:
         [
             (
                 PG,
-                "(SELECT COUNT(*) FROM jsonb_array_elements(t.meta->'variants') AS v"
-                " WHERE v ? 'sku') = 1",
+                "(SELECT CASE WHEN COUNT(*) = COUNT(v ? 'sku') THEN COUNT(CASE WHEN v ? 'sku'"
+                " THEN 1 END) = 1 END FROM jsonb_array_elements(t.meta->'variants') AS v)",
             ),
             (
                 MY,
-                "(SELECT COUNT(*) FROM JSON_TABLE(t.meta->>'$.variants', '$[*]'"
-                " COLUMNS(value JSON PATH '$')) AS v"
-                " WHERE JSON_CONTAINS_PATH(v.value, 'one', '$.sku')) = 1",
+                "(SELECT CASE WHEN COUNT(*) = COUNT(JSON_CONTAINS_PATH(v.value, 'one', '$.sku'))"
+                " THEN COUNT(CASE WHEN JSON_CONTAINS_PATH(v.value, 'one', '$.sku') THEN 1 END)"
+                " = 1 END FROM JSON_TABLE(t.meta->>'$.variants', '$[*]'"
+                " COLUMNS(value JSON PATH '$')) AS v)",
             ),
             (
                 DU,
-                "(SELECT COUNT(*) FROM UNNEST(CAST(t.meta->'variants' AS JSON[])) AS _t(v)"
-                " WHERE json_exists(v, '$.sku')) = 1",
+                "(SELECT CASE WHEN COUNT(*) = COUNT(json_exists(v, '$.sku')) THEN"
+                " COUNT(CASE WHEN json_exists(v, '$.sku') THEN 1 END) = 1 END"
+                " FROM UNNEST(CAST(t.meta->'variants' AS JSON[])) AS _t(v))",
             ),
         ],
     )

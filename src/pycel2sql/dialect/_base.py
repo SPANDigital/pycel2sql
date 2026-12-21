@@ -175,6 +175,59 @@ class Dialect(ABC):
         w.write(" IS NOT " if is_not else " IS ")
         w.write("TRUE" if value else "FALSE")
 
+    def write_conditional_int_literal(self, w: StringIO, write_literal: WriteFunc) -> None:
+        """An integer literal that is a branch of a conditional whose other
+        branch is not an integer literal. Default: the literal. OpenSearch
+        overrides it with ``CAST(n AS LONG)``: the branches of a ``CASE`` must
+        have one type there, and an int column is a ``LONG`` where a literal
+        is an ``INTEGER`` (conformance SPEC.md, "Conditionals")."""
+        write_literal()
+
+    def write_condition_bool_comparison(
+        self, w: StringIO, write_expr: WriteFunc, value: bool, *, is_not: bool
+    ) -> None:
+        """A condition that is not a column (a comparison, a function, a
+        comprehension) compared with ``true`` or ``false``: ``!=`` wherever it
+        is and ``==`` below the top (conformance SPEC.md, "Comparisons with
+        true and false"). It must be NULL where the condition is, which ``IS
+        [NOT] TRUE`` is not. Default: ``(expr) = TRUE``, ``(expr) != FALSE``;
+        the parentheses, since PostgreSQL's comparisons do not associate."""
+        w.write("(")
+        write_expr()
+        w.write(") != " if is_not else ") = ")
+        w.write("TRUE" if value else "FALSE")
+
+    def write_null_safe_ne(self, w: StringIO, write_lhs: WriteFunc, write_rhs: WriteFunc) -> None:
+        """``x != v`` where ``x`` is a column or an element of a list of
+        scalars, whose NULL is CEL's ``null``, and ``null != v`` is true
+        (conformance SPEC.md, "NULL columns"). Default: ``x IS DISTINCT FROM
+        v`` (PostgreSQL, DuckDB, BigQuery)."""
+        write_lhs()
+        w.write(" IS DISTINCT FROM ")
+        write_rhs()
+
+    def write_null_safe_eq(self, w: StringIO, write_lhs: WriteFunc, write_rhs: WriteFunc) -> None:
+        """``x == v`` below the top of the condition, for ``x`` as in
+        ``write_null_safe_ne``: FALSE, not NULL, for a NULL ``x``. Default:
+        ``x IS NOT DISTINCT FROM v``."""
+        write_lhs()
+        w.write(" IS NOT DISTINCT FROM ")
+        write_rhs()
+
+    def null_safe_eq_in_case_condition_only(self) -> bool:
+        """Whether ``write_null_safe_eq`` is used only in the condition of a
+        conditional, rather than wherever ``==`` is below the top. OpenSearch,
+        whose pushed-down negation makes ``x = v`` and ``NOT x = v`` each
+        other's negation, says True. Default: False."""
+        return False
+
+    def literal_list_membership_is_null_safe(self) -> bool:
+        """Whether membership of a NULL column in a literal list is already
+        false, so that below the top it needs no ``CASE WHEN x IS NULL THEN
+        FALSE ELSE ... END`` (conformance SPEC.md, "NULL columns"): MySQL's
+        ``JSON_OVERLAPS(JSON_ARRAY(x), ...)``. Default: False."""
+        return False
+
     def write_constant_condition(self, w: StringIO, value: bool) -> None:
         """A condition that is constant: a boolean literal that is the whole
         condition or an operand of ``AND``/``OR``/``NOT`` (or a ``CASE WHEN``
@@ -506,6 +559,35 @@ class Dialect(ABC):
         right ones. Default: False."""
         return False
 
+    def json_array_membership_needs_coalesce(self) -> bool:
+        """Whether membership in a list read from a JSON key, inside its guard
+        below the top, is written ``COALESCE(<form>, FALSE)``: the form is
+        NULL for a list that holds a JSON null and not the value (``=
+        ANY``, ``IN UNNEST``, ``array_contains``), where CEL gives false
+        (conformance SPEC.md, "NULL columns"). Default: False."""
+        return False
+
+    def list_columns_can_be_null(self) -> bool:
+        """Whether a column of a native list type can be NULL, so that
+        ``all()`` and, away from the top, ``exists()`` and ``exists_one()``
+        over it are guarded ``CASE WHEN x IS NOT NULL THEN ... END``
+        (conformance SPEC.md, "NULL list columns"). Default: True. BigQuery
+        stores no NULL array."""
+        return True
+
+    def list_column_membership_needs_guard(self) -> bool:
+        """Whether membership in a native list column away from the top is
+        guarded ``CASE WHEN x IS NOT NULL THEN ... END``, because the form is
+        false, not NULL, for a NULL list (SQLite's ``json_each(NULL)``,
+        DuckDB's ``= ANY(NULL)``). Default: False."""
+        return False
+
+    def write_list_column_length(self, w: StringIO, write_list: WriteFunc) -> None:
+        """``size()`` of a native list column, NULL for a NULL list, with no
+        ``COALESCE(..., 0)`` (conformance SPEC.md, "NULL list columns").
+        Default: ``write_split_length``, the bare array length."""
+        self.write_split_length(w, write_list)
+
     def json_array_membership_is_null_safe(self) -> bool:
         """Whether membership in a list held in JSON is NULL when the list,
         or the JSON value sought, is NULL (MySQL ``JSON_OVERLAPS`` and ``MEMBER
@@ -607,6 +689,18 @@ class Dialect(ABC):
         TIMESTAMP, and units up to DAY).
         """
         self.write_timestamp_arithmetic(w, op, write_date, write_dur)
+
+    def write_time_constructor(self, w: StringIO, write_value: WriteFunc) -> None:
+        """``time(s)`` in the ``sql-datetime`` environment: a SQL TIME.
+
+        Default: ``CAST(s AS TIME)`` (conformance SPEC.md, "Intervals",
+        Times). ``TIME('08:30:00')`` does not parse on PostgreSQL or DuckDB,
+        and BigQuery's ``TIME()`` takes no string. SQLite, which has no TIME
+        type, overrides it with ``TIME(s)``.
+        """
+        w.write("CAST(")
+        write_value()
+        w.write(" AS TIME)")
 
     def write_temporal_arithmetic(
         self,

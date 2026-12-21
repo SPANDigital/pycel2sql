@@ -89,19 +89,21 @@ def session_duckdb() -> Iterator[cs.Engine]:
         ('!product.metadata.variants.all(v, v.color != "red")', {1}),
         # The IN forms of exists() and all() over a list of objects wherever
         # MySQL 8.0 and 8.4 would make a semijoin of them and select nothing
-        # (Dialect.any_of_subquery_needs_truth_test). Row 4's item has no qty.
-        ("!!product.items.exists(i, i.qty > 5)", {1, 5}),
-        ("!(!product.items.exists(i, i.qty > 5))", {1, 5}),
-        ('product.name == "x" || !product.items.exists(i, i.qty > 5)', {2, 3}),
+        # (Dialect.any_of_subquery_needs_truth_test). Row 4's item has no qty;
+        # row 6 (suite v0.16.0) has one item over 5 and one without qty, so
+        # its exists() is true, and row 7 has no items.
+        ("!!product.items.exists(i, i.qty > 5)", {1, 5, 6}),
+        ("!(!product.items.exists(i, i.qty > 5))", {1, 5, 6}),
+        ('product.name == "x" || !product.items.exists(i, i.qty > 5)', {2, 3, 7}),
         ('product.name == "x" && product.items.all(i, i.qty < 10)', set()),
-        ('!(product.name == "x" || !product.items.exists(i, i.qty > 5))', {1, 5}),
+        ('!(product.name == "x" || !product.items.exists(i, i.qty > 5))', {1, 5, 6}),
         # CEL's false && error is false, so its negation selects every row.
-        ('!(product.name == "x" && !product.items.exists(i, i.qty > 5))', {1, 2, 3, 4, 5}),
+        ('!(product.name == "x" && !product.items.exists(i, i.qty > 5))', {1, 2, 3, 4, 5, 6, 7}),
         ('product.name == "x" || !product.items.all(i, i.qty < 10)', {1}),
-        ("product.items.exists(i, i.qty > 5) == true", {1, 5}),
-        ("product.items.exists(i, i.qty > 5) == false", {2, 3}),
+        ("product.items.exists(i, i.qty > 5) == true", {1, 5, 6}),
+        ("product.items.exists(i, i.qty > 5) == false", {2, 3, 7}),
         ("product.items.all(i, i.qty < 10) == false", {1}),
-        ('product.items.all(i, i.qty < 10) || product.name == "x"', {2, 3, 5}),
+        ('product.items.all(i, i.qty < 10) || product.name == "x"', {2, 3, 5, 7}),
     ],
 )
 def test_rows(engine: str, cel: str, ids: set[int], request: pytest.FixtureRequest) -> None:

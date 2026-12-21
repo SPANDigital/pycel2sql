@@ -147,7 +147,7 @@ class TestJsonArrayColumn:
 
     def test_filter_over_json_array_column(self):
         assert convert('t.jtags.filter(x, x != "a")', schemas=SCHEMAS) == (
-            "ARRAY(SELECT x FROM jsonb_array_elements_text(t.jtags) AS x WHERE x != 'a')"
+            "ARRAY(SELECT x FROM jsonb_array_elements_text(t.jtags) AS x WHERE x IS DISTINCT FROM 'a')"
         )
 
 
@@ -157,7 +157,7 @@ class TestMySQLComprehensionOverResult:
         assert convert(cel, dialect=MY) == (
             "(SELECT COUNT(*) FROM (SELECT CONCAT(x.value, '!') AS value FROM"
             " JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x"
-            " WHERE x.value != 'z') AS y WHERE y.value = 'a!') > 0"
+            " WHERE NOT (x.value <=> 'z')) AS y WHERE y.value = 'a!') > 0"
         )
 
     def test_map_over_map(self):
@@ -165,7 +165,7 @@ class TestMySQLComprehensionOverResult:
         assert convert(cel, dialect=MY) == (
             "(SELECT COUNT(*) FROM (SELECT CONCAT(y.value, '?') AS value FROM"
             " (SELECT CONCAT(x.value, '!') AS value FROM JSON_TABLE(string_list, '$[*]'"
-            " COLUMNS(value TEXT PATH '$')) AS x) AS y) AS z WHERE NOT (z.value != '')) = 0"
+            " COLUMNS(value TEXT PATH '$')) AS x) AS y) AS z WHERE NOT (NOT (z.value <=> ''))) = 0"
         )
 
     def test_nesting_limit_counts_the_derived_table(self):

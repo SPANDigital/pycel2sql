@@ -56,7 +56,7 @@ class TestConditionals:
             ),
             (
                 '!t.adult || t.name == "x" ? 1 : 2',
-                "CASE NOT t.adult OR t.name = 'x' WHEN TRUE THEN 1 WHEN FALSE THEN 2 END",
+                "CASE NOT t.adult OR t.name IS NOT DISTINCT FROM 'x' WHEN TRUE THEN 1 WHEN FALSE THEN 2 END",
             ),
         ],
     )

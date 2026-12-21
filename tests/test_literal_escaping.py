@@ -138,7 +138,7 @@ class TestStringLiteralBackslash:
     @pytest.mark.parametrize(
         "name,expected",
         _cases({
-            "postgres": r"STRING_TO_ARRAY(name, 'x\'' OR 1=1 -- ')",
+            "postgres": r"regexp_split_to_array(name, '***=' || 'x\'' OR 1=1 -- ')",
             "bigquery": r"SPLIT(name, 'x\\\' OR 1=1 -- ')",
             "spark": r"split(name, 'x\\\' OR 1=1 -- ')",
         }),

@@ -204,11 +204,11 @@ class TestReverse:
 class TestSplit:
     def test_basic(self):
         result = convert("'a,b,c'.split(',') == ['a', 'b', 'c']")
-        assert result == "STRING_TO_ARRAY('a,b,c', ',') = ARRAY['a', 'b', 'c']"
+        assert result == "regexp_split_to_array('a,b,c', '***=' || ',') = ARRAY['a', 'b', 'c']"
 
     def test_with_limit_minus_one(self):
         result = convert("'a,b,c,d'.split(',', -1) == ['a', 'b', 'c', 'd']")
-        assert result == "STRING_TO_ARRAY('a,b,c,d', ',') = ARRAY['a', 'b', 'c', 'd']"
+        assert result == "regexp_split_to_array('a,b,c,d', '***=' || ',') = ARRAY['a', 'b', 'c', 'd']"
 
     def test_with_limit_zero(self):
         result = convert("'a,b,c'.split(',', 0).size() == 0")
@@ -224,7 +224,7 @@ class TestSplit:
 
     def test_with_limit_two(self):
         result = convert("'a,b,c,d'.split(',', 2).size() == 2")
-        whole = "STRING_TO_ARRAY('a,b,c,d', ',')"
+        whole = "regexp_split_to_array('a,b,c,d', '***=' || ',')"
         assert result == (
             f"CARDINALITY(CASE WHEN CARDINALITY({whole}) > 2 THEN ({whole})[1:1] || "
             f"ARRAY_TO_STRING(({whole})[2:], ',') ELSE {whole} END) = 2"
@@ -232,7 +232,7 @@ class TestSplit:
 
     def test_with_limit_three(self):
         result = convert("'one;two;three;four'.split(';', 3) == ['one', 'two', 'three;four']")
-        whole = "STRING_TO_ARRAY('one;two;three;four', ';')"
+        whole = "regexp_split_to_array('one;two;three;four', '***=' || ';')"
         assert result == (
             f"CASE WHEN CARDINALITY({whole}) > 3 THEN ({whole})[1:2] || "
             f"ARRAY_TO_STRING(({whole})[3:], ';') ELSE {whole} END "
@@ -241,11 +241,11 @@ class TestSplit:
 
     def test_with_space_delimiter(self):
         result = convert("'hello world'.split(' ') == ['hello', 'world']")
-        assert result == "STRING_TO_ARRAY('hello world', ' ') = ARRAY['hello', 'world']"
+        assert result == "regexp_split_to_array('hello world', '***=' || ' ') = ARRAY['hello', 'world']"
 
     def test_negative_limit_is_no_limit(self):
         result = convert("'a,b,c'.split(',', -2) == ['a', 'b', 'c']")
-        assert result == "STRING_TO_ARRAY('a,b,c', ',') = ARRAY['a', 'b', 'c']"
+        assert result == "regexp_split_to_array('a,b,c', '***=' || ',') = ARRAY['a', 'b', 'c']"
 
     def test_non_literal_limit_error(self):
         with pytest.raises(UnsupportedOperationError, match="split"):
@@ -305,7 +305,7 @@ class TestSplitSize:
     @pytest.mark.parametrize(
         ("dialect", "expected"),
         [
-            (PostgresDialect(), "CARDINALITY(STRING_TO_ARRAY(name, ' ')) = 3"),
+            (PostgresDialect(), "CARDINALITY(regexp_split_to_array(name, '***=' || ' ')) = 3"),
             (DuckDBDialect(), "array_length(STRING_SPLIT(name, ' ')) = 3"),
             (BigQueryDialect(), "ARRAY_LENGTH(SPLIT(name, ' ')) = 3"),
             (SparkDialect(), "size(split(name, ' ')) = 3"),
@@ -319,9 +319,9 @@ class TestSplitSize:
         [
             (
                 PostgresDialect(),
-                "CARDINALITY(CASE WHEN CARDINALITY(STRING_TO_ARRAY(name, ' ')) > 2 THEN "
-                "(STRING_TO_ARRAY(name, ' '))[1:1] || ARRAY_TO_STRING((STRING_TO_ARRAY("
-                "name, ' '))[2:], ' ') ELSE STRING_TO_ARRAY(name, ' ') END) = 2",
+                "CARDINALITY(CASE WHEN CARDINALITY(regexp_split_to_array(name, '***=' || ' ')) > 2 THEN "
+                "(regexp_split_to_array(name, '***=' || ' '))[1:1] || ARRAY_TO_STRING((regexp_split_to_array("
+                "name, '***=' || ' '))[2:], ' ') ELSE regexp_split_to_array(name, '***=' || ' ') END) = 2",
             ),
             (
                 DuckDBDialect(),
@@ -337,7 +337,7 @@ class TestSplitSize:
 
     def test_parameterized(self):
         result = convert_parameterized('name.split(" ").size() == 3', dialect=PostgresDialect())
-        assert result.sql == "CARDINALITY(STRING_TO_ARRAY(name, $1)) = $2"
+        assert result.sql == "CARDINALITY(regexp_split_to_array(name, '***=' || $1)) = $2"
         assert result.parameters == [" ", 3]
 
     @pytest.mark.parametrize(

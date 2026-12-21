@@ -96,7 +96,7 @@ class TestSplit:
             convert('name.split(",", "x")')
 
     def test_negative_limit_is_no_limit(self):
-        assert convert('name.split(",", -5)') == "STRING_TO_ARRAY(name, ',')"
+        assert convert('name.split(",", -5)') == "regexp_split_to_array(name, '***=' || ',')"
 
     def test_non_literal_limit_raises(self):
         with pytest.raises(UnsupportedOperationError, match="split"):

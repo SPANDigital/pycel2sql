@@ -124,6 +124,24 @@ class MySQLDialect(Dialect):
         w.write(" REGEXP ")
         write_pattern()
 
+    def write_null_safe_ne(self, w: StringIO, write_lhs: WriteFunc, write_rhs: WriteFunc) -> None:
+        # <=> is the null-safe equality.
+        w.write("NOT (")
+        write_lhs()
+        w.write(" <=> ")
+        write_rhs()
+        w.write(")")
+
+    def write_null_safe_eq(self, w: StringIO, write_lhs: WriteFunc, write_rhs: WriteFunc) -> None:
+        write_lhs()
+        w.write(" <=> ")
+        write_rhs()
+
+    def literal_list_membership_is_null_safe(self) -> bool:
+        # JSON_OVERLAPS(JSON_ARRAY(NULL), ...) is false: [null] overlaps no
+        # list of values.
+        return True
+
     def write_like_escape(self, w: StringIO) -> None:
         w.write(" ESCAPE '\\\\'")
 
@@ -223,6 +241,11 @@ class MySQLDialect(Dialect):
         w.write("JSON_ARRAY(")
 
     def write_array_literal_close(self, w: StringIO) -> None:
+        w.write(")")
+
+    def write_list_column_length(self, w: StringIO, write_list: WriteFunc) -> None:
+        w.write("JSON_LENGTH(")
+        write_list()
         w.write(")")
 
     def write_array_length(

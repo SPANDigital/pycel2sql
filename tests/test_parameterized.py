@@ -71,7 +71,7 @@ class TestParameterizedComplex:
 
     def test_param_ordering(self):
         result = convert_parameterized('name == "First" && age == 1 && salary == 100.0 && name != "Second"')
-        assert result.sql == "name = $1 AND age = $2 AND salary = $3 AND name != $4"
+        assert result.sql == "name = $1 AND age = $2 AND salary = $3 AND name IS DISTINCT FROM $4"
         assert result.parameters == ["First", 1, 100.0, "Second"]
 
 

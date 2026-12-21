@@ -31,14 +31,14 @@ class TestPostgresSubscript:
         ("cel", "expected"),
         [
             ("[1, 2, 3][i] == 1", "(ARRAY[1, 2, 3])[i + 1] = 1"),
-            ('name.split(",")[0] == "a"', "(STRING_TO_ARRAY(name, ','))[1] = 'a'"),
+            ('name.split(",")[0] == "a"', "(regexp_split_to_array(name, '***=' || ','))[1] = 'a'"),
             (
                 'tags.map(x, x + "s")[0] == "as"',
                 "(ARRAY(SELECT x || 's' FROM UNNEST(tags) AS x))[1] = 'as'",
             ),
             (
                 'tags.filter(x, x != "a")[0] == "b"',
-                "(ARRAY(SELECT x FROM UNNEST(tags) AS x WHERE x != 'a'))[1] = 'b'",
+                "(ARRAY(SELECT x FROM UNNEST(tags) AS x WHERE x IS DISTINCT FROM 'a'))[1] = 'b'",
             ),
         ],
     )

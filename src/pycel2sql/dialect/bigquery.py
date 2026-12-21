@@ -148,6 +148,14 @@ class BigQueryDialect(Dialect):
     def write_array_literal_close(self, w: StringIO) -> None:
         w.write("]")
 
+    def json_array_membership_needs_coalesce(self) -> bool:
+        # NULL for a list holding a null and not the value.
+        return True
+
+    def list_columns_can_be_null(self) -> bool:
+        # A NULL written to an ARRAY column is read back as an empty array.
+        return False
+
     def write_array_length(
         self, w: StringIO, dimension: int, write_expr: WriteFunc
     ) -> None:
@@ -283,6 +291,26 @@ class BigQueryDialect(Dialect):
             w.write(", ")
             write_dur()
             w.write(")")
+
+    def write_temporal_arithmetic(
+        self,
+        w: StringIO,
+        op: str,
+        kind: str,
+        write_value: WriteFunc,
+        write_dur: WriteFunc,
+    ) -> None:
+        # The interval operators take a DATE, DATETIME or TIMESTAMP, not a
+        # TIME, and TIMESTAMP_ADD only a TIMESTAMP: a TIME takes TIME_ADD and
+        # TIME_SUB (GoogleSQL time functions).
+        if kind != "time":
+            super().write_temporal_arithmetic(w, op, kind, write_value, write_dur)
+            return
+        w.write("TIME_ADD(" if op == "+" else "TIME_SUB(")
+        write_value()
+        w.write(", ")
+        write_dur()
+        w.write(")")
 
     def write_date_arithmetic(
         self,

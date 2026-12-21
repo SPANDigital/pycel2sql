@@ -102,6 +102,16 @@ class SQLiteDialect(Dialect):
             "SQLite does not have built-in regex support",
         )
 
+    def write_null_safe_ne(self, w: StringIO, write_lhs: WriteFunc, write_rhs: WriteFunc) -> None:
+        write_lhs()
+        w.write(" IS NOT ")
+        write_rhs()
+
+    def write_null_safe_eq(self, w: StringIO, write_lhs: WriteFunc, write_rhs: WriteFunc) -> None:
+        write_lhs()
+        w.write(" IS ")
+        write_rhs()
+
     def write_like_escape(self, w: StringIO) -> None:
         w.write(" ESCAPE '\\'")
 
@@ -166,6 +176,15 @@ class SQLiteDialect(Dialect):
         w.write("json_array(")
 
     def write_array_literal_close(self, w: StringIO) -> None:
+        w.write(")")
+
+    def list_column_membership_needs_guard(self) -> bool:
+        # x IN (SELECT value FROM json_each(NULL)) is false.
+        return True
+
+    def write_list_column_length(self, w: StringIO, write_list: WriteFunc) -> None:
+        w.write("json_array_length(")
+        write_list()
         w.write(")")
 
     def write_array_length(
@@ -360,6 +379,13 @@ class SQLiteDialect(Dialect):
         write_dur: WriteFunc,
     ) -> None:
         self.write_temporal_arithmetic(w, op, "datetime", write_date, write_dur)
+
+    def write_time_constructor(self, w: StringIO, write_value: WriteFunc) -> None:
+        # No TIME type: TIME(s) gives the text of the time, where
+        # CAST('08:30:00' AS TIME) is the number 8.
+        w.write("TIME(")
+        write_value()
+        w.write(")")
 
     def write_temporal_arithmetic(
         self,

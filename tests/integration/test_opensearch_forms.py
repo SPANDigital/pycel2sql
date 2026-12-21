@@ -53,6 +53,15 @@ EXPRESSIONS = [
     "scores.exists(s, 86 < s)",
     '["Al", "Bo"].exists(p, name.startsWith(p) || name.endsWith(p))',
     "[25, 30].exists(a, a == age) && adult",
+    # A column whose NULL is CEL's null (row 29): NOT x = v, and in a
+    # conditional's condition x IS NOT NULL AND x = v (suite v0.16.0).
+    'name != "Bob" && !(age in [20, 30])',
+    '!(name != "Alice" || age < 25)',
+    '(name == "Alice" ? 1 : 0) == 0',
+    # A condition compared with true or false, and an int literal beside an
+    # int column in a conditional.
+    '(name == "Alice" || age > 40) != true',
+    "(age > 30 ? age : 0) > 40",
     # Unary minus as an operand of arithmetic.
     "10 - -age > 40",
     "-age * 2 < -60",
