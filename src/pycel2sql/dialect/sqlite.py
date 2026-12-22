@@ -17,6 +17,47 @@ _PLUS_LITERAL_INTERVAL_RE = re.compile(r"'\+'\|\|(\d+)(\|\|' [a-z]+')")
 _QUANTITY_INTERVAL_RE = re.compile(r"\(.*\)\|\|' [a-z]+'", re.DOTALL)
 # The function that applies a modifier to each kind of value.
 _MODIFIER_FUNCTIONS = {"date": "date", "time": "time"}
+# The form of a timestamp with a fraction of a second: a timestamp literal
+# with one, and arithmetic on such a value. Arithmetic whose modifier may give
+# a whole second takes the .000 off (SQLiteDialect._keep_fraction).
+_FRACTIONAL_OPEN = "strftime('%Y-%m-%d %H:%M:%f', "
+_ROUNDED_FRACTIONAL_OPEN = "replace(" + _FRACTIONAL_OPEN
+_EXACT_FRACTION = "exact"
+_ROUNDED_FRACTION = "rounded"
+# A literal modifier of a whole number of a unit of a second or more:
+# '+1 seconds', '-'||1||' days'. A quantity in parentheses, (q)||' days', may
+# have a fraction: interval(1.5, SECOND), or a parameter.
+_WHOLE_MODIFIER_RE = re.compile(r"'[+-]\d+ [a-z]+'|'[+-]'\|\|\d+\|\|' [a-z]+'")
+
+
+def _closes_at_end(sql: str) -> bool:
+    """Whether the first parenthesis of sql closes at its end. Parentheses in
+    quoted text do not count."""
+    depth = 0
+    in_quote = False
+    for i, ch in enumerate(sql):
+        if ch == "'":
+            in_quote = not in_quote  # '' inside quoted text toggles twice
+        elif in_quote:
+            continue
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i == len(sql) - 1
+    return False
+
+
+def _fractional_form(sql: str) -> str | None:
+    """_EXACT_FRACTION if sql is one strftime('%Y-%m-%d %H:%M:%f', ...) call,
+    _ROUNDED_FRACTION if it is one replace(strftime(...), '.000', '') call,
+    None otherwise."""
+    if sql.startswith(_FRACTIONAL_OPEN) and _closes_at_end(sql):
+        return _EXACT_FRACTION
+    if sql.startswith(_ROUNDED_FRACTIONAL_OPEN) and _closes_at_end(sql):
+        return _ROUNDED_FRACTION
+    return None
 
 # SQLite reserved keywords
 _SQLITE_RESERVED: set[str] = {
@@ -179,7 +220,7 @@ class SQLiteDialect(Dialect):
         if fraction_digits == 0:
             self.write_timestamp_cast(w, write_expr)
         elif fraction_digits <= 3:
-            w.write("strftime('%Y-%m-%d %H:%M:%f', ")
+            w.write(_FRACTIONAL_OPEN)
             write_expr()
             w.write(")")
         else:
@@ -418,8 +459,15 @@ class SQLiteDialect(Dialect):
     ) -> None:
         # x + modifier is date(x, m) for a date, time(x, m) for a time and
         # datetime(x, m) otherwise; x - modifier takes the negated modifier.
-        w.write(f"{_MODIFIER_FUNCTIONS.get(kind, 'datetime')}(")
+        # datetime() drops a fraction of a second, so arithmetic on a
+        # timestamp written in the fractional form keeps that form (see
+        # _keep_fraction).
+        open_pos = w.tell()
+        function = _MODIFIER_FUNCTIONS.get(kind, "datetime")
+        w.write(f"{function}(")
+        value_start = w.tell()
         write_value()
+        value_sql = w.getvalue()[value_start:]
         w.write(", ")
         start = w.tell()
         write_dur()
@@ -443,6 +491,42 @@ class SQLiteDialect(Dialect):
                 # A modifier built at run time: replace '+' with '-'.
                 w.write(f"REPLACE({modifier}, '+', '-')")
         w.write(")")
+        if function == "datetime":
+            self._keep_fraction(w, open_pos, value_start, start, value_sql)
+
+    @staticmethod
+    def _keep_fraction(
+        w: StringIO, open_pos: int, value_start: int, modifier_start: int, value_sql: str
+    ) -> None:
+        """Rewrite datetime(x, m), written at open_pos, so that it keeps the
+        fraction of a second of an x written in the fractional form.
+
+        x is in that form when it is a timestamp literal with a fraction
+        (``strftime('%Y-%m-%d %H:%M:%f', s)``, see
+        write_timestamp_literal_cast) or arithmetic on one. The sum is then
+        ``strftime('%Y-%m-%d %H:%M:%f', x, m)``, whose text compares as a
+        literal with that fraction does. A literal modifier of a whole number
+        of seconds or more keeps the literal's fraction; one that may not (a
+        duration of milliseconds is '+0.5 seconds', an interval's quantity in
+        parentheses may be 1.5 or a parameter) can land on a whole
+        second, which strftime writes as .000 and which equals no whole-second
+        literal (datetime(s)), so that sum is
+        ``replace(strftime(...), '.000', '')``: a timestamp's text holds no
+        other '.'. Any other x keeps datetime(x, m), as the conformance suite
+        asserts (SPEC.md, "Intervals").
+        """
+        form = _fractional_form(value_sql)
+        if form is None:
+            return
+        text = w.getvalue()
+        modifier = text[modifier_start:-1]
+        rest = text[value_start:]
+        w.seek(open_pos)
+        w.truncate()
+        if form == _EXACT_FRACTION and _WHOLE_MODIFIER_RE.fullmatch(modifier):
+            w.write(_FRACTIONAL_OPEN + rest)
+        else:
+            w.write(f"{_ROUNDED_FRACTIONAL_OPEN}{rest}, '.000', '')")
 
     # --- String Functions ---
 

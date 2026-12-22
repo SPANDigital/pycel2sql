@@ -78,8 +78,9 @@ def _check(engine: str, cel: str, ids: set[int], request: pytest.FixtureRequest)
         (r'name.matches("^[^]\\d]$")', {11, 12, 13}),
         # A class escape after a bracket expression is still rewritten.
         (r'name.matches("^[[:digit:]]\\d\\d$")', {5}),
-        # An alternation in a non-capturing group, quantified.
-        (r'mark.matches("^(?:[(]|[?])+$")', {2, 3}),
+        # An alternation in a non-capturing group, a ( and ? in its sets.
+        # (Quantified, (?:[(]|[?])+ is a quantified alternation, refused.)
+        (r'mark.matches("^(?:[(]|[?])$")', {2, 3}),
     ],
 )
 def test_regex(engine: str, cel: str, ids: set[int], request: pytest.FixtureRequest) -> None:
@@ -109,3 +110,47 @@ def test_timestamp_literal(
 def test_timestamp_literal_microseconds(engine: str, request: pytest.FixtureRequest) -> None:
     # Six digits, two of them trailing zeros: DATETIME(6) on MySQL.
     _check(engine, 'created_at == timestamp("2024-06-01T12:00:00.250400Z")', {26}, request)
+
+
+@pytest.mark.parametrize("engine", [MYSQL, SQLITE, DUCKDB])
+@pytest.mark.parametrize(
+    ("cel", "ids"),
+    [
+        # On SQLite arithmetic on a literal with a fraction keeps it, where
+        # datetime(x, m) dropped it and the sum equalled no stored value and
+        # no literal with that fraction.
+        ('created_at == timestamp("2024-03-08T15:25:06.123Z") + duration("1s")', {23}),
+        ('created_at == timestamp("2024-03-08T16:25:07.123Z") - duration("1h")', {23}),
+        ('created_at == timestamp("2024-03-09T15:25:07.123Z") - interval(1, DAY)', {23}),
+        ('timestamp("2024-03-08T15:25:07.500Z") + duration("1s") '
+         '== timestamp("2024-03-08T15:25:08.500Z") && id == 23', {23}),
+        ('timestamp("2024-03-08T15:25:09.500Z") - duration("1s") '
+         '== timestamp("2024-03-08T15:25:08.500Z") && id == 23', {23}),
+    ],
+)
+def test_arithmetic_on_timestamp_literal_with_fraction(
+    engine: str, cel: str, ids: set[int], request: pytest.FixtureRequest
+) -> None:
+    _check(engine, cel, ids, request)
+
+
+# MySQL has no MILLISECOND interval unit: INTERVAL 500 MILLISECOND does not
+# parse there.
+@pytest.mark.parametrize("engine", [SQLITE, DUCKDB])
+@pytest.mark.parametrize(
+    ("cel", "ids"),
+    [
+        # A millisecond duration (SQLite: '+0.5 seconds') keeps the fraction,
+        # and landing on a whole second equals a whole-second literal and a
+        # stored whole second.
+        ('created_at == timestamp("2024-03-08T15:25:06.623Z") + duration("500ms")', {23}),
+        ('timestamp("2024-03-08T15:25:07.500Z") + duration("500ms") '
+         '== timestamp("2024-03-08T15:25:08Z") && id == 23', {23}),
+        ('created_at == timestamp("2024-06-01T11:59:59.500Z") + duration("500ms") '
+         '+ duration("1h") - duration("1h") && id > 26', {27, 28, 29}),
+    ],
+)
+def test_millisecond_arithmetic_on_timestamp_literal_with_fraction(
+    engine: str, cel: str, ids: set[int], request: pytest.FixtureRequest
+) -> None:
+    _check(engine, cel, ids, request)

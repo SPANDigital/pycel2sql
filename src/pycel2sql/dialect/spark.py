@@ -24,6 +24,7 @@ from pycel2sql._errors import (
     InvalidRegexPatternError,
     UnsupportedDialectFeatureError,
 )
+from pycel2sql._utils import has_nested_quantifier, mask_regex_literals
 from pycel2sql.dialect._base import Dialect, WriteFunc
 
 # Spark / Hive identifier limit.
@@ -125,61 +126,17 @@ def _validate_spark_field_name(name: str) -> None:
         )
 
 
-def _count_unescaped_parens(pattern: str) -> int:
-    count = 0
-    for i, ch in enumerate(pattern):
-        if ch == "(" and (i == 0 or pattern[i - 1] != "\\"):
-            count += 1
-    return count
-
-
-def _max_nesting_depth(pattern: str) -> int:
+def _max_nesting_depth(masked: str) -> int:
+    """The deepest group nesting of a pattern masked by mask_regex_literals."""
     max_depth = 0
     current = 0
-    for i, ch in enumerate(pattern):
-        if ch == "(" and (i == 0 or pattern[i - 1] != "\\"):
+    for ch in masked:
+        if ch == "(":
             current += 1
-            if current > max_depth:
-                max_depth = current
-        elif ch == ")" and (i == 0 or pattern[i - 1] != "\\"):
+            max_depth = max(max_depth, current)
+        elif ch == ")":
             current -= 1
     return max_depth
-
-
-def _validate_no_nested_quantifiers(pattern: str) -> None:
-    """Raise InvalidRegexPatternError if a quantifier is nested inside another
-    quantified group (potential ReDoS).
-    """
-    stack: list[bool] = []  # True if the group has seen a quantifier
-    i = 0
-    while i < len(pattern):
-        ch = pattern[i]
-        if i > 0 and pattern[i - 1] == "\\":
-            i += 1
-            continue
-        if ch == "(":
-            stack.append(False)
-            # The ? of (?: or (?i) opens the group and is not a quantifier.
-            if pattern[i + 1 : i + 2] == "?":
-                i += 1
-        elif ch == ")":
-            if not stack:
-                i += 1
-                continue
-            inner_quantified = stack.pop()
-            next_ch = pattern[i + 1] if i + 1 < len(pattern) else ""
-            if next_ch in ("*", "+", "?", "{") and inner_quantified:
-                raise InvalidRegexPatternError(
-                    "invalid regex pattern",
-                    "regex contains catastrophic nested quantifiers that "
-                    "could cause ReDoS",
-                )
-            if stack and inner_quantified:
-                stack[-1] = True
-        elif ch in ("*", "+", "?", "{"):
-            if stack:
-                stack[-1] = True
-        i += 1
 
 
 def _convert_re2_to_spark(pattern: str) -> tuple[str, bool]:
@@ -202,38 +159,46 @@ def _convert_re2_to_spark(pattern: str) -> tuple[str, bool]:
             "invalid pattern in expression",
             f"regex pattern does not compile: {e}",
         ) from e
-    if "(?=" in pattern or "(?!" in pattern:
+    # The structural checks read the pattern with each bracket expression,
+    # escape and quoted text as one ordinary character (mask_regex_literals):
+    # a ) inside [...] does not close a group, and ([)*a]+)+b is ([...]+)+b.
+    masked = mask_regex_literals(pattern)
+    if "(?=" in masked or "(?!" in masked:
         raise InvalidRegexPatternError(
             "invalid pattern in expression",
             "lookahead assertions (?=...), (?!...) are not supported in Spark regex",
         )
-    if "(?<=" in pattern or "(?<!" in pattern:
+    if "(?<=" in masked or "(?<!" in masked:
         raise InvalidRegexPatternError(
             "invalid pattern in expression",
             "lookbehind assertions (?<=...), (?<!...) are not supported in Spark regex",
         )
-    if "(?P<" in pattern:
+    if "(?P<" in masked:
         raise InvalidRegexPatternError(
             "invalid pattern in expression",
             "named capture groups (?P<name>...) are not supported in Spark regex",
         )
-    if _NESTED_QUANTIFIERS_RE.search(pattern):
+    if _NESTED_QUANTIFIERS_RE.search(masked):
         raise InvalidRegexPatternError(
             "invalid pattern in expression",
             "regex contains catastrophic nested quantifiers that could cause ReDoS",
         )
-    _validate_no_nested_quantifiers(pattern)
-    if _count_unescaped_parens(pattern) > _MAX_GROUPS:
+    if has_nested_quantifier(masked):
+        raise InvalidRegexPatternError(
+            "invalid regex pattern",
+            "regex contains catastrophic nested quantifiers that could cause ReDoS",
+        )
+    if masked.count("(") > _MAX_GROUPS:
         raise InvalidRegexPatternError(
             "invalid pattern in expression",
             f"regex contains more than {_MAX_GROUPS} capture groups",
         )
-    if _QUANTIFIED_ALTERNATION_RE.search(pattern):
+    if _QUANTIFIED_ALTERNATION_RE.search(masked):
         raise InvalidRegexPatternError(
             "invalid pattern in expression",
             "regex contains quantified alternation that could cause ReDoS",
         )
-    if _max_nesting_depth(pattern) > _MAX_NESTING_DEPTH:
+    if _max_nesting_depth(masked) > _MAX_NESTING_DEPTH:
         raise InvalidRegexPatternError(
             "invalid pattern in expression",
             f"nesting depth exceeds limit of {_MAX_NESTING_DEPTH}",
@@ -244,14 +209,14 @@ def _convert_re2_to_spark(pattern: str) -> tuple[str, bool]:
     # flag-clear form is rejected too because the regex matches its leading
     # `(?` followed by letters; a literal `(?-i)` (no letters before `-`) is
     # caught by the explicit `(?-` substring check.
-    for match in _INLINE_FLAG_GROUP_RE.finditer(pattern):
+    for match in _INLINE_FLAG_GROUP_RE.finditer(masked):
         flags = match.group(1)
         if any(f != "i" for f in flags):
             raise InvalidRegexPatternError(
                 "invalid pattern in expression",
                 "inline flags other than (?i) are not supported in Spark regex",
             )
-    if "(?-" in pattern:
+    if "(?-" in masked:
         raise InvalidRegexPatternError(
             "invalid pattern in expression",
             "inline flags other than (?i) are not supported in Spark regex",

@@ -163,14 +163,109 @@ def validate_no_null_bytes(value: str, context: str = "string literals") -> None
         )
 
 
-# Nested quantifier patterns for ReDoS detection
-# Only flag truly dangerous patterns: quantifier on group containing quantifier
-_REDOS_NESTED_QUANTIFIER = re.compile(
-    r"\([^)]*[+*?]\)[+*?]"  # e.g., (a+)+ or (a*)*
-)
-_REDOS_QUANTIFIED_ALTERNATION = re.compile(
-    r"\([^)]*\|[^)]*\)[+*?]"
-)
+# A group holding an alternation, repeated: (a|a)*b. Read on a pattern masked
+# by mask_regex_literals, so [^)]* stays inside the group.
+_REDOS_QUANTIFIED_ALTERNATION = re.compile(r"\([^)]*\|[^)]*\)[*+]")
+
+
+def _skip_regex_escape(pattern: str, i: int) -> int:
+    """The offset just past the escape that begins with the backslash at
+    ``pattern[i]``, a braced argument included: ``\\p{Greek}``, ``\\x{41}``."""
+    if i + 2 < len(pattern) and pattern[i + 2] == "{" and pattern[i + 1] in "pPx":
+        end = pattern.find("}", i + 2)
+        if end >= 0:
+            return end + 1
+    return min(i + 2, len(pattern))
+
+
+def _regex_bracket_end(pattern: str, start: int) -> int:
+    """The offset of the ``]`` that closes the bracket expression opening at
+    ``pattern[start]``, or -1 if none does. A ``]`` right after ``[`` or
+    ``[^`` is a member, and so are a class such as ``[:alpha:]`` and an
+    escaped character."""
+    n = len(pattern)
+    i = start + 1
+    if i < n and pattern[i] == "^":
+        i += 1
+    if i < n and pattern[i] == "]":
+        i += 1
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\":
+            i = _skip_regex_escape(pattern, i)
+        elif ch == "]":
+            return i
+        elif pattern.startswith("[:", i):
+            end = pattern.find(":]", i + 2)
+            i = end + 2 if end >= 0 else i + 1
+        else:
+            i += 1
+    return -1
+
+
+def mask_regex_literals(pattern: str) -> str:
+    """``pattern`` with each piece that matches a character, and holds no
+    group, alternation or quantifier, replaced by the single character ``x``.
+
+    The pieces are a bracket expression, from ``[`` to the ``]`` that closes
+    it (see ``_regex_bracket_end``); an escape such as ``\\(`` or ``\\d``, with
+    its braces for ``\\p{Greek}`` and ``\\x{41}``; and quoted text, from
+    ``\\Q`` to ``\\E`` or the end. The structural ReDoS checks read the result:
+    a ``(``, ``)``, ``|`` or quantifier inside ``[...]`` is a member of the set,
+    not syntax, and read as syntax it could close a group early and hide a
+    nested quantifier (``([)*a]+)+b`` is ``([...]+)+b``). An unterminated
+    bracket expression is left as it stands.
+    """
+    out: list[str] = []
+    i, n = 0, len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\":
+            if pattern.startswith("\\Q", i):
+                end = pattern.find("\\E", i + 2)
+                i = n if end < 0 else end + 2
+            else:
+                i = _skip_regex_escape(pattern, i)
+            out.append("x")
+        elif ch == "[":
+            end = _regex_bracket_end(pattern, i)
+            if end < 0:
+                out.append(pattern[i:])
+                break
+            out.append("x")
+            i = end + 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def has_nested_quantifier(masked: str) -> bool:
+    """Whether a quantified group of ``masked`` (a pattern masked by
+    ``mask_regex_literals``) itself holds a quantifier anywhere in it, the
+    ``(a+)+`` shape that backtracks catastrophically: ``(a+a)+b`` too.
+
+    The ``?`` of ``(?:`` and ``(?i)`` opens a group and is no quantifier.
+    """
+    stack: list[bool] = []  # per open group: has it seen a quantifier
+    i, n = 0, len(masked)
+    while i < n:
+        ch = masked[i]
+        if ch == "(":
+            stack.append(False)
+            if masked[i + 1 : i + 2] == "?":
+                i += 1
+        elif ch == ")":
+            if stack:
+                inner_quantified = stack.pop()
+                if inner_quantified and masked[i + 1 : i + 2] in ("*", "+", "?", "{"):
+                    return True
+                if stack and inner_quantified:
+                    stack[-1] = True
+        elif ch in "*+?{" and stack:
+            stack[-1] = True
+        i += 1
+    return False
 
 
 # CEL's one-character escapes (cel-spec langdef.md, "String and Bytes Values").
@@ -344,31 +439,40 @@ def _validate_regex_common(re2_pattern: str) -> tuple[str, bool]:
         case_insensitive = True
         pattern = pattern[4:]
 
-    if re.search(r"\(\?[!=<]", pattern):
+    # The structural checks read the pattern with each bracket expression,
+    # escape and quoted text as one ordinary character (mask_regex_literals).
+    masked = mask_regex_literals(pattern)
+
+    if re.search(r"\(\?[!=<]", masked):
         raise InvalidRegexPatternError(
             "lookahead/lookbehind not supported",
             f"pattern contains lookahead/lookbehind: {re2_pattern}",
         )
-    if re.search(r"\(\?P<", pattern):
+    if re.search(r"\(\?P<", masked):
         raise InvalidRegexPatternError(
             "named captures not supported",
             f"pattern contains named captures: {re2_pattern}",
         )
-    if re.search(r"\(\?[imsx]", pattern):
+    if re.search(r"\(\?[imsx]", masked):
         raise InvalidRegexPatternError(
             "inline flags not supported",
             f"pattern contains inline flags: {re2_pattern}",
         )
 
-    if _REDOS_NESTED_QUANTIFIER.search(pattern):
+    if has_nested_quantifier(masked):
         raise InvalidRegexPatternError(
             "potential ReDoS: nested quantifiers detected",
             f"pattern has nested quantifiers: {re2_pattern}",
         )
+    if _REDOS_QUANTIFIED_ALTERNATION.search(masked):
+        raise InvalidRegexPatternError(
+            "potential ReDoS: quantified alternation detected",
+            f"pattern has quantified alternation: {re2_pattern}",
+        )
 
     depth = 0
     max_depth = 0
-    for ch in pattern:
+    for ch in masked:
         if ch == "(":
             depth += 1
             max_depth = max(max_depth, depth)
@@ -380,7 +484,7 @@ def _validate_regex_common(re2_pattern: str) -> tuple[str, bool]:
             f"pattern nesting depth {max_depth} exceeds limit {MAX_REGEX_NESTING}",
         )
 
-    group_count = pattern.count("(") - pattern.count("(?:")
+    group_count = masked.count("(") - masked.count("(?:")
     if group_count > MAX_REGEX_GROUPS:
         raise InvalidRegexPatternError(
             "too many regex groups",

@@ -15,11 +15,15 @@ from pycel2sql._utils import (
     convert_re2_to_mysql,
     convert_re2_to_posix,
     convert_re2_to_re2_native,
+    mask_regex_literals,
     quote_java_regex,
 )
 from tests.conformance import suite as cs
 
 SUITE = cs.load_suite()
+
+# The format of a timestamp with a fraction of a second on SQLite.
+F = "'%Y-%m-%d %H:%M:%f'"
 
 
 def _convert(dialect: str, env: str, cel: str) -> str:
@@ -95,6 +99,83 @@ class TestNestedQuantifier:
     ) -> None:
         with pytest.raises(InvalidRegexPatternError):
             _convert(dialect, "default", f'name.matches("{pattern}")')
+
+
+REGEX_DIALECTS = ["postgresql", "mysql", "duckdb", "bigquery", "spark", "opensearch"]
+
+
+class TestGuardReadsBracketExpressionAsOneCharacter:
+    """The ReDoS guard reads each bracket expression, escape and \\Q...\\E as
+    one ordinary character: a ( ) | or quantifier inside [...] is a member of
+    the set, not syntax."""
+
+    @pytest.mark.parametrize("dialect", REGEX_DIALECTS)
+    @pytest.mark.parametrize(
+        "pattern",
+        [
+            # Each of these is ([...]+)+b: the ) of the set closed the group.
+            r"([)*a]+)+b",
+            r"(?:[)*a]+)+b",
+            r"([^)]+)+b",
+            r"([]a)]+)+b",
+            r"([^])a]+)+b",
+            r"([[:alpha:])]+)+b",
+            r"([\])a]+)+b",
+            # \Q[\E is one literal [, and opens no bracket expression.
+            r"\Q[\E(a+)+]",
+            # A quantified alternation.
+            r"(a|[)a])*b",
+            r"(a|a)*b",
+            # A quantifier that is not right before the ) of the group.
+            r"(a+a)+b",
+            r"(a*b)*c",
+            r"(?:a+b)+",
+            r"(a{2}b)+",
+        ],
+    )
+    def test_refused(self, dialect: str, pattern: str) -> None:
+        with pytest.raises(InvalidRegexPatternError):
+            _convert(dialect, "default", f'name.matches(r"{pattern}")')
+
+    @pytest.mark.parametrize("dialect", REGEX_DIALECTS)
+    @pytest.mark.parametrize(
+        "pattern",
+        [
+            r"([+])+",  # a + in a bracket expression is a member
+            r"\++",  # one or more literal +
+            r"[(?=]x",  # a set of (, ? and =, not a lookahead
+            r"[(?:]",  # a set of (, ? and :, not a group
+            r"[(?P<]x",  # not a named group
+            r"(\+a)+",  # an escaped + is no quantifier
+            r"(a|b)?c",  # an optional alternation does not repeat
+            r"(abc)+",
+            r"a+b+c+",
+        ],
+    )
+    def test_accepted(self, dialect: str, pattern: str) -> None:
+        _convert(dialect, "default", f'name.matches(r"{pattern}")')
+
+    # Spark's compile check uses Python's re, which has no \p.
+    @pytest.mark.parametrize("dialect", [d for d in REGEX_DIALECTS if d != "spark"])
+    def test_braces_of_an_escape_are_no_quantifier(self, dialect: str) -> None:
+        _convert(dialect, "default", r'name.matches(r"(\p{L})+")')
+        _convert(dialect, "default", r'name.matches(r"(\x{41})+")')
+
+    @pytest.mark.parametrize(
+        ("pattern", "masked"),
+        [
+            (r"([)*a]+)+b", "(x+)+b"),
+            (r"([^])a]+)+b", "(x+)+b"),
+            (r"([[:alpha:])]+)+b", "(x+)+b"),
+            (r"([\])a]+)+b", "(x+)+b"),
+            (r"\Q[\E(a+)+]", "x(a+)+]"),
+            (r"(\p{L})+", "(x)+"),
+            (r"\Q(a+)+", "x"),
+            (r"([a", "([a"),  # unterminated: left as it stands
+        ],
+    )
+    def test_mask(self, pattern: str, masked: str) -> None:
+        assert mask_regex_literals(pattern) == masked
 
 
 class TestSparkSplitDelimiter:
@@ -173,6 +254,89 @@ class TestTimestampLiterals:
         assert _convert_parameterized("sqlite", "default", cel) == (
             "created_at = strftime('%Y-%m-%d %H:%M:%f', ?)",
             ["2024-03-08T15:25:07.123Z"],
+        )
+
+    @pytest.mark.parametrize(
+        ("cel", "expected"),
+        [
+            # On SQLite arithmetic on a literal with a fraction keeps it, where
+            # datetime() would drop it.
+            (
+                'timestamp("2024-03-08T15:25:07.500Z") + duration("1s") '
+                '== timestamp("2024-03-08T15:25:08.500Z")',
+                f"strftime({F}, strftime({F}, '2024-03-08T15:25:07.500Z'), '+1 seconds') "
+                f"= strftime({F}, '2024-03-08T15:25:08.500Z')",
+            ),
+            (
+                'created_at < timestamp("2024-01-01T00:19:59.600Z") - duration("1h") '
+                '- duration("-1h")',
+                f"created_at < strftime({F}, strftime({F}, strftime({F}, "
+                "'2024-01-01T00:19:59.600Z'), '-1 hours'), '+1 hours')",
+            ),
+            (
+                'created_at < timestamp("2023-12-31T00:20:00.600Z") + interval(1, DAY)',
+                f"created_at < strftime({F}, strftime({F}, '2023-12-31T00:20:00.600Z'), "
+                "'+'||1||' days')",
+            ),
+            (
+                'created_at < timestamp("2023-12-31T00:20:00.600Z") - interval(1, DAY)',
+                f"created_at < strftime({F}, strftime({F}, '2023-12-31T00:20:00.600Z'), "
+                "'-'||1||' days')",
+            ),
+            # A duration of milliseconds ('+0.5 seconds') or an interval whose
+            # quantity may have a fraction can land on a whole second, which
+            # strftime writes as .000: the .000 is taken off, so the sum
+            # equals a whole-second literal, datetime(s).
+            (
+                'timestamp("2024-03-08T15:25:07.500Z") + duration("500ms") '
+                '== timestamp("2024-03-08T15:25:08Z")',
+                f"replace(strftime({F}, strftime({F}, '2024-03-08T15:25:07.500Z'), "
+                "'+0.5 seconds'), '.000', '') = datetime('2024-03-08T15:25:08Z')",
+            ),
+            (
+                'timestamp("2024-03-08T15:25:07.500Z") + duration("500ms") + duration("1s")',
+                f"replace(strftime({F}, replace(strftime({F}, strftime({F}, "
+                "'2024-03-08T15:25:07.500Z'), '+0.5 seconds'), '.000', ''), '+1 seconds'), "
+                "'.000', '')",
+            ),
+            (
+                'timestamp("2024-03-08T15:25:07.500Z") - interval(age, SECOND) > created_at',
+                f"replace(strftime({F}, strftime({F}, '2024-03-08T15:25:07.500Z'), "
+                "-(age)||' seconds'), '.000', '') > created_at",
+            ),
+            # Arithmetic on anything else keeps datetime() (SPEC.md,
+            # "Intervals").
+            (
+                'created_at + duration("1s") < timestamp("2024-01-01T00:20:00.600Z")',
+                f"datetime(created_at, '+1 seconds') < strftime({F}, '2024-01-01T00:20:00.600Z')",
+            ),
+            (
+                'timestamp("2024-01-01T00:20:00Z") + duration("1s") > created_at',
+                "datetime(datetime('2024-01-01T00:20:00Z'), '+1 seconds') > created_at",
+            ),
+            (
+                'timestamp(name) + duration("1s") > created_at',
+                "datetime(datetime(name), '+1 seconds') > created_at",
+            ),
+        ],
+    )
+    def test_sqlite_arithmetic_keeps_the_fraction(self, cel: str, expected: str) -> None:
+        assert _convert("sqlite", "default", cel) == expected
+
+    def test_sqlite_arithmetic_parameterized(self) -> None:
+        cel = (
+            'timestamp("2024-03-08T15:25:07.500Z") + duration("1s") '
+            '== timestamp("2024-03-08T15:25:08.500Z")'
+        )
+        assert _convert_parameterized("sqlite", "default", cel) == (
+            f"strftime({F}, strftime({F}, ?), '+1 seconds') = strftime({F}, ?)",
+            ["2024-03-08T15:25:07.500Z", "2024-03-08T15:25:08.500Z"],
+        )
+        # A bound interval quantity may have a fraction.
+        cel = 'created_at < timestamp("2023-12-31T00:20:00.600Z") + interval(1, DAY)'
+        assert _convert_parameterized("sqlite", "default", cel) == (
+            f"created_at < replace(strftime({F}, strftime({F}, ?), (?)||' days'), '.000', '')",
+            ["2023-12-31T00:20:00.600Z", 1],
         )
 
     def test_not_a_literal_keeps_its_form(self) -> None:
