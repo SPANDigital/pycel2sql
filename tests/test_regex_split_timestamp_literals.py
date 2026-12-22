@@ -15,6 +15,7 @@ from pycel2sql._utils import (
     convert_re2_to_mysql,
     convert_re2_to_posix,
     convert_re2_to_re2_native,
+    has_quantified_alternation,
     mask_regex_literals,
     quote_java_regex,
 )
@@ -176,6 +177,57 @@ class TestGuardReadsBracketExpressionAsOneCharacter:
     )
     def test_mask(self, pattern: str, masked: str) -> None:
         assert mask_regex_literals(pattern) == masked
+
+
+class TestQuantifiedAlternationInNestedGroups:
+    """A group that holds an alternation, at its own level or in a group
+    nested in it, and repeats without bound (*, +, {n,}, {n,m}) is refused on
+    every dialect with regular expressions. An exact {n} and ? are bounded."""
+
+    REFUSED = [
+        r"(a|(aa))+b",
+        r"((aa)|a)+b",
+        r"(x(a|aa))+b",
+        r"(a|(?:aa))+b",
+        r"(?:a|(?:aa))*b",
+        r"(?:(?:aa)|a)+b",
+        r"(a|(?:aa)){1,}b",
+        r"(a|aa){2,}b",
+        r"(a|aa){2,5}b",
+        r"(a|a)*b",
+    ]
+    ACCEPTED = [
+        r"(?:ab)+",
+        r"(abc)+",
+        r"a+b+c+",
+        r"(a|b){3}",  # a bounded repetition of an alternation
+        r"(a|b)?",  # an optional alternation
+        r"(?:a|b)c+",  # an alternation that does not repeat
+        r"a|b+",  # a | outside every group
+        r"((a)(b))+",  # nested groups without an alternation
+        r"([|]a)+",  # a | in a bracket expression
+        r"(\|a)+",  # an escaped |
+    ]
+
+    @pytest.mark.parametrize("dialect", REGEX_DIALECTS)
+    @pytest.mark.parametrize("pattern", REFUSED)
+    def test_refused(self, dialect: str, pattern: str) -> None:
+        with pytest.raises(InvalidRegexPatternError) as exc:
+            _convert(dialect, "default", f'name.matches(r"{pattern}")')
+        assert "quantified alternation" in exc.value.internal_details
+
+    @pytest.mark.parametrize("dialect", REGEX_DIALECTS)
+    @pytest.mark.parametrize("pattern", ACCEPTED)
+    def test_accepted(self, dialect: str, pattern: str) -> None:
+        _convert(dialect, "default", f'name.matches(r"{pattern}")')
+
+    @pytest.mark.parametrize("pattern", REFUSED)
+    def test_check_refuses(self, pattern: str) -> None:
+        assert has_quantified_alternation(mask_regex_literals(pattern))
+
+    @pytest.mark.parametrize("pattern", ACCEPTED)
+    def test_check_accepts(self, pattern: str) -> None:
+        assert not has_quantified_alternation(mask_regex_literals(pattern))
 
 
 class TestSparkSplitDelimiter:

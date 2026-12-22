@@ -24,7 +24,11 @@ from pycel2sql._errors import (
     InvalidRegexPatternError,
     UnsupportedDialectFeatureError,
 )
-from pycel2sql._utils import has_nested_quantifier, mask_regex_literals
+from pycel2sql._utils import (
+    has_nested_quantifier,
+    has_quantified_alternation,
+    mask_regex_literals,
+)
 from pycel2sql.dialect._base import Dialect, WriteFunc
 
 # Spark / Hive identifier limit.
@@ -92,7 +96,6 @@ _MAX_GROUPS = 20
 _MAX_NESTING_DEPTH = 10
 
 _NESTED_QUANTIFIERS_RE = re.compile(r"[*+][*+]")
-_QUANTIFIED_ALTERNATION_RE = re.compile(r"\([^)]*\|[^)]*\)[*+]")
 # Captures the flag-letter set inside a `(?<flags>)` or `(?<flags>:` group.
 _INLINE_FLAG_GROUP_RE = re.compile(r"\(\?([a-zA-Z]+)[:)]")
 
@@ -193,7 +196,7 @@ def _convert_re2_to_spark(pattern: str) -> tuple[str, bool]:
             "invalid pattern in expression",
             f"regex contains more than {_MAX_GROUPS} capture groups",
         )
-    if _QUANTIFIED_ALTERNATION_RE.search(masked):
+    if has_quantified_alternation(masked):
         raise InvalidRegexPatternError(
             "invalid pattern in expression",
             "regex contains quantified alternation that could cause ReDoS",
