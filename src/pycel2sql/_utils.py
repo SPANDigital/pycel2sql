@@ -163,11 +163,6 @@ def validate_no_null_bytes(value: str, context: str = "string literals") -> None
         )
 
 
-# A group holding an alternation, repeated: (a|a)*b. Read on a pattern masked
-# by mask_regex_literals, so [^)]* stays inside the group.
-_REDOS_QUANTIFIED_ALTERNATION = re.compile(r"\([^)]*\|[^)]*\)[*+]")
-
-
 def _skip_regex_escape(pattern: str, i: int) -> int:
     """The offset just past the escape that begins with the backslash at
     ``pattern[i]``, a braced argument included: ``\\p{Greek}``, ``\\x{41}``."""
@@ -258,14 +253,71 @@ def has_nested_quantifier(masked: str) -> bool:
         elif ch == ")":
             if stack:
                 inner_quantified = stack.pop()
-                if inner_quantified and masked[i + 1 : i + 2] in ("*", "+", "?", "{"):
+                if inner_quantified and _quantifier_at(masked, i + 1):
                     return True
                 if stack and inner_quantified:
                     stack[-1] = True
-        elif ch in "*+?{" and stack:
+        elif stack and _quantifier_at(masked, i):
             stack[-1] = True
         i += 1
     return False
+
+
+def has_quantified_alternation(masked: str) -> bool:
+    """Whether a group of ``masked`` (a pattern masked by
+    ``mask_regex_literals``) that holds an alternation, at its own level or in
+    a group nested in it, repeats without bound: it is followed by ``*``,
+    ``+`` or a ``{n,}`` / ``{n,m}`` repetition.
+
+    ``(a|aa)+b``, ``(a|(?:aa))+b`` and ``(x(a|aa))+b`` each try every way of
+    splitting a run of ``a`` among the alternatives. A ``|`` outside every
+    group (``a|b+``), an alternation in a group that does not repeat
+    (``(?:a|b)c+``) and a bounded repetition (``(a|b){3}``, ``(a|b)?``) are
+    not refused. The masking makes a ``|`` in a bracket expression or after a
+    backslash an ordinary character.
+    """
+    stack: list[bool] = []  # per open group: does it hold an alternation
+    n = len(masked)
+    i = 0
+    while i < n:
+        ch = masked[i]
+        if ch == "\\":
+            i += 1
+        elif ch == "(":
+            stack.append(False)
+        elif ch == "|":
+            if stack:
+                stack[-1] = True
+        elif ch == ")" and stack:
+            if stack.pop():
+                if _unbounded_repeat_at(masked, i + 1):
+                    return True
+                if stack:
+                    stack[-1] = True
+        i += 1
+    return False
+
+
+# A counted repetition: {n}, {n,} or {n,m}. RE2 reads any other brace, such
+# as {red,blue}, {,3} or {2,x}, as literal text.
+_COUNTED_REPEAT_RE = re.compile(r"\{[0-9]+(,[0-9]*)?\}")
+
+
+def _quantifier_at(masked: str, i: int) -> bool:
+    """Whether ``masked[i:]`` opens with a quantifier: ``*``, ``+``, ``?`` or
+    a counted repetition (``{n}``, ``{n,}``, ``{n,m}``)."""
+    if masked[i : i + 1] in ("*", "+", "?"):
+        return True
+    return _COUNTED_REPEAT_RE.match(masked, i) is not None
+
+
+def _unbounded_repeat_at(masked: str, i: int) -> bool:
+    """Whether ``masked[i:]`` opens with ``*``, ``+`` or a counted repetition
+    with a comma, ``{n,}`` or ``{n,m}``."""
+    if masked[i : i + 1] in ("*", "+"):
+        return True
+    m = _COUNTED_REPEAT_RE.match(masked, i)
+    return m is not None and m.group(1) is not None
 
 
 # CEL's one-character escapes (cel-spec langdef.md, "String and Bytes Values").
@@ -464,7 +516,7 @@ def _validate_regex_common(re2_pattern: str) -> tuple[str, bool]:
             "potential ReDoS: nested quantifiers detected",
             f"pattern has nested quantifiers: {re2_pattern}",
         )
-    if _REDOS_QUANTIFIED_ALTERNATION.search(masked):
+    if has_quantified_alternation(masked):
         raise InvalidRegexPatternError(
             "potential ReDoS: quantified alternation detected",
             f"pattern has quantified alternation: {re2_pattern}",
