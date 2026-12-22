@@ -78,8 +78,9 @@ def _check(engine: str, cel: str, ids: set[int], request: pytest.FixtureRequest)
         (r'name.matches("^[^]\\d]$")', {11, 12, 13}),
         # A class escape after a bracket expression is still rewritten.
         (r'name.matches("^[[:digit:]]\\d\\d$")', {5}),
-        # An alternation in a non-capturing group, quantified.
-        (r'mark.matches("^(?:[(]|[?])+$")', {2, 3}),
+        # An alternation in a non-capturing group, a ( and ? in its sets.
+        # (Quantified, (?:[(]|[?])+ is a quantified alternation, refused.)
+        (r'mark.matches("^(?:[(]|[?])$")', {2, 3}),
     ],
 )
 def test_regex(engine: str, cel: str, ids: set[int], request: pytest.FixtureRequest) -> None:

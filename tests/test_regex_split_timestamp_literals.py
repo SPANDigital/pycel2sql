@@ -15,6 +15,7 @@ from pycel2sql._utils import (
     convert_re2_to_mysql,
     convert_re2_to_posix,
     convert_re2_to_re2_native,
+    mask_regex_literals,
     quote_java_regex,
 )
 from tests.conformance import suite as cs
@@ -95,6 +96,83 @@ class TestNestedQuantifier:
     ) -> None:
         with pytest.raises(InvalidRegexPatternError):
             _convert(dialect, "default", f'name.matches("{pattern}")')
+
+
+REGEX_DIALECTS = ["postgresql", "mysql", "duckdb", "bigquery", "spark", "opensearch"]
+
+
+class TestGuardReadsBracketExpressionAsOneCharacter:
+    """The ReDoS guard reads each bracket expression, escape and \\Q...\\E as
+    one ordinary character: a ( ) | or quantifier inside [...] is a member of
+    the set, not syntax."""
+
+    @pytest.mark.parametrize("dialect", REGEX_DIALECTS)
+    @pytest.mark.parametrize(
+        "pattern",
+        [
+            # Each of these is ([...]+)+b: the ) of the set closed the group.
+            r"([)*a]+)+b",
+            r"(?:[)*a]+)+b",
+            r"([^)]+)+b",
+            r"([]a)]+)+b",
+            r"([^])a]+)+b",
+            r"([[:alpha:])]+)+b",
+            r"([\])a]+)+b",
+            # \Q[\E is one literal [, and opens no bracket expression.
+            r"\Q[\E(a+)+]",
+            # A quantified alternation.
+            r"(a|[)a])*b",
+            r"(a|a)*b",
+            # A quantifier that is not right before the ) of the group.
+            r"(a+a)+b",
+            r"(a*b)*c",
+            r"(?:a+b)+",
+            r"(a{2}b)+",
+        ],
+    )
+    def test_refused(self, dialect: str, pattern: str) -> None:
+        with pytest.raises(InvalidRegexPatternError):
+            _convert(dialect, "default", f'name.matches(r"{pattern}")')
+
+    @pytest.mark.parametrize("dialect", REGEX_DIALECTS)
+    @pytest.mark.parametrize(
+        "pattern",
+        [
+            r"([+])+",  # a + in a bracket expression is a member
+            r"\++",  # one or more literal +
+            r"[(?=]x",  # a set of (, ? and =, not a lookahead
+            r"[(?:]",  # a set of (, ? and :, not a group
+            r"[(?P<]x",  # not a named group
+            r"(\+a)+",  # an escaped + is no quantifier
+            r"(a|b)?c",  # an optional alternation does not repeat
+            r"(abc)+",
+            r"a+b+c+",
+        ],
+    )
+    def test_accepted(self, dialect: str, pattern: str) -> None:
+        _convert(dialect, "default", f'name.matches(r"{pattern}")')
+
+    # Spark's compile check uses Python's re, which has no \p.
+    @pytest.mark.parametrize("dialect", [d for d in REGEX_DIALECTS if d != "spark"])
+    def test_braces_of_an_escape_are_no_quantifier(self, dialect: str) -> None:
+        _convert(dialect, "default", r'name.matches(r"(\p{L})+")')
+        _convert(dialect, "default", r'name.matches(r"(\x{41})+")')
+
+    @pytest.mark.parametrize(
+        ("pattern", "masked"),
+        [
+            (r"([)*a]+)+b", "(x+)+b"),
+            (r"([^])a]+)+b", "(x+)+b"),
+            (r"([[:alpha:])]+)+b", "(x+)+b"),
+            (r"([\])a]+)+b", "(x+)+b"),
+            (r"\Q[\E(a+)+]", "x(a+)+]"),
+            (r"(\p{L})+", "(x)+"),
+            (r"\Q(a+)+", "x"),
+            (r"([a", "([a"),  # unterminated: left as it stands
+        ],
+    )
+    def test_mask(self, pattern: str, masked: str) -> None:
+        assert mask_regex_literals(pattern) == masked
 
 
 class TestSparkSplitDelimiter:
