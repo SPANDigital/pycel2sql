@@ -398,6 +398,15 @@ class Dialect(ABC):
     @abstractmethod
     def write_timestamp_cast(self, w: StringIO, write_expr: WriteFunc) -> None: ...
 
+    def write_timestamp_literal_cast(
+        self, w: StringIO, write_expr: WriteFunc, fraction_digits: int
+    ) -> None:
+        """``timestamp(s)`` of a string literal whose fraction of a second has
+        ``fraction_digits`` digits, trailing zeros not counted. The default is
+        ``write_timestamp_cast``; MySQL and SQLite keep the fraction (the
+        conformance suite's SPEC.md, "Timestamp literals")."""
+        self.write_timestamp_cast(w, write_expr)
+
     # --- Arrays ---
 
     @abstractmethod
@@ -841,6 +850,12 @@ class Dialect(ABC):
         ``write_delim`` may be called more than once; each call binds its
         parameters again."""
         ...
+
+    def split_delimiter_is_regex(self) -> bool:
+        """Whether the dialect's split takes its delimiter as a regular
+        expression (Spark's ``split``). The converter then escapes a literal
+        delimiter and refuses one that is not a literal."""
+        return False
 
     def write_split_short(self, w: StringIO, write_str: WriteFunc, limit: int) -> None:
         """``s.split(d, 0)`` (the empty list) or ``s.split(d, 1)`` (the list of

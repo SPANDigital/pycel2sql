@@ -1,0 +1,111 @@
+"""Execute the rules of conformance SPEC.md "Rewriting regular expressions"
+and "Timestamp literals" (suite v0.17.0) in forms the suite has no case for,
+against the suite's own people fixtures (conformance/fixtures/ddl/<engine>.sql).
+tests/test_regex_split_timestamp_literals.py has the text.
+
+The people rows used: names 5 "123", 11 and 12 "a", 13 "b"; marks 1 ":)",
+2 "(" and 3 "?"; created_at 23 2024-03-08 15:25:07.123, 26 2024-06-01
+12:00:00.2504 and 27 to 29 2024-06-01 12:00:00; 18 is later than all
+of them.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+
+import pytest
+
+from pycel2sql import convert, convert_parameterized
+from tests.conformance import engines
+from tests.conformance import suite as cs
+
+pytestmark = pytest.mark.integration
+
+SUITE = cs.load_suite()
+
+POSTGRESQL = pytest.param("postgresql", marks=(pytest.mark.docker, pytest.mark.postgres))
+MYSQL = pytest.param("mysql", marks=(pytest.mark.docker, pytest.mark.mysql))
+SQLITE = pytest.param("sqlite", marks=pytest.mark.sqlite)
+DUCKDB = pytest.param("duckdb", marks=pytest.mark.duckdb)
+
+
+@pytest.fixture(scope="module")
+def session_postgresql(pg_container) -> Iterator[cs.Engine]:
+    session = engines.open_postgresql(pg_container)
+    yield session
+    session.close()
+
+
+@pytest.fixture(scope="module")
+def session_mysql(mysql_container) -> Iterator[cs.Engine]:
+    session = engines.open_mysql(mysql_container)
+    yield session
+    session.close()
+
+
+@pytest.fixture(scope="module")
+def session_sqlite() -> Iterator[cs.Engine]:
+    session = engines.open_sqlite()
+    yield session
+    session.close()
+
+
+@pytest.fixture(scope="module")
+def session_duckdb() -> Iterator[cs.Engine]:
+    session = engines.open_duckdb()
+    yield session
+    session.close()
+
+
+def _check(engine: str, cel: str, ids: set[int], request: pytest.FixtureRequest) -> None:
+    session: cs.Engine = request.getfixturevalue(f"session_{engine}")
+    options = dict(cs.build_options(SUITE, "default"), dialect=cs.DIALECTS[engine]())
+    where = convert(cel, **options)
+    assert set(session.query_ids(f"SELECT id FROM people WHERE {where}", None)) == ids, where
+    bound = convert_parameterized(cel, **options)
+    got = session.query_ids(f"SELECT id FROM people WHERE {bound.sql}", bound.parameters)
+    assert set(got) == ids, bound.sql
+
+
+@pytest.mark.parametrize("engine", [POSTGRESQL, MYSQL, DUCKDB])
+@pytest.mark.parametrize(
+    ("cel", "ids"),
+    [
+        # A ] first in a bracket expression is a member, and a class escape
+        # in one is the engine's (not rewritten on PostgreSQL).
+        (r'name.matches("^[]\\d]+$")', {5}),
+        (r'mark.matches("^[]:]")', {1}),
+        (r'name.matches("^[^]\\d]$")', {11, 12, 13}),
+        # A class escape after a bracket expression is still rewritten.
+        (r'name.matches("^[[:digit:]]\\d\\d$")', {5}),
+        # An alternation in a non-capturing group, quantified.
+        (r'mark.matches("^(?:[(]|[?])+$")', {2, 3}),
+    ],
+)
+def test_regex(engine: str, cel: str, ids: set[int], request: pytest.FixtureRequest) -> None:
+    _check(engine, cel, ids, request)
+
+
+@pytest.mark.parametrize("engine", [MYSQL, SQLITE, DUCKDB])
+@pytest.mark.parametrize(
+    ("cel", "ids"),
+    [
+        # Trailing zeros do not count: two digits on SQLite.
+        ('created_at == timestamp("2024-03-08T15:25:07.12300Z")', {23}),
+        ('created_at > timestamp("2024-06-01T12:00:00.25Z")', {18, 26}),
+        ('created_at < timestamp("2024-03-08T15:25:07.124Z") '
+         '&& created_at > timestamp("2024-03-08T15:25:07.122Z")', {23}),
+        # A whole second, and a fraction of zeros only, keep datetime().
+        ('created_at == timestamp("2024-06-01T12:00:00.000Z") && id > 26', {27, 28, 29}),
+    ],
+)
+def test_timestamp_literal(
+    engine: str, cel: str, ids: set[int], request: pytest.FixtureRequest
+) -> None:
+    _check(engine, cel, ids, request)
+
+
+@pytest.mark.parametrize("engine", [MYSQL, DUCKDB])
+def test_timestamp_literal_microseconds(engine: str, request: pytest.FixtureRequest) -> None:
+    # Six digits, two of them trailing zeros: DATETIME(6) on MySQL.
+    _check(engine, 'created_at == timestamp("2024-06-01T12:00:00.250400Z")', {26}, request)

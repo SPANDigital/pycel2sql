@@ -170,6 +170,24 @@ class SQLiteDialect(Dialect):
         write_expr()
         w.write(")")
 
+    def write_timestamp_literal_cast(
+        self, w: StringIO, write_expr: WriteFunc, fraction_digits: int
+    ) -> None:
+        # SQLite holds a timestamp as text. datetime() drops a fraction, and
+        # strftime's %f keeps milliseconds only (and writes .000 for a whole
+        # second, which equals no stored whole second).
+        if fraction_digits == 0:
+            self.write_timestamp_cast(w, write_expr)
+        elif fraction_digits <= 3:
+            w.write("strftime('%Y-%m-%d %H:%M:%f', ")
+            write_expr()
+            w.write(")")
+        else:
+            raise UnsupportedDialectFeatureError(
+                "timestamp literal finer than a millisecond is not supported by SQLite",
+                "SQLite keeps a timestamp's fraction to milliseconds only",
+            )
+
     # --- Arrays ---
 
     def write_array_literal_open(self, w: StringIO) -> None:
@@ -199,9 +217,12 @@ class SQLiteDialect(Dialect):
     ) -> None:
         w.write("json_extract(")
         write_array()
-        w.write(", '$[' || ")
+        # || binds more tightly than every other binary operator on SQLite, so
+        # the index is parenthesised: '$[' || i + 1 || ']' would be
+        # ('$[' || i) + (1 || ']'), a number and not a JSON path.
+        w.write(", '$[' || (")
         write_index()
-        w.write(" || ']')")
+        w.write(") || ']')")
 
     def write_list_index_const(
         self, w: StringIO, write_array: WriteFunc, index: int

@@ -194,7 +194,9 @@ class TestSparkJSON:
 
     def test_json_existence_via_has(self, d):
         result = convert("has(context.host)", dialect=d, json_variables={"context"})
-        assert result == "get_json_object(context, '$.host') IS NOT NULL"
+        # A key whose value is JSON null is present (conformance SPEC.md,
+        # "has() on BigQuery and Spark").
+        assert result == "array_contains(json_object_keys(context), 'host')"
 
     def test_json_variable_dot_access(self, d):
         result = convert("context.host == 'a'", dialect=d, json_variables={"context"})

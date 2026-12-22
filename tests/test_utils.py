@@ -91,8 +91,10 @@ class TestConvertRE2ToPOSIX:
         assert pattern == r"\yword\y"
 
     def test_non_capturing_group(self):
+        # PostgreSQL's ARE reads (?: itself (conformance SPEC.md, "Rewriting
+        # regular expressions").
         pattern, ci = convert_re2_to_posix("(?:abc)")
-        assert pattern == "(abc)"
+        assert pattern == "(?:abc)"
 
 
 class TestValidateNoNullBytes:

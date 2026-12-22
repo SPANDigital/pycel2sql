@@ -60,7 +60,7 @@ _MYSQL_RESERVED: set[str] = {
 _TYPE_MAP: dict[str, str] = {
     "bool": "UNSIGNED",
     "bytes": "BINARY",
-    "double": "DECIMAL",
+    "double": "DOUBLE",
     "int": "SIGNED",
     "uint": "UNSIGNED",
     "string": "CHAR",
@@ -234,6 +234,17 @@ class MySQLDialect(Dialect):
         w.write("CAST(")
         write_expr()
         w.write(" AS DATETIME)")
+
+    def write_timestamp_literal_cast(
+        self, w: StringIO, write_expr: WriteFunc, fraction_digits: int
+    ) -> None:
+        # CAST(s AS DATETIME) is DATETIME(0), which rounds a fraction away.
+        if fraction_digits == 0:
+            self.write_timestamp_cast(w, write_expr)
+            return
+        w.write("CAST(")
+        write_expr()
+        w.write(" AS DATETIME(6))")
 
     # --- Arrays ---
 
@@ -457,9 +468,13 @@ class MySQLDialect(Dialect):
     def write_join(
         self, w: StringIO, write_array: WriteFunc, write_delim: WriteFunc
     ) -> None:
-        w.write("JSON_UNQUOTE(")
-        write_array()
-        w.write(")")
+        # JSON_UNQUOTE(list) is the JSON text of the list whatever the
+        # delimiter, and GROUP_CONCAT over JSON_TABLE truncates at
+        # group_concat_max_len and is NULL for an empty list.
+        raise UnsupportedDialectFeatureError(
+            "join() is not supported in MySQL",
+            "MySQL has no function that joins the elements of a JSON array",
+        )
 
     def write_format(
         self, w: StringIO, fmt_string: str, write_args: list[WriteFunc]

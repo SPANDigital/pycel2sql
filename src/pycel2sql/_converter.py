@@ -38,6 +38,7 @@ from pycel2sql._utils import (
     decode_bytes_literal,
     escape_like_pattern,
     format_double,
+    quote_java_regex,
     validate_field_name,
     validate_no_null_bytes,
 )
@@ -121,6 +122,16 @@ def _substitute_ident(tree: Branch, name: str, replacement: Branch) -> Branch:
         return Tree(t.data, [copy(c) for c in t.children], getattr(t, "_meta", None))
 
     return copy(tree)
+
+
+_SECONDS_FRACTION_RE = re.compile(r"\d{2}:\d{2}:\d{2}\.(\d+)")
+
+
+def _fraction_digits(text: str) -> int:
+    """The number of digits of a timestamp's fraction of a second, trailing
+    zeros not counted: 0 for ``...07Z`` and ``...07.000Z``, 1 for ``.500``."""
+    m = _SECONDS_FRACTION_RE.search(text)
+    return len(m.group(1).rstrip("0")) if m else 0
 
 
 def _strip_quotes(s: str) -> str:
@@ -2363,12 +2374,11 @@ class Converter(Interpreter[Token, None]):
         if len(args) < 1 or len(args) > 2:
             raise InvalidArgumentsError("split() requires 1 or 2 arguments")
 
+        write_delim = self._split_delimiter_writer(args[0])
         if len(args) == 1:
             # split(delimiter)
             self._dialect.write_split(
-                self._w,
-                lambda: self._visit_child(obj),
-                lambda: self._visit_child(args[0]),
+                self._w, lambda: self._visit_child(obj), write_delim
             )
             return
 
@@ -2379,9 +2389,7 @@ class Converter(Interpreter[Token, None]):
         if limit < 0:
             # A negative limit is no limit.
             self._dialect.write_split(
-                self._w,
-                lambda: self._visit_child(obj),
-                lambda: self._visit_child(args[0]),
+                self._w, lambda: self._visit_child(obj), write_delim
             )
         elif limit < 2:
             # The empty list (0) or the string itself (1), NULL for a NULL
@@ -2393,9 +2401,45 @@ class Converter(Interpreter[Token, None]):
             self._dialect.write_split_with_limit(
                 self._w,
                 lambda: self._visit_child(obj),
-                lambda: self._visit_child(args[0]),
+                write_delim,
                 limit,
             )
+
+    def _split_delimiter_writer(self, delim: Branch) -> Callable[[], None]:
+        """The writer of a split() delimiter.
+
+        A dialect whose split takes a regular expression (Spark) gets a
+        literal delimiter with each of ``\\^$.|?*+()[]{}`` escaped, as CEL's
+        delimiter is plain text, bound escaped in the parameterized
+        conversion; a delimiter that is not a literal cannot be escaped there,
+        and fails with ``UnsupportedDialectFeatureError`` where it is written
+        (the conformance suite's SPEC.md, "Splitting a string")."""
+        if not self._dialect.split_delimiter_is_regex():
+            return lambda: self._visit_child(delim)
+
+        def write() -> None:
+            token = _get_literal_token(delim)
+            if token is None or not _is_string_token(token):
+                raise UnsupportedDialectFeatureError(
+                    "split() delimiter must be a string literal on this dialect",
+                    "the dialect's split takes a regular expression, and a "
+                    "delimiter that is not a literal cannot be escaped",
+                )
+            raw = _strip_quotes(str(token))
+            if not str(token).startswith(("r'", 'r"', "R'", 'R"')):
+                raw = self._process_escapes(raw)
+            validate_no_null_bytes(raw)
+            self._write_string_value(quote_java_regex(raw))
+
+        return write
+
+    def _write_string_value(self, value: str) -> None:
+        """A string as a literal, or bound as a parameter."""
+        if self._parameterize:
+            idx = self._add_param(value)
+            self._dialect.write_param_placeholder(self._w, idx)
+        else:
+            self._dialect.write_string_literal(self._w, value)
 
     @staticmethod
     def _split_limit(arg: Branch) -> int:
@@ -2841,9 +2885,22 @@ class Converter(Interpreter[Token, None]):
     def _visit_timestamp_func(self, args: list[Branch]) -> None:
         if len(args) == 1:
             # timestamp("2021-01-01T00:00:00Z") -> CAST('...' AS TIMESTAMP WITH TIME ZONE)
-            self._dialect.write_timestamp_cast(
-                self._w, lambda: self._visit_child(args[0])
-            )
+            token = _get_literal_token(args[0])
+            if token is not None and _is_string_token(token):
+                # A literal's form may depend on its fraction of a second
+                # (the conformance suite's SPEC.md, "Timestamp literals").
+                raw = _strip_quotes(str(token))
+                if not str(token).startswith(("r'", 'r"', "R'", 'R"')):
+                    raw = self._process_escapes(raw)
+                self._dialect.write_timestamp_literal_cast(
+                    self._w,
+                    lambda: self._visit_child(args[0]),
+                    _fraction_digits(raw),
+                )
+            else:
+                self._dialect.write_timestamp_cast(
+                    self._w, lambda: self._visit_child(args[0])
+                )
         elif len(args) == 2:
             # timestamp(datetime_expr, timezone) -> expr AT TIME ZONE tz
             self._visit_child(args[0])

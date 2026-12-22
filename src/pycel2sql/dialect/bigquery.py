@@ -202,10 +202,21 @@ class BigQueryDialect(Dialect):
     def write_json_existence(
         self, w: StringIO, is_jsonb: bool, field_name: str, write_base: WriteFunc
     ) -> None:
-        escaped = field_name.replace("\\", "\\\\").replace("'", "\\'")
-        w.write("JSON_VALUE(")
+        self.write_json_path_existence(w, is_jsonb, write_base, [field_name])
+
+    def write_json_path_existence(
+        self, w: StringIO, is_jsonb: bool, write_base: WriteFunc, keys: list[str]
+    ) -> None:
+        # On a JSON value JSON_QUERY gives the JSON value null for a key whose
+        # value is JSON null, and SQL NULL only for a missing key; JSON_VALUE
+        # gives SQL NULL for both (the conformance suite's SPEC.md, "has() on
+        # BigQuery and Spark"). The form assumes a JSON column.
+        path = ".".join(
+            key.replace("\\", "\\\\").replace("'", "\\'") for key in keys
+        )
+        w.write("JSON_QUERY(")
         write_base()
-        w.write(f", '$.{escaped}') IS NOT NULL")
+        w.write(f", '$.{path}') IS NOT NULL")
 
     def write_json_array_elements(
         self, w: StringIO, is_jsonb: bool, as_text: bool, write_expr: WriteFunc
