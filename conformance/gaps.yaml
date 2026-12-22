@@ -29,7 +29,10 @@
 # split and time(), went with v0.16.0. The
 # OpenSearch units of v0.11.0, v0.12.1 and v0.13.0 were checked by execution on
 # OpenSearch 3.5.0 with the suite's fixtures/opensearch, on the SQL plugin's
-# current engine.)
+# current engine.) The entries the v0.17.0 sync added (has() on BigQuery and
+# Spark, double() on MySQL, join() on MySQL, the split delimiter on Spark,
+# regex rewriting, timestamp literals with a fraction, computed list indexes
+# on SQLite) were fixed and removed with it.
 # "Rows match" means the SQL this library generates selected
 # the ids the case lists on each of those versions, and "values match" that
 # SELECT id, (<generated SQL>) and SELECT id, (<suite SQL>) gave the same value

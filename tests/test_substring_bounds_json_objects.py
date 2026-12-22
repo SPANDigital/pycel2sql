@@ -122,7 +122,7 @@ class TestJsonObjectElements:
         # An object comes out of ARRAY<STRING> as its JSON text.
         assert _convert("t.items.exists(i, has(i.sku.code))", SP) == (
             "EXISTS (SELECT 1 FROM EXPLODE(from_json(t.items, 'ARRAY<STRING>')) AS i"
-            " WHERE get_json_object(get_json_object(i, '$.sku'), '$.code') IS NOT NULL)"
+            " WHERE array_contains(json_object_keys(get_json_object(i, '$.sku')), 'code'))"
         )
 
     def test_iteration_variable_scope_ends(self):

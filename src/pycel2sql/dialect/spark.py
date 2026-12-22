@@ -159,6 +159,9 @@ def _validate_no_nested_quantifiers(pattern: str) -> None:
             continue
         if ch == "(":
             stack.append(False)
+            # The ? of (?: or (?i) opens the group and is not a quantifier.
+            if pattern[i + 1 : i + 2] == "?":
+                i += 1
         elif ch == ")":
             if not stack:
                 i += 1
@@ -417,10 +420,25 @@ class SparkDialect(Dialect):
     def write_json_existence(
         self, w: StringIO, is_jsonb: bool, field_name: str, write_base: WriteFunc
     ) -> None:
-        escaped = field_name.replace("'", "''")
-        w.write("get_json_object(")
-        write_base()
-        w.write(f", '$.{escaped}') IS NOT NULL")
+        self.write_json_path_existence(w, is_jsonb, write_base, [field_name])
+
+    def write_json_path_existence(
+        self, w: StringIO, is_jsonb: bool, write_base: WriteFunc, keys: list[str]
+    ) -> None:
+        # get_json_object gives NULL for a key whose value is JSON null, so the
+        # key is looked up among the keys of its parent object, read with
+        # get_json_object for a path (the conformance suite's SPEC.md, "has()
+        # on BigQuery and Spark"). A missing parent makes the test NULL.
+        last = keys[-1].replace("'", "''")
+        w.write("array_contains(json_object_keys(")
+        if len(keys) > 1:
+            parent = ".".join(key.replace("'", "''") for key in keys[:-1])
+            w.write("get_json_object(")
+            write_base()
+            w.write(f", '$.{parent}')")
+        else:
+            write_base()
+        w.write(f"), '{last}')")
 
     def write_json_array_elements(
         self, w: StringIO, is_jsonb: bool, as_text: bool, write_expr: WriteFunc
@@ -571,6 +589,10 @@ class SparkDialect(Dialect):
         w.write(", ")
         write_delim()
         w.write(f", {limit})")
+
+    def split_delimiter_is_regex(self) -> bool:
+        # Spark's split takes a Java regular expression.
+        return True
 
     def split_with_limit_is_case(self, limit: int) -> bool:
         # A limit of 2 or more is split(s, d, n), a function call.

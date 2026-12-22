@@ -140,7 +140,9 @@ class TestStringLiteralBackslash:
         _cases({
             "postgres": r"regexp_split_to_array(name, '***=' || 'x\'' OR 1=1 -- ')",
             "bigquery": r"SPLIT(name, 'x\\\' OR 1=1 -- ')",
-            "spark": r"split(name, 'x\\\' OR 1=1 -- ')",
+            # Spark's split takes a regular expression: the backslash of the
+            # payload is escaped for the regex, then for the literal.
+            "spark": r"split(name, 'x\\\\\' OR 1=1 -- ')",
         }),
     )
     def test_split_payload(self, name, expected):

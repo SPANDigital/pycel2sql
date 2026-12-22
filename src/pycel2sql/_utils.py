@@ -249,27 +249,78 @@ def decode_bytes_literal(token: str) -> bytes:
     return bytes(out)
 
 
+_POSIX_CLASS_ESCAPES = {
+    "d": "[[:digit:]]",
+    "D": "[^[:digit:]]",
+    "w": "[[:alnum:]_]",
+    "W": "[^[:alnum:]_]",
+    "s": "[[:space:]]",
+    "S": "[^[:space:]]",
+    "b": "\\y",
+    "B": "\\Y",
+}
+
+
+def _rewrite_class_escapes_posix(pattern: str) -> str:
+    """Rewrite each Perl class escape of an RE2 pattern to its POSIX form.
+
+    The pattern is read from left to right, and three things are copied as
+    they stand: any other escape (a backslash and the character after it, so
+    ``\\\\d`` stays a backslash and then ``d``); a bracket expression, from
+    ``[`` to the ``]`` that closes it, where a ``]`` right after ``[`` or
+    ``[^`` is a member and so is a class such as ``[:alpha:]`` (a class escape
+    inside one is read by PostgreSQL itself, so ``[\\d-]`` stays); and quoted
+    text, from ``\\Q`` to ``\\E`` or the end of the pattern. ``(?:`` is not
+    rewritten: PostgreSQL's ARE reads it.
+    """
+    out: list[str] = []
+    i, n = 0, len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = pattern[i + 1]
+            if nxt == "Q":
+                end = pattern.find("\\E", i + 2)
+                end = n if end < 0 else end + 2
+                out.append(pattern[i:end])
+                i = end
+                continue
+            out.append(_POSIX_CLASS_ESCAPES.get(nxt, ch + nxt))
+            i += 2
+        elif ch == "[":
+            j = i + 1
+            if j < n and pattern[j] == "^":
+                j += 1
+            if j < n and pattern[j] == "]":
+                j += 1
+            while j < n and pattern[j] != "]":
+                if pattern[j] == "\\":
+                    j += 1
+                elif pattern[j] == "[" and pattern[j + 1 : j + 2] == ":":
+                    k = pattern.find(":]", j + 2)
+                    if k >= 0:
+                        j = k + 1
+                j += 1
+            end = min(j + 1, n)
+            out.append(pattern[i:end])
+            i = end
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
 def convert_re2_to_posix(re2_pattern: str) -> tuple[str, bool]:
-    """Convert an RE2 regex pattern to PostgreSQL POSIX ERE.
+    """Convert an RE2 regex pattern to PostgreSQL POSIX ARE.
+
+    Only the Perl class escapes outside bracket expressions, escapes and
+    quoted text are rewritten (see ``_rewrite_class_escapes_posix``); the
+    rest of the pattern, ``(?:`` included, is passed as written.
 
     Returns (posix_pattern, case_insensitive).
     """
     pattern, case_insensitive = _validate_regex_common(re2_pattern)
-
-    # Convert RE2 shorthand classes to POSIX
-    pattern = pattern.replace("\\d", "[[:digit:]]")
-    pattern = pattern.replace("\\D", "[^[:digit:]]")
-    pattern = pattern.replace("\\w", "[[:alnum:]_]")
-    pattern = pattern.replace("\\W", "[^[:alnum:]_]")
-    pattern = pattern.replace("\\s", "[[:space:]]")
-    pattern = pattern.replace("\\S", "[^[:space:]]")
-    pattern = pattern.replace("\\b", "\\y")
-    pattern = pattern.replace("\\B", "\\Y")
-
-    # Convert non-capturing groups to regular groups
-    pattern = pattern.replace("(?:", "(")
-
-    return pattern, case_insensitive
+    return _rewrite_class_escapes_posix(pattern), case_insensitive
 
 
 def _validate_regex_common(re2_pattern: str) -> tuple[str, bool]:
@@ -342,20 +393,25 @@ def _validate_regex_common(re2_pattern: str) -> tuple[str, bool]:
 def convert_re2_to_re2_native(re2_pattern: str) -> tuple[str, bool]:
     """Convert RE2 pattern for dialects with native RE2 support (DuckDB, BigQuery).
 
-    Only validates and extracts (?i); no POSIX class conversion needed.
-    Non-capturing groups (?:) are converted to regular groups.
+    Only validates and extracts (?i); the pattern, ``(?:`` included, is
+    passed as written.
     """
-    pattern, case_insensitive = _validate_regex_common(re2_pattern)
-    pattern = pattern.replace("(?:", "(")
-    return pattern, case_insensitive
+    return _validate_regex_common(re2_pattern)
 
 
 def convert_re2_to_mysql(re2_pattern: str) -> tuple[str, bool]:
     """Convert RE2 pattern for MySQL (ICU regex engine).
 
-    MySQL 8.0+ ICU supports \\d, \\w, \\s, \\b natively.
-    Only (?:) needs conversion.
+    MySQL 8.0+ ICU reads \\d, \\w, \\s, \\b and ``(?:`` natively, so the
+    pattern is only validated and a leading (?i) taken off.
     """
-    pattern, case_insensitive = _validate_regex_common(re2_pattern)
-    pattern = pattern.replace("(?:", "(")
-    return pattern, case_insensitive
+    return _validate_regex_common(re2_pattern)
+
+
+_JAVA_REGEX_METACHARACTERS = frozenset("\\^$.|?*+()[]{}")
+
+
+def quote_java_regex(text: str) -> str:
+    """``text`` as a Java regular expression that matches it literally: a
+    backslash before each of ``\\^$.|?*+()[]{}``."""
+    return "".join("\\" + ch if ch in _JAVA_REGEX_METACHARACTERS else ch for ch in text)
