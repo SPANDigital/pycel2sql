@@ -151,6 +151,10 @@ class TestGuardReadsBracketExpressionAsOneCharacter:
             r"(a|b)?c",  # an optional alternation does not repeat
             r"(abc)+",
             r"a+b+c+",
+            # A brace that opens no counted repetition is literal text in RE2,
+            # not a quantifier.
+            r"(a{x}b)+",
+            r"(a+){x}",
         ],
     )
     def test_accepted(self, dialect: str, pattern: str) -> None:
@@ -192,6 +196,7 @@ class TestQuantifiedAlternationInNestedGroups:
         r"(?:a|(?:aa))*b",
         r"(?:(?:aa)|a)+b",
         r"(a|(?:aa)){1,}b",
+        r"(a|(aa)){1,}b",
         r"(a|aa){2,}b",
         r"(a|aa){2,5}b",
         r"(a|a)*b",
@@ -207,6 +212,11 @@ class TestQuantifiedAlternationInNestedGroups:
         r"((a)(b))+",  # nested groups without an alternation
         r"([|]a)+",  # a | in a bracket expression
         r"(\|a)+",  # an escaped |
+        # A brace that opens no counted repetition is literal text in RE2.
+        r"(a|b){red,blue}",
+        r"(a|b){,3}x",
+        r"(a|b){x}",
+        r"(a|b){2,x}",
     ]
 
     @pytest.mark.parametrize("dialect", REGEX_DIALECTS)

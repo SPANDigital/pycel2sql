@@ -253,11 +253,11 @@ def has_nested_quantifier(masked: str) -> bool:
         elif ch == ")":
             if stack:
                 inner_quantified = stack.pop()
-                if inner_quantified and masked[i + 1 : i + 2] in ("*", "+", "?", "{"):
+                if inner_quantified and _quantifier_at(masked, i + 1):
                     return True
                 if stack and inner_quantified:
                     stack[-1] = True
-        elif ch in "*+?{" and stack:
+        elif stack and _quantifier_at(masked, i):
             stack[-1] = True
         i += 1
     return False
@@ -298,17 +298,26 @@ def has_quantified_alternation(masked: str) -> bool:
     return False
 
 
+# A counted repetition: {n}, {n,} or {n,m}. RE2 reads any other brace, such
+# as {red,blue}, {,3} or {2,x}, as literal text.
+_COUNTED_REPEAT_RE = re.compile(r"\{[0-9]+(,[0-9]*)?\}")
+
+
+def _quantifier_at(masked: str, i: int) -> bool:
+    """Whether ``masked[i:]`` opens with a quantifier: ``*``, ``+``, ``?`` or
+    a counted repetition (``{n}``, ``{n,}``, ``{n,m}``)."""
+    if masked[i : i + 1] in ("*", "+", "?"):
+        return True
+    return _COUNTED_REPEAT_RE.match(masked, i) is not None
+
+
 def _unbounded_repeat_at(masked: str, i: int) -> bool:
     """Whether ``masked[i:]`` opens with ``*``, ``+`` or a counted repetition
     with a comma, ``{n,}`` or ``{n,m}``."""
-    if i >= len(masked):
-        return False
-    if masked[i] in "*+":
+    if masked[i : i + 1] in ("*", "+"):
         return True
-    if masked[i] == "{":
-        end = masked.find("}", i)
-        return end > 0 and "," in masked[i:end]
-    return False
+    m = _COUNTED_REPEAT_RE.match(masked, i)
+    return m is not None and m.group(1) is not None
 
 
 # CEL's one-character escapes (cel-spec langdef.md, "String and Bytes Values").
