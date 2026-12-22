@@ -22,6 +22,9 @@ from tests.conformance import suite as cs
 
 SUITE = cs.load_suite()
 
+# The format of a timestamp with a fraction of a second on SQLite.
+F = "'%Y-%m-%d %H:%M:%f'"
+
 
 def _convert(dialect: str, env: str, cel: str) -> str:
     return convert(cel, dialect=cs.DIALECTS[dialect](), **cs.build_options(SUITE, env))
@@ -251,6 +254,89 @@ class TestTimestampLiterals:
         assert _convert_parameterized("sqlite", "default", cel) == (
             "created_at = strftime('%Y-%m-%d %H:%M:%f', ?)",
             ["2024-03-08T15:25:07.123Z"],
+        )
+
+    @pytest.mark.parametrize(
+        ("cel", "expected"),
+        [
+            # On SQLite arithmetic on a literal with a fraction keeps it, where
+            # datetime() would drop it.
+            (
+                'timestamp("2024-03-08T15:25:07.500Z") + duration("1s") '
+                '== timestamp("2024-03-08T15:25:08.500Z")',
+                f"strftime({F}, strftime({F}, '2024-03-08T15:25:07.500Z'), '+1 seconds') "
+                f"= strftime({F}, '2024-03-08T15:25:08.500Z')",
+            ),
+            (
+                'created_at < timestamp("2024-01-01T00:19:59.600Z") - duration("1h") '
+                '- duration("-1h")',
+                f"created_at < strftime({F}, strftime({F}, strftime({F}, "
+                "'2024-01-01T00:19:59.600Z'), '-1 hours'), '+1 hours')",
+            ),
+            (
+                'created_at < timestamp("2023-12-31T00:20:00.600Z") + interval(1, DAY)',
+                f"created_at < strftime({F}, strftime({F}, '2023-12-31T00:20:00.600Z'), "
+                "'+'||1||' days')",
+            ),
+            (
+                'created_at < timestamp("2023-12-31T00:20:00.600Z") - interval(1, DAY)',
+                f"created_at < strftime({F}, strftime({F}, '2023-12-31T00:20:00.600Z'), "
+                "'-'||1||' days')",
+            ),
+            # A duration of milliseconds ('+0.5 seconds') or an interval whose
+            # quantity may have a fraction can land on a whole second, which
+            # strftime writes as .000: the .000 is taken off, so the sum
+            # equals a whole-second literal, datetime(s).
+            (
+                'timestamp("2024-03-08T15:25:07.500Z") + duration("500ms") '
+                '== timestamp("2024-03-08T15:25:08Z")',
+                f"replace(strftime({F}, strftime({F}, '2024-03-08T15:25:07.500Z'), "
+                "'+0.5 seconds'), '.000', '') = datetime('2024-03-08T15:25:08Z')",
+            ),
+            (
+                'timestamp("2024-03-08T15:25:07.500Z") + duration("500ms") + duration("1s")',
+                f"replace(strftime({F}, replace(strftime({F}, strftime({F}, "
+                "'2024-03-08T15:25:07.500Z'), '+0.5 seconds'), '.000', ''), '+1 seconds'), "
+                "'.000', '')",
+            ),
+            (
+                'timestamp("2024-03-08T15:25:07.500Z") - interval(age, SECOND) > created_at',
+                f"replace(strftime({F}, strftime({F}, '2024-03-08T15:25:07.500Z'), "
+                "-(age)||' seconds'), '.000', '') > created_at",
+            ),
+            # Arithmetic on anything else keeps datetime() (SPEC.md,
+            # "Intervals").
+            (
+                'created_at + duration("1s") < timestamp("2024-01-01T00:20:00.600Z")',
+                f"datetime(created_at, '+1 seconds') < strftime({F}, '2024-01-01T00:20:00.600Z')",
+            ),
+            (
+                'timestamp("2024-01-01T00:20:00Z") + duration("1s") > created_at',
+                "datetime(datetime('2024-01-01T00:20:00Z'), '+1 seconds') > created_at",
+            ),
+            (
+                'timestamp(name) + duration("1s") > created_at',
+                "datetime(datetime(name), '+1 seconds') > created_at",
+            ),
+        ],
+    )
+    def test_sqlite_arithmetic_keeps_the_fraction(self, cel: str, expected: str) -> None:
+        assert _convert("sqlite", "default", cel) == expected
+
+    def test_sqlite_arithmetic_parameterized(self) -> None:
+        cel = (
+            'timestamp("2024-03-08T15:25:07.500Z") + duration("1s") '
+            '== timestamp("2024-03-08T15:25:08.500Z")'
+        )
+        assert _convert_parameterized("sqlite", "default", cel) == (
+            f"strftime({F}, strftime({F}, ?), '+1 seconds') = strftime({F}, ?)",
+            ["2024-03-08T15:25:07.500Z", "2024-03-08T15:25:08.500Z"],
+        )
+        # A bound interval quantity may have a fraction.
+        cel = 'created_at < timestamp("2023-12-31T00:20:00.600Z") + interval(1, DAY)'
+        assert _convert_parameterized("sqlite", "default", cel) == (
+            f"created_at < replace(strftime({F}, strftime({F}, ?), (?)||' days'), '.000', '')",
+            ["2023-12-31T00:20:00.600Z", 1],
         )
 
     def test_not_a_literal_keeps_its_form(self) -> None:
