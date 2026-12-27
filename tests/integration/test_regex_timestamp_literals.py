@@ -1,5 +1,6 @@
-"""Execute the rules of conformance SPEC.md "Rewriting regular expressions"
-and "Timestamp literals" (suite v0.17.0) in forms the suite has no case for,
+"""Execute the rules of conformance SPEC.md "Rewriting regular expressions",
+"Timestamp literals" (suite v0.17.0) and "Timestamp comparisons on SQLite"
+(v0.18.0) in forms the suite has no case for,
 against the suite's own people fixtures (conformance/fixtures/ddl/<engine>.sql).
 tests/test_regex_split_timestamp_literals.py has the text.
 
@@ -76,8 +77,10 @@ def _check(engine: str, cel: str, ids: set[int], request: pytest.FixtureRequest)
         (r'name.matches("^[]\\d]+$")', {5}),
         (r'mark.matches("^[]:]")', {1}),
         (r'name.matches("^[^]\\d]$")', {11, 12, 13}),
-        # A class escape after a bracket expression is still rewritten.
-        (r'name.matches("^[[:digit:]]\\d\\d$")', {5}),
+        # A class escape after a bracket expression is still rewritten. (A
+        # POSIX class in one, [[:digit:]], is refused on MySQL: SPEC.md,
+        # "Regular expression safety", rule 8.)
+        (r'name.matches("^[0-9]\\d\\d$")', {5}),
         # An alternation in a non-capturing group, a ( and ? in its sets.
         # (Quantified, (?:[(]|[?])+ is a quantified alternation, refused.)
         (r'mark.matches("^(?:[(]|[?])$")', {2, 3}),
@@ -93,7 +96,7 @@ def test_regex(engine: str, cel: str, ids: set[int], request: pytest.FixtureRequ
     [
         # Trailing zeros do not count: two digits on SQLite.
         ('created_at == timestamp("2024-03-08T15:25:07.12300Z")', {23}),
-        ('created_at > timestamp("2024-06-01T12:00:00.25Z")', {18, 26}),
+        ('created_at > timestamp("2024-06-01T12:00:00.24Z")', {18, 26}),
         ('created_at < timestamp("2024-03-08T15:25:07.124Z") '
          '&& created_at > timestamp("2024-03-08T15:25:07.122Z")', {23}),
         # A whole second, and a fraction of zeros only, keep datetime().
@@ -104,6 +107,14 @@ def test_timestamp_literal(
     engine: str, cel: str, ids: set[int], request: pytest.FixtureRequest
 ) -> None:
     _check(engine, cel, ids, request)
+
+
+def test_sqlite_compares_to_the_millisecond(request: pytest.FixtureRequest) -> None:
+    # julianday() keeps the millisecond only: row 26, at 00.2504, is not
+    # after 00.25 on SQLite, where CEL says it is (SPEC.md, "Timestamp
+    # comparisons on SQLite", "Milliseconds").
+    _check("sqlite", 'created_at > timestamp("2024-06-01T12:00:00.25Z")', {18}, request)
+    _check("sqlite", 'created_at == timestamp("2024-06-01T12:00:00.25Z")', {26}, request)
 
 
 @pytest.mark.parametrize("engine", [MYSQL, DUCKDB])

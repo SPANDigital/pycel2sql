@@ -382,6 +382,15 @@ class MySQLDialect(Dialect):
     # --- Timestamps ---
     # write_duration / write_interval: inherit the base `INTERVAL <n> <unit>` defaults.
 
+    def write_duration(self, w: StringIO, value: int, unit: str) -> None:
+        # MySQL has no MILLISECOND unit (INTERVAL 100 MILLISECOND is a syntax
+        # error on 8.0 and 8.4): milliseconds are written in microseconds
+        # (conformance SPEC.md, "Durations").
+        if unit == "MILLISECOND":
+            value *= 1000
+            unit = "MICROSECOND"
+        w.write(f"INTERVAL {value} {unit}")
+
     def write_extract(
         self,
         w: StringIO,

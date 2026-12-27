@@ -26,6 +26,9 @@ from pycel2sql._errors import (
 )
 from pycel2sql._utils import (
     BRACES_COUNT_ONLY,
+    check_re2_syntax,
+    check_regex_backreference,
+    check_regex_bracket_sets,
     check_regex_braces,
     check_regex_inline_flags,
     check_regex_quoted_text,
@@ -160,6 +163,11 @@ def _convert_re2_to_spark(pattern: str) -> tuple[str, bool]:
             f"{_MAX_PATTERN_LENGTH} characters",
         )
     check_regex_quoted_text(pattern, "invalid pattern in expression")
+    check_regex_backreference(pattern, "invalid pattern in expression")
+    # ICU and Java read [ and && in a bracket expression as a nested class
+    # and an intersection; checked before Python's re reads the pattern,
+    # which warns of a nested set.
+    check_regex_bracket_sets(pattern, "invalid pattern in expression")
     try:
         re.compile(pattern)
     except re.error as e:
@@ -236,6 +244,7 @@ def _convert_re2_to_spark(pattern: str) -> tuple[str, bool]:
             "invalid pattern in expression",
             "inline flags other than (?i) are not supported in Spark regex",
         )
+    check_re2_syntax(pattern, "invalid pattern in expression")
     return pattern, False
 
 

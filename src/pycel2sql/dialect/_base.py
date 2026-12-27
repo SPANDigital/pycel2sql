@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import enum
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from io import StringIO
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
@@ -638,6 +638,30 @@ class Dialect(ABC):
         ...
 
     # --- Timestamps ---
+
+    def compares_timestamps_by_julian_day(self) -> bool:
+        """Whether a comparison of two timestamps compares a value of each
+        side written by ``write_timestamp_comparison_operand`` rather than
+        the timestamps themselves. True for SQLite, which holds a timestamp
+        as text (conformance SPEC.md, "Timestamp comparisons on SQLite")."""
+        return False
+
+    def write_timestamp_comparison_operand(
+        self,
+        w: StringIO,
+        write_value: WriteFunc,
+        shifts: Sequence[tuple[str, WriteFunc]],
+        fraction_digits: int | None,
+    ) -> None:
+        """One side of a comparison of two timestamps where
+        ``compares_timestamps_by_julian_day()``: the timestamp ``write_value``
+        writes, with each duration of ``shifts`` added (``"+"``) or subtracted
+        (``"-"``) in order. ``fraction_digits`` is the number of digits of the
+        fraction of a second of a timestamp literal, whose string
+        ``write_value`` then writes, and None for any other timestamp."""
+        raise NotImplementedError(
+            f"{type(self).__name__} does not compare timestamps by another value"
+        )
 
     def write_duration(self, w: StringIO, value: int, unit: str) -> None:
         """Default: ``INTERVAL <n> <unit>``. Override where intervals differ (e.g. SQLite)."""

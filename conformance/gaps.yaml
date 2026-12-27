@@ -32,7 +32,11 @@
 # current engine.) The entries the v0.17.0 sync added (has() on BigQuery and
 # Spark, double() on MySQL, join() on MySQL, the split delimiter on Spark,
 # regex rewriting, timestamp literals with a fraction, computed list indexes
-# on SQLite) were fixed and removed with it.
+# on SQLite) were fixed and removed with it, and so were those of the v0.18.0
+# sync (SQLite timestamp comparisons by julianday(), durations under a second
+# on MySQL and SQLite, regex rules 6, 8 and 9: backreferences, [ and && in a
+# bracket expression on MySQL, Spark and OpenSearch, patterns that are not
+# RE2).
 # "Rows match" means the SQL this library generates selected
 # the ids the case lists on each of those versions, and "values match" that
 # SELECT id, (<generated SQL>) and SELECT id, (<suite SQL>) gave the same value

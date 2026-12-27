@@ -307,7 +307,8 @@ _TS = "'2021-09-01T18:00:00Z'"
 
 class TestDurationArithmetic:
     """PostgreSQL needs the quantity and unit quoted; SQLite needs one signed
-    modifier."""
+    modifier, and compares the julianday() of each side of a comparison of
+    two timestamps."""
 
     @pytest.mark.parametrize(
         "name,expected",
@@ -316,7 +317,7 @@ class TestDurationArithmetic:
                 f"created_at - INTERVAL '1 HOUR' < CAST({_TS} AS TIMESTAMP WITH TIME ZONE)"
             ),
             "mysql": f"created_at - INTERVAL 1 HOUR < CAST({_TS} AS DATETIME)",
-            "sqlite": f"datetime(created_at, '-1 hours') < datetime({_TS})",
+            "sqlite": f"julianday(created_at, '-1 hours') < julianday({_TS})",
             "duckdb": f"created_at - INTERVAL 1 HOUR < CAST({_TS} AS TIMESTAMPTZ)",
             "bigquery": f"TIMESTAMP_SUB(created_at, INTERVAL 1 HOUR) < CAST({_TS} AS TIMESTAMP)",
             "spark": f"created_at - INTERVAL 1 HOUR < CAST({_TS} AS TIMESTAMP)",
@@ -333,7 +334,7 @@ class TestDurationArithmetic:
                 f"created_at + INTERVAL '90 SECOND' < CAST({_TS} AS TIMESTAMP WITH TIME ZONE)"
             ),
             "mysql": f"created_at + INTERVAL 90 SECOND < CAST({_TS} AS DATETIME)",
-            "sqlite": f"datetime(created_at, '+90 seconds') < datetime({_TS})",
+            "sqlite": f"julianday(created_at, '+90 seconds') < julianday({_TS})",
         }),
     )
     def test_add(self, name, expected):
@@ -345,7 +346,7 @@ class TestDurationArithmetic:
         _cases({
             "postgres": "created_at + (n) * INTERVAL '1 HOUR' < other_at",
             "mysql": "created_at + INTERVAL n HOUR < other_at",
-            "sqlite": "datetime(created_at, (n)||' hours') < other_at",
+            "sqlite": "julianday(created_at, (n)||' hours') < julianday(other_at)",
             "duckdb": "created_at + INTERVAL (n) HOUR < other_at",
             "bigquery": "TIMESTAMP_ADD(created_at, INTERVAL n HOUR) < other_at",
             "spark": "created_at + (n) * INTERVAL 1 HOUR < other_at",
@@ -385,13 +386,13 @@ class TestDurationParsing:
         [
             ("1.5h", "INTERVAL 90 MINUTE"),
             (".5h", "INTERVAL 30 MINUTE"),
-            ("1.5s", "INTERVAL 1500 MILLISECOND"),
+            ("1.5s", "INTERVAL 1500000 MICROSECOND"),  # MySQL has no MILLISECOND
             ("1.5ms", "INTERVAL 1500 MICROSECOND"),
             ("1h30m", "INTERVAL 90 MINUTE"),
             ("1h1m1s", "INTERVAL 3661 SECOND"),
             ("90m", "INTERVAL 90 MINUTE"),
             ("120m", "INTERVAL 2 HOUR"),
-            ("1500ms", "INTERVAL 1500 MILLISECOND"),
+            ("1500ms", "INTERVAL 1500000 MICROSECOND"),
             ("2us", "INTERVAL 2 MICROSECOND"),
             ("2µs", "INTERVAL 2 MICROSECOND"),
             ("5ns", "INTERVAL 5 NANOSECOND"),
@@ -420,7 +421,7 @@ class TestDurationParsing:
         _cases({
             "postgres": "created_at + INTERVAL '-1 HOUR' < other_at",
             "mysql": "created_at + INTERVAL -1 HOUR < other_at",
-            "sqlite": "datetime(created_at, '-1 hours') < other_at",
+            "sqlite": "julianday(created_at, '-1 hours') < julianday(other_at)",
             # INTERVAL -1 HOUR is a syntax error in DuckDB.
             "duckdb": "created_at + INTERVAL (-1) HOUR < other_at",
             "bigquery": "TIMESTAMP_ADD(created_at, INTERVAL -1 HOUR) < other_at",
@@ -437,7 +438,7 @@ class TestDurationParsing:
             "postgres": "created_at - INTERVAL '-1 HOUR' < other_at",
             "mysql": "created_at - INTERVAL -1 HOUR < other_at",
             # Subtracting a negative duration adds it.
-            "sqlite": "datetime(created_at, '+1 hours') < other_at",
+            "sqlite": "julianday(created_at, '+1 hours') < julianday(other_at)",
             "duckdb": "created_at - INTERVAL (-1) HOUR < other_at",
         }),
     )
@@ -450,7 +451,7 @@ class TestDurationParsing:
         _cases({
             "postgres": "created_at + INTERVAL '90 MINUTE' < other_at",
             "mysql": "created_at + INTERVAL 90 MINUTE < other_at",
-            "sqlite": "datetime(created_at, '+90 minutes') < other_at",
+            "sqlite": "julianday(created_at, '+90 minutes') < julianday(other_at)",
             "duckdb": "created_at + INTERVAL 90 MINUTE < other_at",
             "bigquery": "TIMESTAMP_ADD(created_at, INTERVAL 90 MINUTE) < other_at",
             "spark": "created_at + INTERVAL 90 MINUTE < other_at",
@@ -459,3 +460,21 @@ class TestDurationParsing:
     def test_fractional(self, name, expected):
         expr = 'created_at + duration("1.5h") < other_at'
         assert convert(expr, dialect=_DIALECTS[name]) == expected
+
+    @pytest.mark.parametrize(
+        "text,modifier",
+        [
+            ("100ms", "'+0.1 seconds'"),
+            ("1500ms", "'+1.5 seconds'"),
+            ("1ms", "'+0.001 seconds'"),
+            ("2us", "'+0.000002 seconds'"),
+            ("-250us", "'-0.00025 seconds'"),
+        ],
+    )
+    def test_sqlite_under_a_second(self, text, modifier):
+        # A number of seconds in the fewest digits, never an exponent
+        # ('+2e-06 seconds' is no modifier).
+        expr = f'created_at + duration("{text}") < other_at'
+        assert convert(expr, dialect=_DIALECTS["sqlite"]) == (
+            f"julianday(created_at, {modifier}) < julianday(other_at)"
+        )

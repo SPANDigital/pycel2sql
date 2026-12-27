@@ -337,6 +337,9 @@ class Converter(Interpreter[Token, None]):
         # condition, or the whole of a parenthesized group. See
         # _write_json_safe_operand.
         self._whole_nodes: set[int] = set()
+        # Operands (by id) of a comparison of two timestamps on a dialect that
+        # compares their julianday() (SQLite). See _write_julian_day_operand.
+        self._julian_operands: set[int] = set()
         # Nodes (by id) that are an operand of AND.
         self._and_operands: set[int] = set()
         # Conditions (by id) at the top: nothing but AND and OR between them
@@ -590,6 +593,17 @@ class Converter(Interpreter[Token, None]):
         rhs_literal = _get_literal_token(rhs)
         lhs_literal = _get_literal_token(lhs)
 
+        # A comparison of two timestamps on SQLite compares the julianday() of
+        # each side (conformance SPEC.md, "Timestamp comparisons on SQLite").
+        if (
+            op_name in COMPARISON_OPERATORS
+            and self._dialect.compares_timestamps_by_julian_day()
+            and not (rhs_literal and _is_null_token(rhs_literal))
+            and not (lhs_literal and _is_null_token(lhs_literal))
+            and (self._is_timestamp_expression(lhs) or self._is_timestamp_expression(rhs))
+        ):
+            self._julian_operands.update((id(lhs), id(rhs)))
+
         if op_name in NULL_AWARE_OPS:
             # NULL comparisons
             if rhs_literal and _is_null_token(rhs_literal):
@@ -794,8 +808,13 @@ class Converter(Interpreter[Token, None]):
         """Write one operand of a comparison whose other operand is ``other``.
 
         A one-step JSON access is parenthesized where the dialect needs it,
-        unless ``bare_json`` (see ``_write_json_safe_operand``).
+        unless ``bare_json`` (see ``_write_json_safe_operand``). An operand of
+        a comparison of two timestamps on SQLite is its julianday()
+        (``_write_julian_day_operand``).
         """
+        if id(tree) in self._julian_operands:
+            self._write_julian_day_operand(tree)
+            return
         self._write_json_safe_operand(
             tree, lambda: self._visit_comparison_operand(tree, other), bare_json=bare_json
         )
@@ -2885,17 +2904,14 @@ class Converter(Interpreter[Token, None]):
     def _visit_timestamp_func(self, args: list[Branch]) -> None:
         if len(args) == 1:
             # timestamp("2021-01-01T00:00:00Z") -> CAST('...' AS TIMESTAMP WITH TIME ZONE)
-            token = _get_literal_token(args[0])
-            if token is not None and _is_string_token(token):
+            digits = self._timestamp_literal_fraction_digits(args[0])
+            if digits is not None:
                 # A literal's form may depend on its fraction of a second
                 # (the conformance suite's SPEC.md, "Timestamp literals").
-                raw = _strip_quotes(str(token))
-                if not str(token).startswith(("r'", 'r"', "R'", 'R"')):
-                    raw = self._process_escapes(raw)
                 self._dialect.write_timestamp_literal_cast(
                     self._w,
                     lambda: self._visit_child(args[0]),
-                    _fraction_digits(raw),
+                    digits,
                 )
             else:
                 self._dialect.write_timestamp_cast(
@@ -2908,6 +2924,18 @@ class Converter(Interpreter[Token, None]):
             self._visit_child(args[1])
         else:
             raise InvalidArgumentsError("timestamp() requires 1 or 2 arguments")
+
+    def _timestamp_literal_fraction_digits(self, arg: Branch) -> int | None:
+        """The number of digits of the fraction of a second (``_fraction_digits``)
+        of ``arg`` if it is a string literal, the argument of a timestamp
+        literal ``timestamp("...")``; otherwise None."""
+        token = _get_literal_token(arg)
+        if token is None or not _is_string_token(token):
+            return None
+        raw = _strip_quotes(str(token))
+        if not str(token).startswith(("r'", 'r"', "R'", 'R"')):
+            raw = self._process_escapes(raw)
+        return _fraction_digits(raw)
 
     def _visit_duration_func(self, args: list[Branch]) -> None:
         if len(args) != 1:
@@ -4260,9 +4288,8 @@ class Converter(Interpreter[Token, None]):
 
     def _is_timestamp_field(self, root_name: str, tree: Branch) -> bool:
         """Check if a field is a timestamp type based on schema or naming."""
-        _TIMESTAMP_NAMES = {"created_at", "updated_at", "timestamp", "ts"}
         # Check the root identifier name directly
-        if root_name in _TIMESTAMP_NAMES:
+        if root_name in self._TIMESTAMP_NAMES:
             return True
         # Also walk the tree to find the leaf ident
         node = tree
@@ -4270,7 +4297,7 @@ class Converter(Interpreter[Token, None]):
             node = node.children[0]
         if isinstance(node, Tree) and node.data == "ident":
             name = str(node.children[0])
-            return name in _TIMESTAMP_NAMES
+            return name in self._TIMESTAMP_NAMES
         return False
 
     @staticmethod
@@ -4468,6 +4495,105 @@ class Converter(Interpreter[Token, None]):
             return None
         declared = self._declared_type(node)
         return declared if declared in self._DATE_KINDS else None
+
+    _TIMESTAMP_NAMES = frozenset({"created_at", "updated_at", "timestamp", "ts"})
+
+    def _is_timestamp_expression(self, tree: Branch) -> bool:
+        """Whether ``tree`` is known to be a CEL timestamp: ``timestamp(x)``,
+        a column declared ``timestamp...`` (or, with no declaration, named as
+        ``_is_timestamp_field`` names one), or such a value plus or minus a
+        duration (``_timestamp_shifts``). A date, datetime or time
+        (``_date_kind``) is not."""
+        node = self._unwrap(tree)
+        if not isinstance(node, Tree):
+            return False
+        if node.data == "ident_arg":
+            return (
+                bool(node.children)
+                and str(node.children[0]) == "timestamp"
+                and len(_children(node.children[1] if len(node.children) > 1 else None)) == 1
+            )
+        if node.data == "addition":
+            return bool(self._timestamp_shifts(node)[1])
+        if node.data not in ("ident", "member_dot"):
+            return False
+        declared = self._declared_type(node)
+        if declared is not None:
+            return declared.startswith("timestamp")
+        if node.data == "ident":
+            name = str(node.children[0])
+            return not self._is_comprehension_var(name) and name in self._TIMESTAMP_NAMES
+        return str(node.children[1]) in self._TIMESTAMP_NAMES and not self._is_json_variable_root(
+            self._get_root_ident(node.children[0])
+        )
+
+    def _timestamp_shifts(self, tree: Branch) -> tuple[Branch, list[tuple[str, Branch]]]:
+        """``tree`` as a timestamp and the durations added to (``+``) or
+        subtracted from (``-``) it, in order: ``(created_at + d1) - d2`` is
+        ``created_at`` with ``[("+", d1), ("-", d2)]``. Anything that is not a
+        timestamp plus or minus a duration is itself with no shifts. A shift
+        is read as ``_visit_addition`` reads temporal arithmetic: for ``+``,
+        the duration is the operand that is one when the other is not."""
+        node = self._unwrap(tree)
+        if not (
+            isinstance(node, Tree) and node.data == "addition" and len(node.children) == 2
+        ):
+            return tree, []
+        op_node, rhs = node.children
+        if not (isinstance(op_node, Tree) and op_node.children):
+            return tree, []
+        lhs = op_node.children[0]
+        if op_node.data == "addition_add":
+            if self._is_duration_expression(lhs) and not self._is_duration_expression(rhs):
+                value, duration, op = rhs, lhs, "+"
+            else:
+                value, duration, op = lhs, rhs, "+"
+        elif op_node.data == "addition_sub":
+            value, duration, op = lhs, rhs, "-"
+        else:
+            return tree, []
+        if not (
+            isinstance(duration, (Tree, Token))
+            and self._is_duration_expression(duration)
+            and self._is_timestamp_expression(value)
+        ):
+            return tree, []
+        base, shifts = self._timestamp_shifts(value)
+        return base, [*shifts, (op, duration)]
+
+    def _write_julian_day_operand(self, tree: Branch) -> None:
+        """An operand of a comparison of two timestamps on SQLite, through
+        ``Dialect.write_timestamp_comparison_operand``: the timestamp (the
+        string of a literal ``timestamp("...")`` as it is written), and the
+        modifiers of the durations added to or subtracted from it
+        (conformance SPEC.md, "Timestamp comparisons on SQLite")."""
+        base, shifts = self._timestamp_shifts(tree)
+        node = self._unwrap(base)
+        value: Branch = base
+        digits: int | None = None
+        if (
+            isinstance(node, Tree)
+            and node.data == "ident_arg"
+            and str(node.children[0]) == "timestamp"
+        ):
+            args = _children(node.children[1] if len(node.children) > 1 else None)
+            if len(args) == 1:
+                digits = self._timestamp_literal_fraction_digits(args[0])
+                if digits is not None:
+                    value = args[0]
+
+        def write_value() -> None:
+            self._visit_child(value)
+
+        def shift_writer(duration: Branch) -> Callable[[], None]:
+            return lambda: self._visit_child(duration)
+
+        self._dialect.write_timestamp_comparison_operand(
+            self._w,
+            write_value,
+            [(op, shift_writer(duration)) for op, duration in shifts],
+            digits,
+        )
 
     def _is_timestamp_or_duration_context(self, lhs: Branch, rhs: Branch) -> bool:
         """Detect if this is a timestamp/duration arithmetic context.

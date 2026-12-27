@@ -11,6 +11,7 @@ from pycel2sql._errors import (
     InvalidRegexPatternError,
     UnsupportedExpressionError,
 )
+from pycel2sql._re2 import re2_syntax_error
 
 MAX_POSTGRESQL_IDENTIFIER_LENGTH = 63
 
@@ -353,6 +354,95 @@ def check_regex_quoted_text(pattern: str, error_message: str = "invalid regex pa
             i += 1
 
 
+def check_regex_backreference(pattern: str, error_message: str = "invalid regex pattern") -> None:
+    """Refuse a backreference, a backslash and a digit 1 to 9, anywhere in
+    ``pattern``, a bracket expression included.
+
+    RE2 has no backreferences: a single digit after a backslash does not
+    compile, and ``\\12`` is an octal escape there where PostgreSQL, ICU and
+    Java read a backreference. An escaped backslash, ``\\\\1``, is a backslash
+    and then ``1``.
+
+    Raises InvalidRegexPatternError.
+    """
+    i, n = 0, len(pattern)
+    while i < n - 1:
+        if pattern[i] == "\\":
+            if pattern[i + 1] in "123456789":
+                raise InvalidRegexPatternError(
+                    error_message, f"backreference \\{pattern[i + 1]} is not supported"
+                )
+            i += 2
+        else:
+            i += 1
+
+
+def check_regex_bracket_sets(pattern: str, error_message: str = "invalid regex pattern") -> None:
+    """Refuse a bracket expression of ``pattern`` that holds a ``[`` other
+    than an escaped ``\\[`` (a POSIX class such as ``[:alpha:]`` included), or
+    the two characters ``&&``.
+
+    In RE2 and PostgreSQL's ARE such a ``[`` is a member of the set and
+    ``&&`` two members; ICU (MySQL) and Java (Spark, OpenSearch) read ``[`` as
+    the start of a nested class and ``&&`` as intersection, so the set ends
+    elsewhere or means something else (conformance SPEC.md, "Regular
+    expression safety", rule 8). Called for those dialects only. The bracket
+    expression is read as ``_regex_bracket_end`` reads it; one with no
+    closing ``]`` runs to the end of the pattern.
+
+    Raises InvalidRegexPatternError.
+    """
+    i, n = 0, len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\":
+            i = _skip_regex_escape(pattern, i)
+            continue
+        if ch != "[":
+            i += 1
+            continue
+        end = _regex_bracket_end(pattern, i)
+        if end < 0:
+            end = n
+        j = i + 1
+        if j < end and pattern[j] == "^":
+            j += 1
+        if j < end and pattern[j] == "]":
+            j += 1
+        while j < end:
+            c = pattern[j]
+            if c == "\\":
+                j = _skip_regex_escape(pattern, j)
+                continue
+            if c == "[":
+                raise InvalidRegexPatternError(
+                    error_message,
+                    "a [ inside a bracket expression opens a nested class on this dialect; "
+                    "write a literal bracket as \\[",
+                )
+            if pattern.startswith("&&", j):
+                raise InvalidRegexPatternError(
+                    error_message,
+                    "&& inside a bracket expression is an intersection on this dialect",
+                )
+            j += 1
+        i = end + 1
+
+
+def check_re2_syntax(pattern: str, error_message: str = "invalid regex pattern") -> None:
+    """Refuse a pattern that does not compile as RE2 (``_re2.re2_syntax_error``,
+    a port of Go's ``regexp/syntax``), whatever the dialect's engine
+    (conformance SPEC.md, "Regular expression safety", rule 9).
+
+    Raises InvalidRegexPatternError.
+    """
+    error = re2_syntax_error(pattern)
+    if error is not None:
+        raise InvalidRegexPatternError(
+            error_message, f"pattern does not compile as RE2: {error}"
+        )
+
+
 def check_regex_inline_flags(masked: str, error_message: str = "invalid regex pattern") -> None:
     """Refuse an inline flag group of ``masked`` (a pattern masked by
     ``mask_regex_literals``) that the engines read differently.
@@ -606,12 +696,14 @@ def convert_re2_to_posix(re2_pattern: str) -> tuple[str, bool]:
 
 
 def _validate_regex_common(
-    re2_pattern: str, braces: str = BRACES_LITERAL
+    re2_pattern: str, braces: str = BRACES_LITERAL, *, nested_sets: bool = False
 ) -> tuple[str, bool]:
     """Common RE2 regex validation and (?i) extraction.
 
     ``braces`` is how the dialect's engine reads a ``{`` that opens no
-    counted repetition (``check_regex_braces``).
+    counted repetition (``check_regex_braces``). ``nested_sets`` says that
+    the engine reads ``[`` and ``&&`` in a bracket expression as a nested
+    class and an intersection (ICU, Java; ``check_regex_bracket_sets``).
 
     Returns (pattern_without_flags, case_insensitive).
     Raises InvalidRegexPatternError on validation failure.
@@ -624,6 +716,7 @@ def _validate_regex_common(
 
     validate_no_null_bytes(re2_pattern, "regex patterns")
     check_regex_quoted_text(re2_pattern)
+    check_regex_backreference(re2_pattern)
 
     case_insensitive = False
     pattern = re2_pattern
@@ -654,6 +747,8 @@ def _validate_regex_common(
         )
 
     check_regex_braces(masked, braces)
+    if nested_sets:
+        check_regex_bracket_sets(pattern)
 
     if has_nested_quantifier(masked):
         raise InvalidRegexPatternError(
@@ -687,6 +782,7 @@ def _validate_regex_common(
             f"pattern has {group_count} groups, limit is {MAX_REGEX_GROUPS}",
         )
 
+    check_re2_syntax(re2_pattern)
     return pattern, case_insensitive
 
 
@@ -704,9 +800,10 @@ def convert_re2_to_mysql(re2_pattern: str) -> tuple[str, bool]:
 
     MySQL 8.0+ ICU reads \\d, \\w, \\s, \\b and ``(?:`` natively, so the
     pattern is only validated and a leading (?i) taken off. ICU rejects a
-    ``{`` that opens no counted repetition.
+    ``{`` that opens no counted repetition, and reads ``[`` and ``&&`` in a
+    bracket expression as a nested class and an intersection.
     """
-    return _validate_regex_common(re2_pattern, BRACES_COUNT_ONLY)
+    return _validate_regex_common(re2_pattern, BRACES_COUNT_ONLY, nested_sets=True)
 
 
 _JAVA_REGEX_METACHARACTERS = frozenset("\\^$.|?*+()[]{}")
