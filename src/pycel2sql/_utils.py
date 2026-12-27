@@ -203,9 +203,11 @@ def mask_regex_literals(pattern: str) -> str:
     group, alternation or quantifier, replaced by the single character ``x``.
 
     The pieces are a bracket expression, from ``[`` to the ``]`` that closes
-    it (see ``_regex_bracket_end``); an escape such as ``\\(`` or ``\\d``, with
-    its braces for ``\\p{Greek}`` and ``\\x{41}``; and quoted text, from
-    ``\\Q`` to ``\\E`` or the end. The structural ReDoS checks read the result:
+    it (see ``_regex_bracket_end``), and an escape such as ``\\(`` or ``\\d``,
+    with its braces for ``\\p{Greek}`` and ``\\x{41}``. Quoted text,
+    ``\\Q...\\E``, is refused before the mask is read
+    (``check_regex_quoted_text``), so ``\\Q`` is one more escape here. The
+    structural ReDoS checks read the result:
     a ``(``, ``)``, ``|`` or quantifier inside ``[...]`` is a member of the set,
     not syntax, and read as syntax it could close a group early and hide a
     nested quantifier (``([)*a]+)+b`` is ``([...]+)+b``). An unterminated
@@ -216,11 +218,7 @@ def mask_regex_literals(pattern: str) -> str:
     while i < n:
         ch = pattern[i]
         if ch == "\\":
-            if pattern.startswith("\\Q", i):
-                end = pattern.find("\\E", i + 2)
-                i = n if end < 0 else end + 2
-            else:
-                i = _skip_regex_escape(pattern, i)
+            i = _skip_regex_escape(pattern, i)
             out.append("x")
         elif ch == "[":
             end = _regex_bracket_end(pattern, i)
@@ -328,6 +326,32 @@ _LEADING_ZERO_RE = re.compile(r"(?<![0-9])0[0-9]")
 # A flag group: (?flags) standalone or (?flags:...) scoped.
 _FLAG_GROUP_RE = re.compile(r"\(\?([A-Za-z-]+)([):])")
 
+# The flag part of any group opening: every letter, - and white space after
+# the (?, whatever follows it.
+_FLAG_PART_RE = re.compile(r"\(\?([A-Za-z\- \t\n\r\f\v]*)")
+
+
+def check_regex_quoted_text(pattern: str, error_message: str = "invalid regex pattern") -> None:
+    """Refuse quoted text, ``\\Q...\\E``, empty or not, anywhere in
+    ``pattern``, a bracket expression included.
+
+    Read as one character, an empty quote hid a quantifier on the group
+    before it: ``(a+)\\Q\\E+b`` is ``(a+)+b``. An escaped backslash,
+    ``\\\\Q``, is a backslash and then ``Q``, and is not one.
+
+    Raises InvalidRegexPatternError.
+    """
+    i, n = 0, len(pattern)
+    while i < n - 1:
+        if pattern[i] == "\\":
+            if pattern[i + 1] == "Q":
+                raise InvalidRegexPatternError(
+                    error_message, "quoted text \\Q...\\E is not supported"
+                )
+            i += 2
+        else:
+            i += 1
+
 
 def check_regex_inline_flags(masked: str, error_message: str = "invalid regex pattern") -> None:
     """Refuse an inline flag group of ``masked`` (a pattern masked by
@@ -335,7 +359,12 @@ def check_regex_inline_flags(masked: str, error_message: str = "invalid regex pa
 
     Extended mode, ``(?x)`` alone or with other flags, makes Java and
     PostgreSQL ignore white space in the pattern, so ``a{1, }`` is ``a{1,}``
-    there and literal text in RE2, which does not have the flag. A standalone
+    there and literal text in RE2, which does not have the flag. A flag group
+    with white space in it, ``(?x )``, ``(?x :...)``, ``(? i)`` or ``(?i x)``,
+    is refused too: Java skips the space once ``x`` is on, so
+    ``(?x )(a+) +b`` is ``(a+)+b`` there. The flag part of a group is every
+    letter, ``-`` and white space after the ``(?``, so an ``x`` or a space
+    anywhere in it is refused whatever follows. A standalone
     flag group such as ``(?i)`` is allowed only at the start of the pattern:
     after an atom RE2 attaches a quantifier that follows the group to the
     atom, so ``(a+)(?i)+b`` is ``(a+)+b``, and PostgreSQL, MySQL and Java
@@ -343,11 +372,16 @@ def check_regex_inline_flags(masked: str, error_message: str = "invalid regex pa
 
     Raises InvalidRegexPatternError.
     """
-    for m in _FLAG_GROUP_RE.finditer(masked):
+    for m in _FLAG_PART_RE.finditer(masked):
         if "x" in m.group(1):
             raise InvalidRegexPatternError(
                 error_message, "extended mode (?x) is not supported"
             )
+        if any(c in " \t\n\r\f\v" for c in m.group(1)):
+            raise InvalidRegexPatternError(
+                error_message, "white space in an inline flag group is not supported"
+            )
+    for m in _FLAG_GROUP_RE.finditer(masked):
         if m.group(2) == ")" and m.start() > 0:
             raise InvalidRegexPatternError(
                 error_message,
@@ -589,6 +623,7 @@ def _validate_regex_common(
         )
 
     validate_no_null_bytes(re2_pattern, "regex patterns")
+    check_regex_quoted_text(re2_pattern)
 
     case_insensitive = False
     pattern = re2_pattern
@@ -597,8 +632,8 @@ def _validate_regex_common(
         case_insensitive = True
         pattern = pattern[4:]
 
-    # The structural checks read the pattern with each bracket expression,
-    # escape and quoted text as one ordinary character (mask_regex_literals).
+    # The structural checks read the pattern with each bracket expression
+    # and escape as one ordinary character (mask_regex_literals).
     masked = mask_regex_literals(pattern)
 
     if re.search(r"\(\?[!=<]", masked):
