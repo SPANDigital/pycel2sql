@@ -186,3 +186,25 @@ def test_subsecond_arithmetic_outside_comparison(
     engine: str, cel: str, ids: set[int], request: pytest.FixtureRequest
 ) -> None:
     _check(engine, cel, ids, request)
+
+
+# Not MySQL: there timestamp(x) of a string that is not a literal is
+# CAST(x AS DATETIME), which drops the fraction too (README, "Timestamp
+# literals").
+@pytest.mark.parametrize("engine", [SQLITE, DUCKDB])
+@pytest.mark.parametrize(
+    ("cel", "ids"),
+    [
+        # timestamp(x) of a string that is not a literal keeps its fraction in
+        # a comparison: on SQLite julianday(x), where julianday(datetime(x))
+        # dropped it and selected row 3 (updated_at 08:00:07) instead of row 1
+        # (08:00:07.1).
+        ('["2024-05-01T08:00:07.100Z"].exists(s, timestamp(s) == updated_at)', {1}),
+        ('["2024-05-01T08:00:07.050Z"].exists(s, timestamp(s) + duration("50ms") '
+         "== updated_at)", {1}),
+    ],
+)
+def test_timestamp_of_a_string_in_a_comparison(
+    engine: str, cel: str, ids: set[int], request: pytest.FixtureRequest
+) -> None:
+    _check(engine, cel, ids, request)

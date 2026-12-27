@@ -498,10 +498,11 @@ class TestTimestampLiterals:
                 'duration("1h") + created_at > updated_at - duration("2ms")',
                 "julianday(created_at, '+1 hours') > julianday(updated_at, '-0.002 seconds')",
             ),
-            # A timestamp that is not a literal keeps its form inside.
+            # timestamp(x) of a string that is not a literal is julianday(x):
+            # julianday(datetime(x)) would drop a fraction of a second.
             (
                 'timestamp(name) + duration("1s") > created_at',
-                "julianday(datetime(name), '+1 seconds') > julianday(created_at)",
+                "julianday(name, '+1 seconds') > julianday(created_at)",
             ),
             # The null-safe forms apply to the two julianday() values.
             (
@@ -629,8 +630,15 @@ class TestTimestampLiterals:
         cel = "created_at == timestamp(name)"
         assert _convert("mysql", "default", cel) == "created_at = CAST(name AS DATETIME)"
         assert _convert("sqlite", "default", cel) == (
-            "julianday(created_at) = julianday(datetime(name))"
+            "julianday(created_at) = julianday(name)"
         )
+        # Outside a comparison it keeps datetime(x).
+        assert _convert("sqlite", "default", "timestamp(name).getHours() == 8") == (
+            "CAST(strftime('%H', datetime(name)) AS INTEGER) = 8"
+        )
+        assert _convert_parameterized(
+            "sqlite", "default", 'timestamp(name) == timestamp("2024-05-01T08:00:07.100Z")'
+        ) == ("julianday(name) = julianday(?)", ["2024-05-01T08:00:07.100Z"])
 
     @pytest.mark.parametrize(
         ("dialect", "expected"),
