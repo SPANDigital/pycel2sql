@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
+from decimal import Decimal
 from io import StringIO
 
 from pycel2sql._errors import UnsupportedDialectFeatureError
@@ -28,6 +30,20 @@ _ROUNDED_FRACTION = "rounded"
 # '+1 seconds', '-'||1||' days'. A quantity in parentheses, (q)||' days', may
 # have a fraction: interval(1.5, SECOND), or a parameter.
 _WHOLE_MODIFIER_RE = re.compile(r"'[+-]\d+ [a-z]+'|'[+-]'\|\|\d+\|\|' [a-z]+'")
+
+
+# The power of ten below a second of each unit of a duration under a second.
+_SUBSECOND_SCALES = {"millisecond": 3, "microsecond": 6, "nanosecond": 9}
+
+
+def _check_literal_fraction(fraction_digits: int) -> None:
+    """Refuse a timestamp literal with a fraction finer than a millisecond:
+    SQLite keeps a timestamp's fraction to milliseconds only."""
+    if fraction_digits > 3:
+        raise UnsupportedDialectFeatureError(
+            "timestamp literal finer than a millisecond is not supported by SQLite",
+            "SQLite keeps a timestamp's fraction to milliseconds only",
+        )
 
 
 def _closes_at_end(sql: str) -> bool:
@@ -217,17 +233,37 @@ class SQLiteDialect(Dialect):
         # SQLite holds a timestamp as text. datetime() drops a fraction, and
         # strftime's %f keeps milliseconds only (and writes .000 for a whole
         # second, which equals no stored whole second).
+        _check_literal_fraction(fraction_digits)
         if fraction_digits == 0:
             self.write_timestamp_cast(w, write_expr)
-        elif fraction_digits <= 3:
+        else:
             w.write(_FRACTIONAL_OPEN)
             write_expr()
             w.write(")")
-        else:
-            raise UnsupportedDialectFeatureError(
-                "timestamp literal finer than a millisecond is not supported by SQLite",
-                "SQLite keeps a timestamp's fraction to milliseconds only",
-            )
+
+    def compares_timestamps_by_julian_day(self) -> bool:
+        return True
+
+    def write_timestamp_comparison_operand(
+        self,
+        w: StringIO,
+        write_value: WriteFunc,
+        shifts: Sequence[tuple[str, WriteFunc]],
+        fraction_digits: int | None,
+    ) -> None:
+        # Text compares as time only when both sides have the same number of
+        # fraction digits ('...07.1' < '...07.100'), and datetime(x, m) drops
+        # a fraction: julianday(x[, m...]) is exact to the millisecond for any
+        # text julianday() reads, a literal with its T and Z included
+        # (conformance SPEC.md, "Timestamp comparisons on SQLite").
+        if fraction_digits is not None:
+            _check_literal_fraction(fraction_digits)
+        w.write("julianday(")
+        write_value()
+        for op, write_dur in shifts:
+            w.write(", ")
+            self._write_modifier(w, op, write_dur)
+        w.write(")")
 
     # --- Arrays ---
 
@@ -359,13 +395,13 @@ class SQLiteDialect(Dialect):
             unit_lower = unit_lower[:-1]
         sign = "-" if value < 0 else "+"
         magnitude = abs(value)
-        if unit_lower == "millisecond":
-            # Convert to fractional seconds
-            w.write(f"'{sign}{magnitude / 1000.0} seconds'")
-        elif unit_lower == "microsecond":
-            w.write(f"'{sign}{magnitude / 1_000_000.0} seconds'")
-        elif unit_lower == "nanosecond":
-            w.write(f"'{sign}{magnitude / 1_000_000_000.0} seconds'")
+        # A duration under a second is a number of seconds with its fraction,
+        # in the fewest digits: '+0.1 seconds' (SQLite has no millisecond
+        # modifier; conformance SPEC.md, "Durations").
+        scale = _SUBSECOND_SCALES.get(unit_lower)
+        if scale is not None:
+            seconds = format(Decimal(magnitude).scaleb(-scale).normalize(), "f")
+            w.write(f"'{sign}{seconds} seconds'")
         else:
             w.write(f"'{sign}{magnitude} {unit_lower}s'")
 
@@ -470,29 +506,37 @@ class SQLiteDialect(Dialect):
         value_sql = w.getvalue()[value_start:]
         w.write(", ")
         start = w.tell()
-        write_dur()
-        if op == "-":
-            modifier = w.getvalue()[start:]
-            w.seek(start)
-            w.truncate()
-            plus_literal = _PLUS_LITERAL_INTERVAL_RE.fullmatch(modifier)
-            if _SIGNED_MODIFIER_RE.fullmatch(modifier):
-                # A literal modifier from write_duration: flip its sign.
-                flipped = "-" if modifier[1] == "+" else "+"
-                w.write(f"'{flipped}{modifier[2:]}")
-            elif plus_literal:
-                # '+'||1||' months' becomes '-'||1||' months'.
-                w.write(f"'-'||{plus_literal.group(1)}{plus_literal.group(2)}")
-            elif _QUANTITY_INTERVAL_RE.fullmatch(modifier):
-                # (q)||' days' becomes -(q)||' days'; flipping a leading sign
-                # of '+'||-2||' days' would give '--2 days'.
-                w.write(f"-{modifier}")
-            else:
-                # A modifier built at run time: replace '+' with '-'.
-                w.write(f"REPLACE({modifier}, '+', '-')")
+        self._write_modifier(w, op, write_dur)
         w.write(")")
         if function == "datetime":
             self._keep_fraction(w, open_pos, value_start, start, value_sql)
+
+    @staticmethod
+    def _write_modifier(w: StringIO, op: str, write_dur: WriteFunc) -> None:
+        """The modifier of the duration ``write_dur`` writes, negated for
+        ``op`` ``-``."""
+        start = w.tell()
+        write_dur()
+        if op != "-":
+            return
+        modifier = w.getvalue()[start:]
+        w.seek(start)
+        w.truncate()
+        plus_literal = _PLUS_LITERAL_INTERVAL_RE.fullmatch(modifier)
+        if _SIGNED_MODIFIER_RE.fullmatch(modifier):
+            # A literal modifier from write_duration: flip its sign.
+            flipped = "-" if modifier[1] == "+" else "+"
+            w.write(f"'{flipped}{modifier[2:]}")
+        elif plus_literal:
+            # '+'||1||' months' becomes '-'||1||' months'.
+            w.write(f"'-'||{plus_literal.group(1)}{plus_literal.group(2)}")
+        elif _QUANTITY_INTERVAL_RE.fullmatch(modifier):
+            # (q)||' days' becomes -(q)||' days'; flipping a leading sign
+            # of '+'||-2||' days' would give '--2 days'.
+            w.write(f"-{modifier}")
+        else:
+            # A modifier built at run time: replace '+' with '-'.
+            w.write(f"REPLACE({modifier}, '+', '-')")
 
     @staticmethod
     def _keep_fraction(

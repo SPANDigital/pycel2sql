@@ -119,7 +119,7 @@ def convert_re2_to_opensearch(re2_pattern: str) -> tuple[str, bool]:
     """
     to_validate = re2_pattern[4:] if re2_pattern.startswith("(?i)") else re2_pattern
     # Java rejects a { that opens no counted repetition.
-    _validate_regex_common(to_validate, BRACES_COUNT_ONLY)
+    _validate_regex_common(to_validate, BRACES_COUNT_ONLY, nested_sets=True)
     return _REGEX_PREFIX + re2_pattern + _REGEX_SUFFIX, False
 
 
