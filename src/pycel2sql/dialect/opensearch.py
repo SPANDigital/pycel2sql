@@ -24,7 +24,7 @@ from __future__ import annotations
 from io import StringIO
 
 from pycel2sql._errors import UnsupportedDialectFeatureError
-from pycel2sql._utils import _validate_regex_common, validate_sql_field_name
+from pycel2sql._utils import BRACES_COUNT_ONLY, _validate_regex_common, validate_sql_field_name
 from pycel2sql.dialect._base import Dialect, WriteFunc
 
 # The keywords of the OpenSearch SQL grammar (OpenSearchSQLLexer.g4) that
@@ -118,7 +118,8 @@ def convert_re2_to_opensearch(re2_pattern: str) -> tuple[str, bool]:
     taken off for validation.
     """
     to_validate = re2_pattern[4:] if re2_pattern.startswith("(?i)") else re2_pattern
-    _validate_regex_common(to_validate)
+    # Java rejects a { that opens no counted repetition.
+    _validate_regex_common(to_validate, BRACES_COUNT_ONLY)
     return _REGEX_PREFIX + re2_pattern + _REGEX_SUFFIX, False
 
 
