@@ -45,4 +45,156 @@
 # This file belongs to this repository. scripts/sync-conformance.sh never
 # touches it.
 
-[]
+# The entries below were added by the v0.18.0 sync. Rows on PostgreSQL 16,
+# MySQL 8.4, SQLite (Python's sqlite3) and DuckDB from the rows runner.
+
+- id: durations/timestamp_plus_milliseconds
+  dialects: [mysql]
+  reason: >-
+    Real defect. A duration of milliseconds is INTERVAL 100 MILLISECOND, which MySQL does not
+    have: "1064 (42000): You have an error in your SQL syntax ... near 'MILLISECOND = CAST(...'".
+    The suite expects updated_at + INTERVAL 100000 MICROSECOND.
+
+- id: durations/timestamp_minus_milliseconds
+  dialects: [mysql]
+  reason: >-
+    Real defect. updated_at - INTERVAL 1500 MILLISECOND is a syntax error on MySQL (1064); the
+    suite expects updated_at - INTERVAL 1500000 MICROSECOND.
+
+- id: durations/timestamp_plus_milliseconds
+  dialects: [sqlite]
+  reason: >-
+    Real defect. datetime(updated_at, '+0.1 seconds') = strftime('%Y-%m-%d %H:%M:%f',
+    '2024-05-01T08:00:07.200Z') compares text, and datetime() drops the fraction: selected ids
+    [], want [1]. The suite expects julianday(updated_at, '+0.1 seconds') =
+    julianday('2024-05-01T08:00:07.200Z').
+
+- id: durations/timestamp_minus_milliseconds
+  dialects: [sqlite]
+  reason: >-
+    Real defect. datetime(updated_at, '-1.5 seconds') < strftime(...) selected ids [1, 2, 3,
+    4], want [3]. The suite expects julianday(updated_at, '-1.5 seconds') <
+    julianday('2024-05-01T08:00:05.600Z').
+
+- id: timestamps/compare_fraction_one_digit
+  dialects: [sqlite]
+  reason: >-
+    Real defect. updated_at = strftime('%Y-%m-%d %H:%M:%f', '2024-05-01T08:00:07.100Z')
+    compares text, '...07.1' against '...07.100': selected ids [], want [1]. The suite expects
+    julianday(updated_at) = julianday('2024-05-01T08:00:07.100Z').
+
+- id: timestamps/compare_fraction_two_digits
+  dialects: [sqlite]
+  reason: >-
+    Real defect. updated_at = strftime(..., '2024-05-01T08:00:07.12Z') selected ids [], want
+    [2]. The suite expects julianday(updated_at) = julianday('2024-05-01T08:00:07.12Z').
+
+- id: timestamps/compare_fraction_at_least
+  dialects: [sqlite]
+  reason: >-
+    Real defect. updated_at >= strftime(..., '2024-05-01T08:00:07.100Z') selected ids [2, 4],
+    want [1, 2, 4]. The suite expects julianday(updated_at) >=
+    julianday('2024-05-01T08:00:07.100Z').
+
+- id: timestamps/compare_fraction_less_than
+  dialects: [sqlite]
+  reason: >-
+    Real defect. updated_at < strftime(..., '2024-05-01T08:00:07.120Z') selected ids [1, 2,
+    3], want [1, 3]. The suite expects julianday(updated_at) <
+    julianday('2024-05-01T08:00:07.120Z').
+
+- id: durations/timestamp_plus_duration
+  dialects: [sqlite]
+  reason: >-
+    Text only. datetime(created_at, '+90 seconds') < datetime('2024-01-01T00:00:00Z'); the
+    suite expects julianday(created_at, '+90 seconds') < julianday('2024-01-01T00:00:00Z').
+    Rows match.
+
+- id: durations/timestamp_minus_duration
+  dialects: [sqlite]
+  reason: >-
+    Text only. datetime(created_at, '-1 hours') < datetime('2024-01-01T00:00:00Z'); the suite
+    expects julianday(created_at, '-1 hours') < julianday('2024-01-01T00:00:00Z'). Rows match.
+
+- id: durations/timestamp_minus_negative_duration
+  dialects: [sqlite]
+  reason: >-
+    Text only. datetime(created_at, '+30 minutes') < datetime('2024-01-01T01:00:00Z'); the
+    suite expects julianday(created_at, '+30 minutes') < julianday('2024-01-01T01:00:00Z').
+    Rows match.
+
+- id: timestamps/timestamp_sub_duration
+  dialects: [sqlite]
+  reason: >-
+    Text only. datetime(created_at, '-1 hours') <= datetime('2021-09-01T18:00:00Z'); the suite
+    expects julianday(created_at, '-1 hours') <= julianday('2021-09-01T18:00:00Z'). Rows match.
+
+- id: timestamps/timestamp_compare_literal
+  dialects: [sqlite]
+  reason: >-
+    Text only. created_at > datetime('2024-06-01T00:00:00Z'); the suite expects
+    julianday(created_at) > julianday('2024-06-01T00:00:00Z'). Rows match.
+
+- id: timestamps/timestamp_literal_milliseconds
+  dialects: [sqlite]
+  reason: >-
+    Text only. created_at = strftime('%Y-%m-%d %H:%M:%f', '2024-03-08T15:25:07.123Z'); the
+    suite expects julianday(created_at) = julianday('2024-03-08T15:25:07.123Z'). Rows match.
+
+- id: timestamps/timestamp_literal_zero_fraction
+  dialects: [sqlite]
+  reason: >-
+    Text only. created_at = datetime('2024-01-01T10:00:00.000Z'); the suite expects
+    julianday(created_at) = julianday('2024-01-01T10:00:00.000Z'). Rows match.
+
+- id: timestamps/compare_whole_second_literal
+  dialects: [sqlite]
+  reason: >-
+    Text only. updated_at > datetime('2024-05-01T08:00:07Z'); the suite expects
+    julianday(updated_at) > julianday('2024-05-01T08:00:07Z'). Rows match.
+
+- id: timestamps/compare_columns
+  dialects: [sqlite]
+  reason: >-
+    Text only. updated_at < created_at; the suite expects julianday(updated_at) <
+    julianday(created_at). Rows match.
+
+- id: timestamps/compare_finer_than_millisecond_stored
+  dialects: [sqlite]
+  reason: >-
+    Text only. created_at = strftime('%Y-%m-%d %H:%M:%f', '2024-06-01T12:00:00.250Z'); the
+    suite expects julianday(created_at) = julianday('2024-06-01T12:00:00.250Z'). The suite
+    excepts SQLite from the rows of this case.
+
+- id: regex/backreference
+  reason: >-
+    Real defect. A backreference, \1, is accepted (convert and convert_parameterized succeed)
+    on every dialect with regular expressions; the suite expects invalid-regex (SPEC.md,
+    "Regular expression safety", rules 6 and 9).
+
+- id: regex/nested_quantifier_hidden_by_nested_class
+  dialects: [postgresql, mysql, duckdb, bigquery, opensearch]
+  reason: >-
+    Real defect. ([a[b]c)]+)+b is accepted: the structural checks end the bracket expression at
+    the first ], as RE2 does, and read (x c) ]+ ) +b, with no nested quantifier, where RE2
+    itself rejects the unbalanced parenthesis and ICU and Java read a nested class inside a
+    repeated group. The suite expects invalid-regex (rule 9). Spark already refuses it (Python's
+    re does not compile it).
+
+- id: regex/bracket_in_bracket_expression
+  dialects: [mysql, spark, opensearch]
+  reason: >-
+    Real defect. ^[[(] is accepted; the suite expects invalid-regex (rule 8: ICU and Java read
+    [ inside a bracket expression as a nested class).
+
+- id: regex/posix_class_in_bracket_expression
+  dialects: [mysql, spark, opensearch]
+  reason: >-
+    Real defect. ^[[:alpha:]] is accepted; the suite expects invalid-regex (rule 8; Java reads
+    it as the set of :, a, l, p, h).
+
+- id: regex/intersection_in_bracket_expression
+  dialects: [mysql, spark, opensearch]
+  reason: >-
+    Real defect. [a&&b] is accepted; the suite expects invalid-regex (rule 8: && is
+    intersection in ICU and Java).
