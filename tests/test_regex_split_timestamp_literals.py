@@ -39,8 +39,8 @@ def _convert_parameterized(dialect: str, env: str, cel: str) -> tuple[str, list[
 
 
 class TestPosixRewrite:
-    """On PostgreSQL only a class escape outside a bracket expression, an
-    escape and quoted text is rewritten."""
+    """On PostgreSQL only a class escape outside a bracket expression or an
+    escape is rewritten; quoted text is refused (TestQuotedTextAndFlagSpaces)."""
 
     @pytest.mark.parametrize(
         ("pattern", "expected"),
@@ -57,9 +57,6 @@ class TestPosixRewrite:
             (r"[^]\d]\d", r"[^]\d][[:digit:]]"),
             (r"[[:alpha:]\d]\d", r"[[:alpha:]\d][[:digit:]]"),
             (r"[(?:]\s", r"[(?:][[:space:]]"),
-            # Quoted text, to \E or the end of the pattern.
-            (r"\Q\d(?:\E\d", r"\Q\d(?:\E[[:digit:]]"),
-            (r"\Q\d", r"\Q\d"),
             # An unclosed bracket expression runs to the end.
             (r"a[\d", r"a[\d"),
             ("(?:ab)+", "(?:ab)+"),
@@ -75,7 +72,7 @@ class TestPosixRewrite:
 class TestNativePassThrough:
     """MySQL, DuckDB and BigQuery take the pattern as written."""
 
-    @pytest.mark.parametrize("pattern", [r"(?:a|b)\d", r"[(?:]", r"\(?:", r"\Q(?:\E"])
+    @pytest.mark.parametrize("pattern", [r"(?:a|b)\d", r"[(?:]", r"\(?:"])
     def test_unchanged(self, pattern: str) -> None:
         assert convert_re2_to_mysql(pattern) == (pattern, False)
         assert convert_re2_to_re2_native(pattern) == (pattern, False)
@@ -106,8 +103,8 @@ REGEX_DIALECTS = ["postgresql", "mysql", "duckdb", "bigquery", "spark", "opensea
 
 
 class TestGuardReadsBracketExpressionAsOneCharacter:
-    """The ReDoS guard reads each bracket expression, escape and \\Q...\\E as
-    one ordinary character: a ( ) | or quantifier inside [...] is a member of
+    """The ReDoS guard reads each bracket expression and escape as one
+    ordinary character: a ( ) | or quantifier inside [...] is a member of
     the set, not syntax."""
 
     @pytest.mark.parametrize("dialect", REGEX_DIALECTS)
@@ -122,8 +119,6 @@ class TestGuardReadsBracketExpressionAsOneCharacter:
             r"([^])a]+)+b",
             r"([[:alpha:])]+)+b",
             r"([\])a]+)+b",
-            # \Q[\E is one literal [, and opens no bracket expression.
-            r"\Q[\E(a+)+]",
             # A quantified alternation.
             r"(a|[)a])*b",
             r"(a|a)*b",
@@ -169,9 +164,7 @@ class TestGuardReadsBracketExpressionAsOneCharacter:
             (r"([^])a]+)+b", "(x+)+b"),
             (r"([[:alpha:])]+)+b", "(x+)+b"),
             (r"([\])a]+)+b", "(x+)+b"),
-            (r"\Q[\E(a+)+]", "x(a+)+]"),
             (r"(\p{L})+", "(x)+"),
-            (r"\Q(a+)+", "x"),
             (r"([a", "([a"),  # unterminated: left as it stands
         ],
     )
@@ -316,6 +309,67 @@ class TestFlagGroupsAndBraces:
         for dialect in REGEX_DIALECTS:
             _convert(dialect, "default", r'name.matches(r"a\{01,2}")')
             _convert(dialect, "default", r'name.matches(r"a[{]x}")')
+
+
+class TestQuotedTextAndFlagSpaces:
+    """Quoted text, \\Q...\\E, is refused, empty or not: read as one
+    character, an empty quote hid the quantifier on the group before it, so
+    (a+)\\Q\\E+b, which is (a+)+b, passed. A flag group with white space in
+    it is refused too: Java skips the space once x is on, so (?x )(a+) +b is
+    (a+)+b on Spark and OpenSearch."""
+
+    QUOTED = [
+        r"(a+)\Q\E+b",
+        r"(a|aa)\Q\E+b",
+        r"a\Qb\Ec",
+        r"\Q[\E(a+)+]",
+        r"\Q\d(?:\E\d",
+        r"\Q(a+)+",
+        r"[\Q]\E]",
+    ]
+    FLAG_SPACES = [
+        r"(?x )(a+) +b",
+        r"(?x :(a+) +b)",
+        r"(?ix)a",
+        r"(? i)a",
+        r"(?i x)a",
+        r"(?i :a)",
+        "(?i\t)a",
+    ]
+
+    @pytest.mark.parametrize("dialect", REGEX_DIALECTS)
+    @pytest.mark.parametrize("pattern", QUOTED + FLAG_SPACES)
+    def test_refused(self, dialect: str, pattern: str) -> None:
+        with pytest.raises(InvalidRegexPatternError):
+            _convert(dialect, "default", f'name.matches(r"{pattern}")')
+
+    @pytest.mark.parametrize("pattern", QUOTED)
+    def test_quoted_text_reason(self, pattern: str) -> None:
+        for convert_fn in (convert_re2_to_re2_native, convert_re2_to_posix, convert_re2_to_mysql):
+            with pytest.raises(InvalidRegexPatternError) as exc:
+                convert_fn(pattern)
+            assert "quoted text" in exc.value.internal_details
+
+    @pytest.mark.parametrize(
+        ("pattern", "detail"),
+        [
+            (r"(?x )(a+) +b", "extended mode"),
+            (r"(?x :(a+) +b)", "extended mode"),
+            (r"(?i x)a", "extended mode"),
+            (r"(? i)a", "white space"),
+            (r"(?i :a)", "white space"),
+        ],
+    )
+    def test_flag_space_reason(self, pattern: str, detail: str) -> None:
+        for convert_fn in (convert_re2_to_re2_native, convert_re2_to_posix, convert_re2_to_mysql):
+            with pytest.raises(InvalidRegexPatternError) as exc:
+                convert_fn(pattern)
+            assert detail in exc.value.internal_details
+
+    @pytest.mark.parametrize("dialect", REGEX_DIALECTS)
+    @pytest.mark.parametrize("pattern", [r"\\Q", r"(?:a b)", r"(?i)abc", r"(?:ab)+"])
+    def test_accepted(self, dialect: str, pattern: str) -> None:
+        _convert(dialect, "default", f'name.matches(r"{pattern}")')
 
 
 class TestSparkSplitDelimiter:

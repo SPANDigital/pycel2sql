@@ -28,6 +28,7 @@ from pycel2sql._utils import (
     BRACES_COUNT_ONLY,
     check_regex_braces,
     check_regex_inline_flags,
+    check_regex_quoted_text,
     has_nested_quantifier,
     has_quantified_alternation,
     mask_regex_literals,
@@ -158,6 +159,7 @@ def _convert_re2_to_spark(pattern: str) -> tuple[str, bool]:
             f"pattern length {len(pattern)} exceeds limit of "
             f"{_MAX_PATTERN_LENGTH} characters",
         )
+    check_regex_quoted_text(pattern, "invalid pattern in expression")
     try:
         re.compile(pattern)
     except re.error as e:
@@ -165,9 +167,9 @@ def _convert_re2_to_spark(pattern: str) -> tuple[str, bool]:
             "invalid pattern in expression",
             f"regex pattern does not compile: {e}",
         ) from e
-    # The structural checks read the pattern with each bracket expression,
-    # escape and quoted text as one ordinary character (mask_regex_literals):
-    # a ) inside [...] does not close a group, and ([)*a]+)+b is ([...]+)+b.
+    # The structural checks read the pattern with each bracket expression
+    # and escape as one ordinary character (mask_regex_literals): a ) inside
+    # [...] does not close a group, and ([)*a]+)+b is ([...]+)+b.
     masked = mask_regex_literals(pattern)
     if "(?=" in masked or "(?!" in masked:
         raise InvalidRegexPatternError(
