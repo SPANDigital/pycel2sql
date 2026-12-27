@@ -576,6 +576,55 @@ class TestTimestampLiterals:
             ["2023-12-31T00:20:00.600Z", 1, 0],
         )
 
+    @pytest.mark.parametrize(
+        ("cel", "expected"),
+        [
+            # Outside a comparison, arithmetic by a duration with a fraction
+            # of a second keeps the fraction on SQLite, where datetime()
+            # would add it and drop it (SPEC.md, "Durations").
+            (
+                '(timestamp("2024-03-08T15:25:07Z") + duration("100ms")).getMilliseconds() '
+                "== 100",
+                f"CAST(substr(strftime('%f', strftime({F}, "
+                "datetime('2024-03-08T15:25:07Z'), '+0.1 seconds')), 4) AS INTEGER) = 100",
+            ),
+            (
+                '(created_at - duration("1500ms")).getMilliseconds() == 500',
+                f"CAST(substr(strftime('%f', strftime({F}, created_at, '-1.5 seconds')), 4) "
+                "AS INTEGER) = 500",
+            ),
+            (
+                '(created_at - duration("-250ms") + duration("1h")).getHours() == 1',
+                f"CAST(strftime('%H', strftime({F}, strftime({F}, created_at, "
+                "'+0.25 seconds'), '+1 hours')) AS INTEGER) = 1",
+            ),
+            # A whole duration keeps datetime() on a column (SPEC.md,
+            # "Intervals").
+            (
+                '(created_at + duration("1h")).getMilliseconds() == 0',
+                "CAST(substr(strftime('%f', datetime(created_at, '+1 hours')), 4) "
+                "AS INTEGER) = 0",
+            ),
+            # In a comparison the julianday() form is unchanged.
+            (
+                'created_at + duration("100ms") > updated_at',
+                "julianday(created_at, '+0.1 seconds') > julianday(updated_at)",
+            ),
+        ],
+    )
+    def test_sqlite_subsecond_arithmetic_keeps_the_fraction(
+        self, cel: str, expected: str
+    ) -> None:
+        assert _convert("sqlite", "default", cel) == expected
+
+    def test_sqlite_subsecond_arithmetic_parameterized(self) -> None:
+        cel = '(timestamp("2024-03-08T15:25:07Z") + duration("100ms")).getMilliseconds() == 100'
+        assert _convert_parameterized("sqlite", "default", cel) == (
+            f"CAST(substr(strftime('%f', strftime({F}, datetime(?), '+0.1 seconds')), 4) "
+            "AS INTEGER) = ?",
+            ["2024-03-08T15:25:07Z", 100],
+        )
+
     def test_not_a_literal_keeps_its_form(self) -> None:
         cel = "created_at == timestamp(name)"
         assert _convert("mysql", "default", cel) == "created_at = CAST(name AS DATETIME)"

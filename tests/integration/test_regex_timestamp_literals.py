@@ -7,7 +7,7 @@ tests/test_regex_split_timestamp_literals.py has the text.
 The people rows used: names 5 "123", 11 and 12 "a", 13 "b"; marks 1 ":)",
 2 "(" and 3 "?"; created_at 23 2024-03-08 15:25:07.123, 26 2024-06-01
 12:00:00.2504 and 27 to 29 2024-06-01 12:00:00; 18 is later than all
-of them.
+of them; updated_at 1 2024-05-01 08:00:07.1.
 """
 
 from __future__ import annotations
@@ -162,6 +162,27 @@ def test_arithmetic_on_timestamp_literal_with_fraction(
     ],
 )
 def test_millisecond_arithmetic_on_timestamp_literal_with_fraction(
+    engine: str, cel: str, ids: set[int], request: pytest.FixtureRequest
+) -> None:
+    _check(engine, cel, ids, request)
+
+
+@pytest.mark.parametrize("engine", [MYSQL, SQLITE, DUCKDB])
+@pytest.mark.parametrize(
+    ("cel", "ids"),
+    [
+        # Outside a comparison, arithmetic by a duration with a fraction of a
+        # second keeps the fraction: on SQLite
+        # strftime('%Y-%m-%d %H:%M:%f', x, '+0.1 seconds'), where
+        # datetime(x, m) added it and dropped it (SPEC.md, "Durations").
+        # updated_at of row 1 is 08:00:07.1.
+        ('(updated_at + duration("100ms")).getMilliseconds() == 200', {1}),
+        ('(timestamp("2024-03-08T15:25:07Z") + duration("100ms")).getMilliseconds() == 100',
+         set(range(1, 30))),
+        ('(created_at - duration("1500ms")).getMilliseconds() == 623 && id == 23', {23}),
+    ],
+)
+def test_subsecond_arithmetic_outside_comparison(
     engine: str, cel: str, ids: set[int], request: pytest.FixtureRequest
 ) -> None:
     _check(engine, cel, ids, request)
