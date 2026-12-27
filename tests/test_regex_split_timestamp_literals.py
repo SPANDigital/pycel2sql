@@ -151,10 +151,6 @@ class TestGuardReadsBracketExpressionAsOneCharacter:
             r"(a|b)?c",  # an optional alternation does not repeat
             r"(abc)+",
             r"a+b+c+",
-            # A brace that opens no counted repetition is literal text in RE2,
-            # not a quantifier.
-            r"(a{x}b)+",
-            r"(a+){x}",
         ],
     )
     def test_accepted(self, dialect: str, pattern: str) -> None:
@@ -212,7 +208,10 @@ class TestQuantifiedAlternationInNestedGroups:
         r"((a)(b))+",  # nested groups without an alternation
         r"([|]a)+",  # a | in a bracket expression
         r"(\|a)+",  # an escaped |
-        # A brace that opens no counted repetition is literal text in RE2.
+    ]
+    # A brace that opens no counted repetition is literal text in RE2, and no
+    # repetition to this check; TestFlagGroupsAndBraces covers each dialect.
+    LITERAL_BRACES = [
         r"(a|b){red,blue}",
         r"(a|b){,3}x",
         r"(a|b){x}",
@@ -235,9 +234,88 @@ class TestQuantifiedAlternationInNestedGroups:
     def test_check_refuses(self, pattern: str) -> None:
         assert has_quantified_alternation(mask_regex_literals(pattern))
 
-    @pytest.mark.parametrize("pattern", ACCEPTED)
+    @pytest.mark.parametrize("pattern", ACCEPTED + LITERAL_BRACES)
     def test_check_accepts(self, pattern: str) -> None:
         assert not has_quantified_alternation(mask_regex_literals(pattern))
+
+
+class TestFlagGroupsAndBraces:
+    """An inline flag group is allowed only at the start of the pattern: after
+    an atom RE2 attaches a following quantifier to the atom, so (a+)(?i)+b is
+    (a+)+b. Extended mode (?x) is refused: Java and PostgreSQL ignore the
+    space in {1, }, which RE2 reads as literal text. A count with a leading
+    zero or a space is read differently by the engines and is refused too.
+    Any other brace that opens no count is literal text in RE2 (DuckDB,
+    BigQuery) and, before a non-digit, in PostgreSQL, and fails to compile in
+    Java (Spark, OpenSearch) and ICU (MySQL), so it is refused there."""
+
+    REFUSED_EVERYWHERE = [
+        r"abc(?i)",
+        r"(a+)(?i)+b",
+        r"(a|aa)(?i)+b",
+        r"a(?U)b",
+        r"(?x)abc",
+        r"(?x)(a+){1, }b",
+        r"(?ix)abc",
+        r"(?x:a b)",
+        r"(a|b){01,2}",
+        r"a{01}",
+        r"a{1, }",
+        r"a{ 1}",
+    ]
+    ACCEPTED_EVERYWHERE = [r"(?i)abc", r"(?:ab)+", r"a{3}", r"a{0,10}", r"(a|b){3}"]
+    # Literal text in RE2 and, before a non-digit, in PostgreSQL's ARE.
+    LITERAL_BEFORE_NON_DIGIT = [r"(a{x}b)+", r"(a+){x}", r"(a|b){red,blue}", r"(a|b){,3}x", r"a{"]
+    # Literal text in RE2 only: PostgreSQL reads a { before a digit as a bound.
+    LITERAL_IN_RE2 = [r"(a|b){2,x}", r"a{2", r"a{1,2,3}"]
+
+    @pytest.mark.parametrize("dialect", REGEX_DIALECTS)
+    @pytest.mark.parametrize("pattern", REFUSED_EVERYWHERE)
+    def test_refused_everywhere(self, dialect: str, pattern: str) -> None:
+        with pytest.raises(InvalidRegexPatternError):
+            _convert(dialect, "default", f'name.matches(r"{pattern}")')
+
+    @pytest.mark.parametrize("dialect", REGEX_DIALECTS)
+    @pytest.mark.parametrize("pattern", ACCEPTED_EVERYWHERE)
+    def test_accepted_everywhere(self, dialect: str, pattern: str) -> None:
+        _convert(dialect, "default", f'name.matches(r"{pattern}")')
+
+    @pytest.mark.parametrize("pattern", LITERAL_BEFORE_NON_DIGIT)
+    def test_literal_before_non_digit(self, pattern: str) -> None:
+        for dialect in ("postgresql", "duckdb", "bigquery"):
+            _convert(dialect, "default", f'name.matches(r"{pattern}")')
+        for dialect in ("mysql", "spark", "opensearch"):
+            with pytest.raises(InvalidRegexPatternError):
+                _convert(dialect, "default", f'name.matches(r"{pattern}")')
+
+    @pytest.mark.parametrize("pattern", LITERAL_IN_RE2)
+    def test_literal_in_re2_only(self, pattern: str) -> None:
+        for dialect in ("duckdb", "bigquery"):
+            _convert(dialect, "default", f'name.matches(r"{pattern}")')
+        for dialect in ("postgresql", "mysql", "spark", "opensearch"):
+            with pytest.raises(InvalidRegexPatternError):
+                _convert(dialect, "default", f'name.matches(r"{pattern}")')
+
+    @pytest.mark.parametrize(
+        ("pattern", "detail"),
+        [
+            (r"(a|b){01,2}", "leading zero"),
+            (r"a{1, }", "leading zero"),
+            (r"(?x)(a+){1, }b", "extended mode"),
+            (r"(a+)(?i)+b", "only at the start"),
+            (r"a(?U)b", "only at the start"),
+        ],
+    )
+    def test_reason(self, pattern: str, detail: str) -> None:
+        for convert_fn in (convert_re2_to_re2_native, convert_re2_to_posix, convert_re2_to_mysql):
+            with pytest.raises(InvalidRegexPatternError) as exc:
+                convert_fn(pattern)
+            assert detail in exc.value.internal_details
+
+    def test_escaped_or_bracketed_brace_is_literal_everywhere(self) -> None:
+        for dialect in REGEX_DIALECTS:
+            _convert(dialect, "default", r'name.matches(r"a\{01,2}")')
+            _convert(dialect, "default", r'name.matches(r"a[{]x}")')
 
 
 class TestSparkSplitDelimiter:

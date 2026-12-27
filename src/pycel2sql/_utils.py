@@ -298,9 +298,108 @@ def has_quantified_alternation(masked: str) -> bool:
     return False
 
 
-# A counted repetition: {n}, {n,} or {n,m}. RE2 reads any other brace, such
-# as {red,blue}, {,3} or {2,x}, as literal text.
-_COUNTED_REPEAT_RE = re.compile(r"\{[0-9]+(,[0-9]*)?\}")
+# A well-formed counted repetition: {n}, {n,} or {n,m}, of ASCII digits with
+# no spaces and no leading zero on a number of more than one digit.
+# check_regex_braces refuses, or lets through as literal text, every other
+# brace.
+_COUNTED_REPEAT_RE = re.compile(r"\{(?:0|[1-9][0-9]*)(,(?:0|[1-9][0-9]*)?)?\}")
+
+# How a dialect's regex engine reads a { that opens no well-formed counted
+# repetition: a { before text that is not a count, such as {x} or
+# {red,blue}, or with no closing }.
+#
+# BRACES_LITERAL is RE2's reading (DuckDB, BigQuery): such a brace is literal
+# text. BRACES_LITERAL_BEFORE_NON_DIGIT is PostgreSQL's ARE reading: a {
+# followed by a character other than a digit is literal text, and a {
+# followed by a digit opens a bound, which must be well formed (a{x} matches
+# a{x}; a{2,x} does not compile). BRACES_COUNT_ONLY is the reading of Java
+# regular expressions (Spark, OpenSearch) and ICU (MySQL): every { opens a
+# counted repetition, and one that is not well formed does not compile
+# ("Illegal repetition").
+BRACES_LITERAL = "literal"
+BRACES_LITERAL_BEFORE_NON_DIGIT = "literal-before-non-digit"
+BRACES_COUNT_ONLY = "count-only"
+
+# A brace holding only digits, commas and white space, with a space or a
+# number of more than one digit with a leading zero: {01,2}, {1, }, { 3}.
+_AMBIGUOUS_COUNT_RE = re.compile(r"\{[0-9,\s]*\}")
+_LEADING_ZERO_RE = re.compile(r"(?<![0-9])0[0-9]")
+
+# A flag group: (?flags) standalone or (?flags:...) scoped.
+_FLAG_GROUP_RE = re.compile(r"\(\?([A-Za-z-]+)([):])")
+
+
+def check_regex_inline_flags(masked: str, error_message: str = "invalid regex pattern") -> None:
+    """Refuse an inline flag group of ``masked`` (a pattern masked by
+    ``mask_regex_literals``) that the engines read differently.
+
+    Extended mode, ``(?x)`` alone or with other flags, makes Java and
+    PostgreSQL ignore white space in the pattern, so ``a{1, }`` is ``a{1,}``
+    there and literal text in RE2, which does not have the flag. A standalone
+    flag group such as ``(?i)`` is allowed only at the start of the pattern:
+    after an atom RE2 attaches a quantifier that follows the group to the
+    atom, so ``(a+)(?i)+b`` is ``(a+)+b``, and PostgreSQL, MySQL and Java
+    reject the pattern. Callers take a leading ``(?i)`` off first.
+
+    Raises InvalidRegexPatternError.
+    """
+    for m in _FLAG_GROUP_RE.finditer(masked):
+        if "x" in m.group(1):
+            raise InvalidRegexPatternError(
+                error_message, "extended mode (?x) is not supported"
+            )
+        if m.group(2) == ")" and m.start() > 0:
+            raise InvalidRegexPatternError(
+                error_message,
+                "an inline flag group such as (?i) is supported only at the start of the pattern",
+            )
+
+
+def check_regex_braces(
+    masked: str, braces: str, error_message: str = "invalid regex pattern"
+) -> None:
+    """Refuse a ``{`` of ``masked`` (a pattern masked by
+    ``mask_regex_literals``) that does not open a well-formed counted
+    repetition where the engines disagree on it or the dialect's engine
+    rejects it.
+
+    A count with a space or a leading zero, ``{1, }`` or ``{01,2}``, is
+    refused on every dialect: RE2 reads it as literal text, and PostgreSQL,
+    MySQL and Java as a count or an error. Any other such brace, ``{x}``,
+    ``{red,blue}`` or a ``{`` with no closing ``}``, is literal text in RE2
+    and is refused where ``braces`` (one of the ``BRACES_*`` modes) says the
+    engine rejects it. The masking hides a brace in a bracket expression or
+    after a backslash (``\\{``, ``\\p{L}``).
+
+    Raises InvalidRegexPatternError.
+    """
+    for i, ch in enumerate(masked):
+        if ch != "{" or _COUNTED_REPEAT_RE.match(masked, i):
+            continue
+        m = _AMBIGUOUS_COUNT_RE.match(masked, i)
+        if m and any(c.isdigit() for c in m.group()) and (
+            any(c.isspace() for c in m.group()) or _LEADING_ZERO_RE.search(m.group())
+        ):
+            raise InvalidRegexPatternError(
+                error_message,
+                f"repetition count {m.group()} has a space or a leading zero, which regex "
+                "engines read differently; write it as {n}, {n,} or {n,m}",
+            )
+        if braces == BRACES_LITERAL:
+            continue
+        if braces == BRACES_LITERAL_BEFORE_NON_DIGIT:
+            if masked[i + 1 : i + 2].isdigit():
+                raise InvalidRegexPatternError(
+                    error_message,
+                    "a { followed by a digit must open a repetition count {n}, {n,} or "
+                    "{n,m} on this dialect",
+                )
+            continue
+        raise InvalidRegexPatternError(
+            error_message,
+            "a { must open a repetition count {n}, {n,} or {n,m} on this dialect; "
+            "write a literal brace as \\{",
+        )
 
 
 def _quantifier_at(masked: str, i: int) -> bool:
@@ -466,12 +565,19 @@ def convert_re2_to_posix(re2_pattern: str) -> tuple[str, bool]:
 
     Returns (posix_pattern, case_insensitive).
     """
-    pattern, case_insensitive = _validate_regex_common(re2_pattern)
+    pattern, case_insensitive = _validate_regex_common(
+        re2_pattern, BRACES_LITERAL_BEFORE_NON_DIGIT
+    )
     return _rewrite_class_escapes_posix(pattern), case_insensitive
 
 
-def _validate_regex_common(re2_pattern: str) -> tuple[str, bool]:
+def _validate_regex_common(
+    re2_pattern: str, braces: str = BRACES_LITERAL
+) -> tuple[str, bool]:
     """Common RE2 regex validation and (?i) extraction.
+
+    ``braces`` is how the dialect's engine reads a ``{`` that opens no
+    counted repetition (``check_regex_braces``).
 
     Returns (pattern_without_flags, case_insensitive).
     Raises InvalidRegexPatternError on validation failure.
@@ -505,11 +611,14 @@ def _validate_regex_common(re2_pattern: str) -> tuple[str, bool]:
             "named captures not supported",
             f"pattern contains named captures: {re2_pattern}",
         )
+    check_regex_inline_flags(masked)
     if re.search(r"\(\?[imsx]", masked):
         raise InvalidRegexPatternError(
             "inline flags not supported",
             f"pattern contains inline flags: {re2_pattern}",
         )
+
+    check_regex_braces(masked, braces)
 
     if has_nested_quantifier(masked):
         raise InvalidRegexPatternError(
@@ -559,9 +668,10 @@ def convert_re2_to_mysql(re2_pattern: str) -> tuple[str, bool]:
     """Convert RE2 pattern for MySQL (ICU regex engine).
 
     MySQL 8.0+ ICU reads \\d, \\w, \\s, \\b and ``(?:`` natively, so the
-    pattern is only validated and a leading (?i) taken off.
+    pattern is only validated and a leading (?i) taken off. ICU rejects a
+    ``{`` that opens no counted repetition.
     """
-    return _validate_regex_common(re2_pattern)
+    return _validate_regex_common(re2_pattern, BRACES_COUNT_ONLY)
 
 
 _JAVA_REGEX_METACHARACTERS = frozenset("\\^$.|?*+()[]{}")

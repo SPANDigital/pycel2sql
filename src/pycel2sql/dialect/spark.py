@@ -25,6 +25,9 @@ from pycel2sql._errors import (
     UnsupportedDialectFeatureError,
 )
 from pycel2sql._utils import (
+    BRACES_COUNT_ONLY,
+    check_regex_braces,
+    check_regex_inline_flags,
     has_nested_quantifier,
     has_quantified_alternation,
     mask_regex_literals,
@@ -181,6 +184,13 @@ def _convert_re2_to_spark(pattern: str) -> tuple[str, bool]:
             "invalid pattern in expression",
             "named capture groups (?P<name>...) are not supported in Spark regex",
         )
+    # A flag group only at the start (a leading (?i) stays in the pattern),
+    # no extended mode, and every { opens a well-formed count: Java rejects
+    # any other brace ("Illegal repetition").
+    check_regex_inline_flags(
+        masked[4:] if masked.startswith("(?i)") else masked, "invalid pattern in expression"
+    )
+    check_regex_braces(masked, BRACES_COUNT_ONLY, "invalid pattern in expression")
     if _NESTED_QUANTIFIERS_RE.search(masked):
         raise InvalidRegexPatternError(
             "invalid pattern in expression",
