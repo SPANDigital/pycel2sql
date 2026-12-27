@@ -20,8 +20,9 @@ _QUANTITY_INTERVAL_RE = re.compile(r"\(.*\)\|\|' [a-z]+'", re.DOTALL)
 # The function that applies a modifier to each kind of value.
 _MODIFIER_FUNCTIONS = {"date": "date", "time": "time"}
 # The form of a timestamp with a fraction of a second: a timestamp literal
-# with one, and arithmetic on such a value. Arithmetic whose modifier may give
-# a whole second takes the .000 off (SQLiteDialect._keep_fraction).
+# with one, arithmetic on such a value, and arithmetic by a duration with a
+# fraction of a second. Arithmetic on a fractional value whose modifier may
+# give a whole second takes the .000 off (SQLiteDialect._keep_fraction).
 _FRACTIONAL_OPEN = "strftime('%Y-%m-%d %H:%M:%f', "
 _ROUNDED_FRACTIONAL_OPEN = "replace(" + _FRACTIONAL_OPEN
 _EXACT_FRACTION = "exact"
@@ -30,6 +31,9 @@ _ROUNDED_FRACTION = "rounded"
 # '+1 seconds', '-'||1||' days'. A quantity in parentheses, (q)||' days', may
 # have a fraction: interval(1.5, SECOND), or a parameter.
 _WHOLE_MODIFIER_RE = re.compile(r"'[+-]\d+ [a-z]+'|'[+-]'\|\|\d+\|\|' [a-z]+'")
+# A literal modifier of a duration with a fraction of a second, as
+# write_duration writes it: '+0.1 seconds', '-1.5 seconds'.
+_FRACTIONAL_SECONDS_MODIFIER_RE = re.compile(r"'[+-]\d+\.\d+ seconds'")
 
 
 # The power of ten below a second of each unit of a duration under a second.
@@ -496,8 +500,8 @@ class SQLiteDialect(Dialect):
         # x + modifier is date(x, m) for a date, time(x, m) for a time and
         # datetime(x, m) otherwise; x - modifier takes the negated modifier.
         # datetime() drops a fraction of a second, so arithmetic on a
-        # timestamp written in the fractional form keeps that form (see
-        # _keep_fraction).
+        # timestamp written in the fractional form, or by a duration with a
+        # fraction of a second, takes that form (see _keep_fraction).
         open_pos = w.tell()
         function = _MODIFIER_FUNCTIONS.get(kind, "datetime")
         w.write(f"{function}(")
@@ -556,15 +560,26 @@ class SQLiteDialect(Dialect):
         second, which strftime writes as .000 and which equals no whole-second
         literal (datetime(s)), so that sum is
         ``replace(strftime(...), '.000', '')``: a timestamp's text holds no
-        other '.'. Any other x keeps datetime(x, m), as the conformance suite
-        asserts (SPEC.md, "Intervals").
+        other '.'.
+
+        Any other x moved by a duration with a fraction of a second, such as
+        '+0.1 seconds' (write_duration), which datetime() would add and then
+        drop, is ``strftime('%Y-%m-%d %H:%M:%f', x, m)`` (SPEC.md,
+        "Durations"). Any other x and m keep datetime(x, m), as the
+        conformance suite asserts (SPEC.md, "Intervals"). In a comparison of
+        two timestamps each side is julianday(x, m) instead
+        (write_timestamp_comparison_operand).
         """
-        form = _fractional_form(value_sql)
-        if form is None:
-            return
         text = w.getvalue()
         modifier = text[modifier_start:-1]
         rest = text[value_start:]
+        form = _fractional_form(value_sql)
+        if form is None:
+            if _FRACTIONAL_SECONDS_MODIFIER_RE.fullmatch(modifier):
+                w.seek(open_pos)
+                w.truncate()
+                w.write(_FRACTIONAL_OPEN + rest)
+            return
         w.seek(open_pos)
         w.truncate()
         if form == _EXACT_FRACTION and _WHOLE_MODIFIER_RE.fullmatch(modifier):

@@ -4564,7 +4564,8 @@ class Converter(Interpreter[Token, None]):
     def _write_julian_day_operand(self, tree: Branch) -> None:
         """An operand of a comparison of two timestamps on SQLite, through
         ``Dialect.write_timestamp_comparison_operand``: the timestamp (the
-        string of a literal ``timestamp("...")`` as it is written), and the
+        argument of ``timestamp(x)`` as it is written, a literal string or
+        any other expression), and the
         modifiers of the durations added to or subtracted from it
         (conformance SPEC.md, "Timestamp comparisons on SQLite")."""
         base, shifts = self._timestamp_shifts(tree)
@@ -4576,11 +4577,12 @@ class Converter(Interpreter[Token, None]):
             and node.data == "ident_arg"
             and str(node.children[0]) == "timestamp"
         ):
+            # timestamp(x) is julianday(x), the literal or other string as it
+            # is: julianday(datetime(x)) would drop a fraction of a second.
             args = _children(node.children[1] if len(node.children) > 1 else None)
             if len(args) == 1:
                 digits = self._timestamp_literal_fraction_digits(args[0])
-                if digits is not None:
-                    value = args[0]
+                value = args[0]
 
         def write_value() -> None:
             self._visit_child(value)

@@ -498,10 +498,11 @@ class TestTimestampLiterals:
                 'duration("1h") + created_at > updated_at - duration("2ms")',
                 "julianday(created_at, '+1 hours') > julianday(updated_at, '-0.002 seconds')",
             ),
-            # A timestamp that is not a literal keeps its form inside.
+            # timestamp(x) of a string that is not a literal is julianday(x):
+            # julianday(datetime(x)) would drop a fraction of a second.
             (
                 'timestamp(name) + duration("1s") > created_at',
-                "julianday(datetime(name), '+1 seconds') > julianday(created_at)",
+                "julianday(name, '+1 seconds') > julianday(created_at)",
             ),
             # The null-safe forms apply to the two julianday() values.
             (
@@ -576,12 +577,68 @@ class TestTimestampLiterals:
             ["2023-12-31T00:20:00.600Z", 1, 0],
         )
 
+    @pytest.mark.parametrize(
+        ("cel", "expected"),
+        [
+            # Outside a comparison, arithmetic by a duration with a fraction
+            # of a second keeps the fraction on SQLite, where datetime()
+            # would add it and drop it (SPEC.md, "Durations").
+            (
+                '(timestamp("2024-03-08T15:25:07Z") + duration("100ms")).getMilliseconds() '
+                "== 100",
+                f"CAST(substr(strftime('%f', strftime({F}, "
+                "datetime('2024-03-08T15:25:07Z'), '+0.1 seconds')), 4) AS INTEGER) = 100",
+            ),
+            (
+                '(created_at - duration("1500ms")).getMilliseconds() == 500',
+                f"CAST(substr(strftime('%f', strftime({F}, created_at, '-1.5 seconds')), 4) "
+                "AS INTEGER) = 500",
+            ),
+            (
+                '(created_at - duration("-250ms") + duration("1h")).getHours() == 1',
+                f"CAST(strftime('%H', strftime({F}, strftime({F}, created_at, "
+                "'+0.25 seconds'), '+1 hours')) AS INTEGER) = 1",
+            ),
+            # A whole duration keeps datetime() on a column (SPEC.md,
+            # "Intervals").
+            (
+                '(created_at + duration("1h")).getMilliseconds() == 0',
+                "CAST(substr(strftime('%f', datetime(created_at, '+1 hours')), 4) "
+                "AS INTEGER) = 0",
+            ),
+            # In a comparison the julianday() form is unchanged.
+            (
+                'created_at + duration("100ms") > updated_at',
+                "julianday(created_at, '+0.1 seconds') > julianday(updated_at)",
+            ),
+        ],
+    )
+    def test_sqlite_subsecond_arithmetic_keeps_the_fraction(
+        self, cel: str, expected: str
+    ) -> None:
+        assert _convert("sqlite", "default", cel) == expected
+
+    def test_sqlite_subsecond_arithmetic_parameterized(self) -> None:
+        cel = '(timestamp("2024-03-08T15:25:07Z") + duration("100ms")).getMilliseconds() == 100'
+        assert _convert_parameterized("sqlite", "default", cel) == (
+            f"CAST(substr(strftime('%f', strftime({F}, datetime(?), '+0.1 seconds')), 4) "
+            "AS INTEGER) = ?",
+            ["2024-03-08T15:25:07Z", 100],
+        )
+
     def test_not_a_literal_keeps_its_form(self) -> None:
         cel = "created_at == timestamp(name)"
         assert _convert("mysql", "default", cel) == "created_at = CAST(name AS DATETIME)"
         assert _convert("sqlite", "default", cel) == (
-            "julianday(created_at) = julianday(datetime(name))"
+            "julianday(created_at) = julianday(name)"
         )
+        # Outside a comparison it keeps datetime(x).
+        assert _convert("sqlite", "default", "timestamp(name).getHours() == 8") == (
+            "CAST(strftime('%H', datetime(name)) AS INTEGER) = 8"
+        )
+        assert _convert_parameterized(
+            "sqlite", "default", 'timestamp(name) == timestamp("2024-05-01T08:00:07.100Z")'
+        ) == ("julianday(name) = julianday(?)", ["2024-05-01T08:00:07.100Z"])
 
     @pytest.mark.parametrize(
         ("dialect", "expected"),
