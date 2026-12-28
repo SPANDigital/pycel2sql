@@ -503,3 +503,123 @@ class TestSizeOfAConditionalList:
     def test_conditional_strings_keep_string_length(self) -> None:
         assert _c('size(active ? "a" : "bc") == 1', PG).startswith("LENGTH(")
         assert _c('size(active ? (active ? "a" : "b") : "cd") == 1', PG).startswith("LENGTH(")
+
+
+class TestConditionalListSizeDepth:
+    """Each level of a nested conditional list under size() counts in the
+    depth, as it does outside size(): the smallest max_depth that converts
+    grows with the nesting."""
+
+    @staticmethod
+    def _nest(n: int) -> str:
+        e = "[1]"
+        for _ in range(n):
+            e = f"(active ? {e} : [2])"
+        return e
+
+    @staticmethod
+    def _threshold(cel: str) -> int:
+        from pycel2sql._errors import MaxDepthExceededError
+
+        for depth in range(1, 500):
+            try:
+                convert(
+                    cel, dialect=PG, schemas=_COND_SCHEMAS, max_depth=depth
+                )
+            except MaxDepthExceededError:
+                continue
+            return depth
+        raise AssertionError("no max_depth converts")
+
+    @pytest.mark.parametrize("form", ["size({}) == 1", "{}.size() == 1"])
+    def test_threshold_grows_with_nesting(self, form: str) -> None:
+        thresholds = [self._threshold(form.format(self._nest(n))) for n in range(1, 5)]
+        assert all(b > a for a, b in zip(thresholds, thresholds[1:])), thresholds
+        # As much as the same nesting costs outside size().
+        plain = [self._threshold(f"{self._nest(n)} == [1]") for n in range(1, 5)]
+        assert [b - a for a, b in zip(thresholds, thresholds[1:])] == [
+            b - a for a, b in zip(plain, plain[1:])
+        ]
+
+
+class TestSizeOfTheEmptyList:
+    """size() of [] is 0 on every dialect: PostgreSQL cannot type ARRAY[]
+    ("cannot determine type of empty array"), even in a branch not taken."""
+
+    @pytest.mark.parametrize("dialect", [PG, MY, SQ, DU, BQ, SP, OS])
+    @pytest.mark.parametrize(
+        "cel", ["size([]) == 0", "[].size() == 0", "size(([])) == 0", "size([].map(x, x)) == 0"]
+    )
+    def test_zero(self, dialect, cel: str) -> None:
+        assert _c(cel, dialect) == "0 = 0"
+
+    @pytest.mark.parametrize(
+        ("dialect", "want"),
+        [
+            (PG, "CASE active WHEN TRUE THEN CARDINALITY(string_list) WHEN FALSE THEN 0 END = 0"),
+            (SP, "CASE active WHEN TRUE THEN array_size(string_list) WHEN FALSE THEN 0 END = 0"),
+        ],
+    )
+    def test_empty_branch(self, dialect, want: str) -> None:
+        assert _c("size(active ? string_list : []) == 0", dialect) == want
+
+
+class TestEmptyListFoldLimits:
+    """Folding size() of [] (or of map()/filter() of it) to 0 keeps the
+    argument checks and the limits the visit would have applied."""
+
+    @pytest.mark.parametrize(
+        "cel",
+        [
+            "[].map(x).size() == 0",
+            "size([].map(x)) == 0",
+            "[].filter(x).size() == 0",
+            "size([].filter(x)) == 0",
+            "size([].map(x, x, x, x)) == 0",
+            "size([].filter(x, x > 1, x)) == 0",
+            "size([].map(y, y).filter(x)) == 0",
+        ],
+    )
+    def test_invalid_macro_arity_raises(self, cel: str) -> None:
+        from pycel2sql._errors import InvalidArgumentsError
+
+        with pytest.raises(InvalidArgumentsError):
+            _c(cel, PG)
+
+    @pytest.mark.parametrize(
+        "cel", ["size([].map(x, x, x)) == 0", "size([].filter(x, x > 1).map(y, y)) == 0"]
+    )
+    def test_valid_chain_folds(self, cel: str) -> None:
+        assert _c(cel, PG) == "0 = 0"
+
+    @pytest.mark.parametrize("n", [1200, 5000])
+    @pytest.mark.parametrize("form", ["size([]{}) == 0", "[]{}.size() == 0"])
+    def test_long_chain_raises_a_controlled_error(self, form: str, n: int) -> None:
+        # No RecursionError: the chain is read iteratively and its levels are
+        # checked before the fold.
+        from pycel2sql._errors import (
+            MaxComprehensionDepthExceededError,
+            MaxDepthExceededError,
+        )
+
+        cel = form.format(".map(x, x)" * n)
+        with pytest.raises(MaxDepthExceededError):
+            convert(cel, dialect=PG, schemas=_COND_SCHEMAS)
+        with pytest.raises(MaxComprehensionDepthExceededError):
+            convert(cel, dialect=PG, schemas=_COND_SCHEMAS, max_depth=100_000)
+
+    @pytest.mark.parametrize("form", ["size([]{}) == 0", "[]{}.size() == 0"])
+    def test_skipped_levels_count_against_max_depth(self, form: str) -> None:
+        from pycel2sql._errors import MaxDepthExceededError
+
+        def threshold(cel: str) -> int:
+            for depth in range(1, 400):
+                try:
+                    convert(cel, dialect=PG, schemas=_COND_SCHEMAS, max_depth=depth)
+                except MaxDepthExceededError:
+                    continue
+                return depth
+            raise AssertionError("no max_depth converts")
+
+        thresholds = [threshold(form.format(".map(x, x)" * n)) for n in range(4)]
+        assert all(b > a for a, b in zip(thresholds, thresholds[1:])), thresholds
