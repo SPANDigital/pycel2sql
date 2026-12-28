@@ -306,3 +306,30 @@ class TestSparkStructs:
         # CEL struct/map literal: {a: 1, b: 2}
         result = convert("{'a': 1, 'b': 2} == x", dialect=d)
         assert "struct(" in result.lower()
+
+
+class TestSparkExistsVariableScope:
+    """The <=> rule for the variable of an exists() away from the top covers
+    its own body only: not the receiver list written before the lambda, and
+    not an inner lambda that binds the same name."""
+
+    def test_receiver_lambda_with_the_same_name(self, d):
+        assert convert('![null].map(x, x == name + "!").exists(x, !x)', dialect=d) == (
+            "NOT exists(transform(array(NULL), x -> x = concat(name, '!')), x -> NOT x)"
+        )
+
+    def test_inner_lambda_shadows(self, d):
+        assert convert(
+            '!tags.exists(x, [name].map(x, x == name + "!").exists(y, y))', dialect=d
+        ) == (
+            "NOT exists(tags, x -> exists(transform(array(name), x -> x = concat(name, '!')),"
+            " y -> y))"
+        )
+
+    def test_own_body_keeps_null_safe_equality(self, d):
+        assert convert('!tags.exists(x, x == name + "!")', dialect=d) == (
+            "NOT exists(tags, x -> x <=> concat(name, '!'))"
+        )
+        assert convert(
+            '!tags.exists(x, [name].exists(x, x == name + "!"))', dialect=d
+        ) == "NOT exists(tags, x -> exists(array(name), x -> x <=> concat(name, '!')))"

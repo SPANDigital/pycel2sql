@@ -21,6 +21,7 @@ _SCHEMAS = {
             FieldSchema(name="created_at", type="timestamp"),
             FieldSchema(name="age", type="int"),
             FieldSchema(name="name", type="string"),
+            FieldSchema(name="string_list", type="string", repeated=True),
         ]
     )
 }
@@ -74,3 +75,62 @@ def test_sqlite_shift_after_unixepoch() -> None:
 @pytest.mark.parametrize("cel", ["timestamp(name)", 'timestamp("2024-01-01T00:00:00Z")'])
 def test_string_keeps_cast(cel: str) -> None:
     assert convert(cel, dialect=PostgresDialect(), schemas=_SCHEMAS).startswith("CAST(")
+
+
+# A function or method that gives an int is an int: size() and the timestamp
+# accessors take the Unix-seconds path, not the string cast.
+@pytest.mark.parametrize(
+    ("dialect", "want"),
+    [
+        (PostgresDialect(), "to_timestamp(CARDINALITY(string_list)) > created_at"),
+        (MySQLDialect(), "FROM_UNIXTIME(JSON_LENGTH(string_list)) > created_at"),
+        (
+            SQLiteDialect(),
+            "julianday(json_array_length(string_list), 'unixepoch') > julianday(created_at)",
+        ),
+        (DuckDBDialect(), "to_timestamp(array_length(string_list)) > created_at"),
+        (BigQueryDialect(), "TIMESTAMP_SECONDS(ARRAY_LENGTH(string_list)) > created_at"),
+        (SparkDialect(), "CAST(array_size(string_list) AS TIMESTAMP) > created_at"),
+    ],
+)
+def test_size_is_an_int(dialect: object, want: str) -> None:
+    for cel in (
+        "timestamp(size(string_list)) > created_at",
+        "timestamp(string_list.size()) > created_at",
+    ):
+        assert convert(cel, dialect=dialect, schemas=_SCHEMAS) == want  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("cel", "want"),
+    [
+        ("timestamp(size(name))", "to_timestamp(LENGTH(name))"),
+        (
+            "timestamp(created_at.getSeconds())",
+            "to_timestamp(FLOOR(EXTRACT(SECOND FROM created_at)))",
+        ),
+        (
+            "timestamp(created_at.getFullYear() * 2)",
+            "to_timestamp(EXTRACT(YEAR FROM created_at) * 2)",
+        ),
+    ],
+)
+def test_int_functions_and_accessors(cel: str, want: str) -> None:
+    assert convert(cel, dialect=PostgresDialect(), schemas=_SCHEMAS) == want
+
+
+def test_conditional_of_two_ints_is_an_int() -> None:
+    cel = "timestamp(age > 1 ? 1704067200 : 1704153600) > created_at"
+    assert convert(cel, dialect=PostgresDialect(), schemas=_SCHEMAS) == (
+        "to_timestamp(CASE age > 1 WHEN TRUE THEN 1704067200 WHEN FALSE THEN 1704153600 END)"
+        " > created_at"
+    )
+    assert convert(cel, dialect=BigQueryDialect(), schemas=_SCHEMAS).startswith(
+        "TIMESTAMP_SECONDS(CASE"
+    )
+    # One branch not an int: the string cast stays.
+    assert convert(
+        "timestamp(age > 1 ? 1704067200 : name) > created_at",
+        dialect=PostgresDialect(),
+        schemas=_SCHEMAS,
+    ).startswith("CAST(CASE")

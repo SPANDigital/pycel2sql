@@ -345,3 +345,161 @@ class TestPostgresSplit:
         result = convert_parameterized('name.split(",")[0] == "a"', dialect=PG)
         assert result.sql == "(regexp_split_to_array(name, '***=' || $1))[1] = $2"
         assert result.parameters == [",", "a"]
+
+
+# exists_one() as the operand of a comparison, and size() of a conditional
+# of lists (review follow-ups to suite v0.20.0).
+_COND_SCHEMAS = {
+    "t": Schema(
+        [
+            FieldSchema("string_list", type="text", repeated=True),
+            FieldSchema("active", type="bool"),
+        ]
+    )
+}
+
+
+def _c(cel: str, dialect) -> str:
+    return convert(cel, dialect=dialect, schemas=_COND_SCHEMAS)
+
+
+class TestExistsOneOperand:
+    @pytest.mark.parametrize(
+        ("dialect", "want"),
+        [
+            (SP, "active = (array_size(filter(string_list, x -> x = 'a')) = 1)"),
+            (BQ, "active = ((SELECT COUNT(*) FROM UNNEST(string_list) AS x WHERE x = 'a') = 1)"),
+            (
+                PG,
+                "active = CASE WHEN string_list IS NOT NULL THEN (SELECT COUNT(*) FROM"
+                " UNNEST(string_list) AS x WHERE x = 'a') = 1 END",
+            ),
+        ],
+    )
+    def test_compared(self, dialect, want: str) -> None:
+        assert _c('active == string_list.exists_one(x, x == "a")', dialect) == want
+
+    def test_left_operand_and_in(self) -> None:
+        assert _c('string_list.exists_one(x, x == "a") != active', SP) == (
+            "(array_size(filter(string_list, x -> x = 'a')) = 1) != active"
+        )
+        assert _c('string_list.exists_one(x, x == "a") in [true]', SP) == (
+            "array_contains(array(TRUE), (array_size(filter(string_list, x -> x = 'a')) = 1))"
+        )
+
+    @pytest.mark.parametrize(
+        ("dialect", "form"),
+        [
+            (SP, "array_size(filter(string_list, x -> x = 'a')) = 1"),
+            (BQ, "(SELECT COUNT(*) FROM UNNEST(string_list) AS x WHERE x = 'a') = 1"),
+        ],
+    )
+    def test_not_an_operand_unchanged(self, dialect, form: str) -> None:
+        # AND and OR bind more loosely than =: no parentheses there.
+        assert _c('string_list.exists_one(x, x == "a") && active', dialect) == f"{form} AND active"
+        assert _c('string_list.exists_one(x, x == "a")', dialect) == form
+
+
+class TestSizeOfAConditionalList:
+    """size(c ? a : b) of lists is CASE c WHEN TRUE THEN size(a) WHEN FALSE
+    THEN size(b) END: each branch takes its own length form."""
+
+    @pytest.mark.parametrize(
+        ("dialect", "want"),
+        [
+            (
+                SP,
+                "CASE active WHEN TRUE THEN array_size(string_list)"
+                " WHEN FALSE THEN COALESCE(array_size(array('a')), 0) END = 0",
+            ),
+            (
+                PG,
+                "CASE active WHEN TRUE THEN CARDINALITY(string_list)"
+                " WHEN FALSE THEN COALESCE(ARRAY_LENGTH(ARRAY['a'], 1), 0) END = 0",
+            ),
+            (
+                MY,
+                "CASE active WHEN TRUE THEN JSON_LENGTH(string_list)"
+                " WHEN FALSE THEN COALESCE(JSON_LENGTH(JSON_ARRAY('a')), 0) END = 0",
+            ),
+            (
+                SQ,
+                "CASE active WHEN TRUE THEN json_array_length(string_list)"
+                " WHEN FALSE THEN COALESCE(json_array_length(json_array('a')), 0) END = 0",
+            ),
+            (
+                DU,
+                "CASE active WHEN TRUE THEN array_length(string_list)"
+                " WHEN FALSE THEN COALESCE(array_length(['a']), 0) END = 0",
+            ),
+            (
+                BQ,
+                "CASE active WHEN TRUE THEN ARRAY_LENGTH(string_list)"
+                " WHEN FALSE THEN ARRAY_LENGTH(['a']) END = 0",
+            ),
+        ],
+    )
+    def test_null_list_branch_has_no_coalesce(self, dialect, want: str) -> None:
+        # A NULL list in the branch taken is NULL, not 0.
+        assert _c('size(active ? string_list : ["a"]) == 0', dialect) == want
+
+    def test_list_of_lists_counts_the_outer_list_on_postgres(self) -> None:
+        # CARDINALITY would count all four scalars.
+        assert _c("size(active ? [[1, 2], [3, 4]] : [[5, 6]]) == 2", PG) == (
+            "CASE active WHEN TRUE THEN COALESCE(ARRAY_LENGTH(ARRAY[ARRAY[1, 2], ARRAY[3, 4]], 1), 0)"
+            " WHEN FALSE THEN COALESCE(ARRAY_LENGTH(ARRAY[ARRAY[5, 6]], 1), 0) END = 2"
+        )
+
+    def test_empty_filter_branch_is_zero_on_mysql(self) -> None:
+        # JSON_ARRAYAGG over no rows is NULL: the branch keeps its COALESCE.
+        assert _c('size(active ? ["a"].filter(x, x == "b") : ["c"]) == 0', MY) == (
+            "CASE active WHEN TRUE THEN COALESCE(JSON_LENGTH((SELECT JSON_ARRAYAGG(x.value) FROM"
+            " JSON_TABLE(JSON_ARRAY('a'), '$[*]' COLUMNS(value TEXT PATH '$')) AS x"
+            " WHERE x.value = 'b')), 0) WHEN FALSE THEN COALESCE(JSON_LENGTH(JSON_ARRAY('c')), 0)"
+            " END = 0"
+        )
+
+    @pytest.mark.parametrize("dialect", [PG, MY, SQ, DU])
+    def test_filter_of_a_list_column_branch_is_guarded(self, dialect) -> None:
+        sql = _c('size(active ? string_list.filter(x, x != "x") : ["c"]) == 0', dialect)
+        assert sql.startswith(
+            "CASE active WHEN TRUE THEN CASE WHEN string_list IS NOT NULL THEN COALESCE("
+        )
+
+    @pytest.mark.parametrize(
+        ("cel", "want"),
+        [
+            (
+                '(active ? ["a"] : string_list).size() > 1',
+                "CASE active WHEN TRUE THEN COALESCE(array_size(array('a')), 0)"
+                " WHEN FALSE THEN array_size(string_list) END > 1",
+            ),
+            (
+                'size((active ? (["a"]) : (string_list))) > 1',
+                "CASE active WHEN TRUE THEN COALESCE(array_size((array('a'))), 0)"
+                " WHEN FALSE THEN array_size((string_list)) END > 1",
+            ),
+        ],
+    )
+    def test_method_form_and_parentheses(self, cel: str, want: str) -> None:
+        assert _c(cel, SP) == want
+
+    def test_parenthesized_literal_branches(self) -> None:
+        assert _c("size(active ? ([1, 2]) : ([3])) == 2", PG).startswith(
+            "CASE active WHEN TRUE THEN COALESCE(ARRAY_LENGTH((ARRAY[1, 2]), 1), 0)"
+        )
+
+    def test_nested_conditionals(self) -> None:
+        assert _c(
+            "size(active ? (active ? [1] : [2]) : (active ? [3] : [4, 5])) == 1", PG
+        ) == (
+            "CASE active WHEN TRUE THEN CASE active WHEN TRUE THEN"
+            " COALESCE(ARRAY_LENGTH(ARRAY[1], 1), 0) WHEN FALSE THEN"
+            " COALESCE(ARRAY_LENGTH(ARRAY[2], 1), 0) END WHEN FALSE THEN CASE active WHEN TRUE"
+            " THEN COALESCE(ARRAY_LENGTH(ARRAY[3], 1), 0) WHEN FALSE THEN"
+            " COALESCE(ARRAY_LENGTH(ARRAY[4, 5], 1), 0) END END = 1"
+        )
+
+    def test_conditional_strings_keep_string_length(self) -> None:
+        assert _c('size(active ? "a" : "bc") == 1', PG).startswith("LENGTH(")
+        assert _c('size(active ? (active ? "a" : "b") : "cd") == 1', PG).startswith("LENGTH(")

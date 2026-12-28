@@ -589,6 +589,33 @@ class TestDurationParsing:
         # About 1,300 calls for 50 shifts; 2^50 before.
         assert calls < 10_000
 
+    # A duration plus or minus a duration is a duration value too.
+    @pytest.mark.parametrize("name", ["mysql", "sqlite", "opensearch"])
+    @pytest.mark.parametrize(
+        "expr",
+        [
+            'duration("10s") + duration("1s") == duration("9s") + duration("2s")',
+            'duration("10s") - duration("1s") > duration("8s")',
+            '(duration("1s") + (duration("2s") - duration("1s"))) < duration("3s")',
+        ],
+    )
+    def test_compound_durations_unsupported(self, name, expr):
+        dialect = _DIALECTS.get(name) or OpenSearchDialect()
+        with pytest.raises(UnsupportedDialectFeatureError, match="duration outside"):
+            convert(expr, dialect=dialect)
+
+    @pytest.mark.parametrize("name", ["mysql", "sqlite", "opensearch"])
+    def test_shifted_timestamp_compared_is_not_a_duration(self, name):
+        dialect = _DIALECTS.get(name) or OpenSearchDialect()
+        convert('created_at + duration("1h") > updated_at', dialect=dialect)
+        convert('created_at - duration("1h") - duration("1m") < updated_at', dialect=dialect)
+
+    def test_compound_duration_compared_postgres(self):
+        assert convert(
+            'duration("10s") + duration("1s") == duration("9s") + duration("2s")',
+            dialect=_DIALECTS["postgres"],
+        ) == "INTERVAL '10 SECOND' + INTERVAL '1 SECOND' = INTERVAL '9 SECOND' + INTERVAL '2 SECOND'"
+
     @pytest.mark.parametrize("name", ["mysql", "sqlite"])
     def test_bare_duration_still_written(self, name):
         # Not compared: the suite writes a duration alone as it is.

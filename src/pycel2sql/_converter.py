@@ -366,6 +366,10 @@ class Converter(Interpreter[Token, None]):
         self._top_nodes: set[int] = set()
         # Nodes (by id) that are the operand of NOT.
         self._not_operands: set[int] = set()
+        # Nodes (by id, below precedence wrappers) that are an operand of a
+        # comparison or ``in``: a condition written ``a = 1`` is
+        # parenthesized there (``exists_one()``).
+        self._relation_operands: set[int] = set()
         # Nodes (by id, below parentheses) that are the operand of a NOT that
         # is itself at the top (see _top_nodes). See
         # Dialect.any_of_subquery_needs_truth_test.
@@ -579,6 +583,9 @@ class Converter(Interpreter[Token, None]):
 
         op_name = op_node.data
         lhs = op_node.children[0]  # left operand is inside the prefix node
+        self._relation_operands.update(
+            (id(self._unwrap_precedence(lhs)), id(self._unwrap_precedence(rhs)))
+        )
 
         # Nothing precedes the operand written first when the comparison is
         # the whole condition or the whole of a parenthesized group.
@@ -611,11 +618,12 @@ class Converter(Interpreter[Token, None]):
 
         # A duration compared with anything has no value that compares by
         # length on MySQL, SQLite and OpenSearch (conformance SPEC.md,
-        # "Durations outside timestamp arithmetic").
+        # "Durations outside timestamp arithmetic"); nor has a duration plus
+        # or minus a duration, which is a duration too.
         if (
             op_name in COMPARISON_OPERATORS
             and not self._dialect.supports_duration_values()
-            and (self._is_duration_call(lhs) or self._is_duration_call(rhs))
+            and (self._is_duration_value(lhs) or self._is_duration_value(rhs))
         ):
             raise UnsupportedDialectFeatureError(
                 "a duration outside timestamp arithmetic is not supported",
@@ -1591,6 +1599,7 @@ class Converter(Interpreter[Token, None]):
                 under_not=id(tree) in self._not_operands,
                 top_not_operand=id(tree) in self._top_not_operands,
                 value=self._value_depth > 0,
+                operand=id(tree) in self._relation_operands,
             )
             return
 
@@ -2194,6 +2203,9 @@ class Converter(Interpreter[Token, None]):
                 self._w, lambda: self._visit_child(obj)
             )
             return
+        if self._is_conditional_list(obj):
+            self._write_conditional_list_size(obj)
+            return
         if self._is_native_list_column(obj) or self._is_lambda_comprehension_result(obj):
             # NULL for a NULL list, as CEL fails on size(null) (SPEC.md, "NULL
             # list columns"); so is transform() or filter() of one.
@@ -2203,6 +2215,45 @@ class Converter(Interpreter[Token, None]):
             self._write_array_length_guarded(obj)
             return
         self._write_length(obj)
+
+    def _is_conditional_list(self, tree: Branch) -> bool:
+        """``c ? a : b`` where a branch is a list. Its length is the list
+        length that is NULL for a NULL list, with no ``COALESCE(..., 0)``: the
+        branch taken may be a list column that is NULL, where CEL fails
+        (SPEC.md, "NULL list columns"). Parentheses and nested conditionals
+        are seen through (``_is_array_expression``)."""
+        node = self._unwrap(tree)
+        return (
+            isinstance(node, Tree)
+            and node.data == "expr"
+            and len(node.children) == 3
+            and self._is_array_expression(node)
+        )
+
+    def _write_conditional_list_size(self, tree: Branch) -> None:
+        """``size(c ? a : b)`` of lists is ``CASE c WHEN TRUE THEN size(a)
+        WHEN FALSE THEN size(b) END``: each branch takes the length its own
+        form needs. One length of the whole CASE does not serve: PostgreSQL's
+        CARDINALITY counts every scalar of a list of lists, and on MySQL an
+        empty map() or filter() is NULL through JSON_ARRAYAGG, where its size
+        is 0. NULL where ``c`` is, as the conditional is (conformance SPEC.md,
+        "Conditionals"); a branch that is a NULL list column is NULL by
+        ``size()``'s own rule ("NULL list columns")."""
+        node = self._unwrap(tree)
+        assert isinstance(node, Tree)
+        cond, when_true, when_false = node.children
+        self._value_depth += 1
+        try:
+            self._case_conditions.add(id(self._unwrap(cond)))
+            self._w.write("CASE ")
+            self._visit_predicate(cond)
+            self._w.write(" WHEN TRUE THEN ")
+            self._visit_size_func(when_true)
+            self._w.write(" WHEN FALSE THEN ")
+            self._visit_size_func(when_false)
+            self._w.write(" END")
+        finally:
+            self._value_depth -= 1
 
     def _write_array_length_guarded(self, tree: Branch) -> None:
         """The length of a list. Of ``map()`` or ``filter()`` (written as a
@@ -2260,6 +2311,9 @@ class Converter(Interpreter[Token, None]):
             self._dialect.write_split_length(
                 self._w, lambda: self._visit_child(arg)
             )
+            return
+        if self._is_conditional_list(arg):
+            self._write_conditional_list_size(arg)
             return
         if self._is_native_list_column(arg) or self._is_lambda_comprehension_result(arg):
             # NULL for a NULL list, as CEL fails on size(null) (SPEC.md, "NULL
@@ -2996,8 +3050,10 @@ class Converter(Interpreter[Token, None]):
 
     def _is_int_expression(self, tree: Branch) -> bool:
         """True if the expression is known to be an integer: an int or uint
-        literal, ``int(x)``, a column declared with an integer type, a
-        negation of one, or ``*``, ``/``, ``%``, ``+`` or ``-`` of two."""
+        literal, ``int(x)``, ``size(x)`` or ``x.size()``, a timestamp
+        accessor (``x.getSeconds()``), a column declared with an integer
+        type, a negation of one, or ``*``, ``/``, ``%``, ``+`` or ``-`` of
+        two."""
         node = self._unwrap(tree)
         if not isinstance(node, Tree):
             return False
@@ -3006,7 +3062,13 @@ class Converter(Interpreter[Token, None]):
             token = children[0] if children else None
             return isinstance(token, Token) and (_is_int_token(token) or _is_uint_token(token))
         if data == "ident_arg":
-            return bool(children) and str(children[0]) in ("int", "uint")
+            return bool(children) and str(children[0]) in ("int", "uint", "size")
+        if data == "member_dot_arg" and len(children) > 1:
+            method = str(children[1])
+            return method == "size" or method in self._ACCESSOR_PARTS
+        if data == "expr" and len(children) == 3:
+            # c ? a : b with two int results.
+            return self._is_int_expression(children[1]) and self._is_int_expression(children[2])
         if data == "unary" and len(children) == 2:
             head = children[0]
             return (
@@ -3361,6 +3423,7 @@ class Converter(Interpreter[Token, None]):
         under_not: bool = False,
         top_not_operand: bool = False,
         value: bool = False,
+        operand: bool = False,
     ) -> None:
         """Handle comprehension macros: all, exists, exists_one, map, filter.
 
@@ -3369,7 +3432,9 @@ class Converter(Interpreter[Token, None]):
         is True for a condition at the top (see ``_top_nodes``),
         ``under_not`` for the operand of ``NOT``, ``top_not_operand`` for the
         operand of a ``NOT`` at the top (see ``_top_not_operands``), and
-        ``value`` where the comprehension is a value (see ``_value_depth``).
+        ``value`` where the comprehension is a value (see ``_value_depth``),
+        and ``operand`` where it is an operand of a comparison or ``in`` (see
+        ``_relation_operands``).
         """
         if self._comprehension_depth >= MAX_COMPREHENSION_DEPTH:
             raise MaxComprehensionDepthExceededError(
@@ -3404,7 +3469,7 @@ class Converter(Interpreter[Token, None]):
             self._comprehension_depth += 1
             try:
                 self._write_lambda_comprehension(
-                    source, macro_name, args, top=top, under_not=under_not
+                    source, macro_name, args, top=top, under_not=under_not, operand=operand
                 )
             finally:
                 self._comprehension_depth -= 1
@@ -3427,7 +3492,9 @@ class Converter(Interpreter[Token, None]):
                     source, args, top=top, under_not=under_not, top_not_operand=top_not_operand
                 )
             elif macro_name == "exists_one":
-                self._visit_comp_exists_one(source, args, top=top, under_not=under_not)
+                self._visit_comp_exists_one(
+                    source, args, top=top, under_not=under_not, operand=operand
+                )
             elif macro_name == "map":
                 if len(args) == 3:
                     self._visit_comp_map_filter(source, args)
@@ -3450,6 +3517,7 @@ class Converter(Interpreter[Token, None]):
         *,
         top: bool,
         under_not: bool,
+        operand: bool = False,
     ) -> None:
         """A comprehension as a higher-order function (conformance SPEC.md,
         "Comprehensions on Spark").
@@ -3486,16 +3554,31 @@ class Converter(Interpreter[Token, None]):
             else:
                 self._visit_child(source)
 
-        def call(func: str, write_lst: Callable[[], None], write_body: Callable[[], None]) -> None:
+        def call(
+            func: str,
+            write_lst: Callable[[], None],
+            write_body: Callable[[], None],
+            *,
+            below_exists: bool = False,
+        ) -> None:
             # The list is written before the variable is bound: it is read
-            # in the scope around the lambda.
+            # in the scope around the lambda, where neither this variable nor
+            # (for an exists() away from the top) its <=> rule applies:
+            # ![null].map(x, x == e).exists(x, !x) keeps x = e in transform().
+            # In the body the variable shadows an outer exists() variable of
+            # the same name, and is one itself only with ``below_exists``.
             self._w.write(f"{func}(")
             write_lst()
             self._w.write(f", {iter_var} -> ")
             self._bind_iter_var(iter_var, source, body)
+            saved = self._below_exists_vars
+            self._below_exists_vars = [v for v in saved if v != iter_var]
+            if below_exists:
+                self._below_exists_vars.append(iter_var)
             try:
                 write_body()
             finally:
+                self._below_exists_vars = saved
                 self._unbind_iter_var(iter_var)
             self._w.write(")")
 
@@ -3503,14 +3586,7 @@ class Converter(Interpreter[Token, None]):
             return lambda: self._visit_condition(args[1], top=at_top)
 
         if macro_name == "exists":
-            if top:
-                call("exists", write_list, predicate(top))
-            else:
-                self._below_exists_vars.append(iter_var)
-                try:
-                    call("exists", write_list, predicate(top))
-                finally:
-                    self._below_exists_vars.pop()
+            call("exists", write_list, predicate(top), below_exists=not top)
         elif macro_name == "all":
             call("forall", write_list, predicate(False))
         elif macro_name == "filter":
@@ -3526,7 +3602,11 @@ class Converter(Interpreter[Token, None]):
                 self._reads_field_of(iter_var, [args[1]])
                 and self._json_array_source(source) is not None
             )
-            parens = under_not
+            # ``array_size(...) = 1`` is parenthesized as the operand of NOT
+            # or of a comparison: ``active = (array_size(...) = 1)``, not
+            # ``active = array_size(...) = 1``, which compares a boolean with
+            # an integer.
+            parens = under_not or (operand and not objects)
             if parens:
                 self._w.write("(")
             if objects:
@@ -4064,7 +4144,13 @@ class Converter(Interpreter[Token, None]):
             self._w.write(")")
 
     def _visit_comp_exists_one(
-        self, source: Branch, args: list[Branch], *, top: bool = False, under_not: bool = False
+        self,
+        source: Branch,
+        args: list[Branch],
+        *,
+        top: bool = False,
+        under_not: bool = False,
+        operand: bool = False,
     ) -> None:
         """exists_one(x, pred) -> (SELECT COUNT(*) FROM UNNEST(src) AS x WHERE pred) = 1.
 
@@ -4083,7 +4169,12 @@ class Converter(Interpreter[Token, None]):
             self._reads_field_of(iter_var, [pred]) and self._json_array_source(source) is not None
         )
         guard = None if top else self._null_list_guard(source)
-        parens = under_not and guard is not None
+        # ``(SELECT COUNT(*) ...) = 1`` is parenthesized as the operand of a
+        # comparison: ``active = (... = 1)``, not ``active = ... = 1``. The
+        # guard's CASE ... END is one term already.
+        parens = (under_not and guard is not None) or (
+            operand and guard is None and not objects
+        )
         if parens:
             self._w.write("(")
         if guard is not None:
@@ -4611,14 +4702,11 @@ class Converter(Interpreter[Token, None]):
         """Check if a tree produces an array result.
 
         Detects: schema array fields, list literals, split(), filter(), map(),
-        empty typed arrays, and similar array-producing expressions.
+        empty typed arrays, and similar array-producing expressions;
+        parentheses ignored. A conditional ``c ? a : b`` is one where a
+        branch is, nested conditionals included; each branch is read once.
         """
-        node = tree
-        while isinstance(node, Tree) and node.data in (
-            "expr", "conditionalor", "conditionaland", "relation",
-            "addition", "multiplication", "unary", "member", "primary",
-        ) and len(node.children) == 1:
-            node = node.children[0]
+        node = self._unwrap(tree)
 
         if not isinstance(node, Tree):
             return False
@@ -4626,6 +4714,11 @@ class Converter(Interpreter[Token, None]):
         # List literal
         if node.data == "list_lit":
             return True
+
+        if node.data == "expr" and len(node.children) == 3:
+            return self._is_array_expression(node.children[1]) or self._is_array_expression(
+                node.children[2]
+            )
 
         # A concatenation of lists: [1] + [2] + [3] nests as ([1] + [2]) + [3]
         if node.data == "addition" and len(node.children) == 2:
@@ -4744,6 +4837,25 @@ class Converter(Interpreter[Token, None]):
             and bool(node.children)
             and str(node.children[0]) == "duration"
         )
+
+    def _is_duration_value(self, tree: Branch) -> bool:
+        """A duration as a value: ``duration(s)``, or a duration plus or
+        minus a duration (``duration("10s") + duration("1s")``), parentheses
+        ignored. A timestamp shifted by a duration is not one. Each node is
+        read once."""
+        node = self._unwrap(tree)
+        if not isinstance(node, Tree):
+            return False
+        if node.data == "addition" and len(node.children) == 2:
+            op_node, rhs = node.children
+            return (
+                isinstance(op_node, Tree)
+                and op_node.data in ("addition_add", "addition_sub")
+                and bool(op_node.children)
+                and self._is_duration_value(op_node.children[0])
+                and self._is_duration_value(rhs)
+            )
+        return self._is_duration_call(node)
 
     def _write_temporal_arithmetic(self, op: str, value: Branch, duration: Branch) -> None:
         """``value <op> duration``, where ``value`` is a timestamp, date,
