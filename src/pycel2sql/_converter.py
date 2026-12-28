@@ -2209,16 +2209,21 @@ class Converter(Interpreter[Token, None]):
         subquery) over a list that may be NULL it is guarded ``CASE WHEN L IS
         NOT NULL THEN <length> END``: the subquery over a NULL list is an
         empty list, where CEL fails (conformance SPEC.md, "NULL list
-        columns")."""
+        columns"). A chain of them, ``L.filter(...).map(...)``, is guarded on
+        the list it starts from."""
         guard = None
         node = self._unwrap_precedence(tree)
-        if (
+        source: Branch | None = None
+        while (
             isinstance(node, Tree)
             and node.data == "member_dot_arg"
             and len(node.children) > 1
             and str(node.children[1]) in ("map", "filter")
         ):
-            guard = self._null_list_guard(node.children[0])
+            source = node.children[0]
+            node = self._unwrap_precedence(source)
+        if source is not None:
+            guard = self._null_list_guard(source)
         if guard is not None:
             self._w.write("CASE WHEN ")
             guard()

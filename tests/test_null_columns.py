@@ -179,6 +179,44 @@ class TestNullListColumns:
         # A list literal is never NULL: no guard.
         assert _t('size([1, 2].filter(x, x > 1))', PG).startswith("COALESCE(ARRAY_LENGTH(")
 
+    @pytest.mark.parametrize(
+        ("dialect", "want"),
+        [
+            (
+                PG,
+                "CASE WHEN t.arr IS NOT NULL THEN COALESCE(ARRAY_LENGTH(ARRAY(SELECT y FROM"
+                " UNNEST(ARRAY(SELECT x FROM UNNEST(t.arr) AS x WHERE x IS DISTINCT FROM"
+                " 'a')) AS y), 1), 0) END = 0",
+            ),
+            (
+                DU,
+                "CASE WHEN t.arr IS NOT NULL THEN COALESCE(array_length(ARRAY(SELECT y FROM"
+                " UNNEST(ARRAY(SELECT x FROM UNNEST(t.arr) AS _t(x) WHERE x IS DISTINCT FROM"
+                " 'a')) AS _t(y))), 0) END = 0",
+            ),
+        ],
+    )
+    def test_size_of_a_chain_is_guarded_on_its_source(self, dialect, want: str) -> None:
+        # map() of filter() of a list that may be NULL: the guard tests the
+        # list the chain starts from.
+        assert _t('size(t.arr.filter(x, x != "a").map(y, y)) == 0', dialect) == want
+        assert _t('t.arr.filter(x, x != "a").map(y, y).size() == 0', dialect) == want
+
+    @pytest.mark.parametrize("dialect", [MY, SQ])
+    def test_size_of_a_chain_is_guarded_json_text(self, dialect) -> None:
+        sql = _t('size(t.arr.map(x, x).filter(y, y != "a").map(z, z)) == 0', dialect)
+        assert sql.startswith("CASE WHEN t.arr IS NOT NULL THEN COALESCE(")
+        assert sql.endswith(" END = 0")
+
+    @pytest.mark.parametrize("dialect", [BQ, SP])
+    def test_size_of_a_chain_unguarded(self, dialect) -> None:
+        assert "CASE" not in _t('size(t.arr.filter(x, x != "a").map(y, y)) == 0', dialect)
+
+    def test_size_of_a_chain_over_a_literal_unguarded(self) -> None:
+        assert _t('size([1, 2].filter(x, x > 1).map(y, y)) == 0', PG).startswith(
+            "COALESCE(ARRAY_LENGTH("
+        )
+
     def test_all_of_a_field_is_guarded_at_the_top(self) -> None:
         assert _t('t.arr.all(x, x.startsWith("a"))', DU) == (
             "CASE WHEN t.arr IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM UNNEST(t.arr) AS _t(x)"
