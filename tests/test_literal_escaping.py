@@ -568,6 +568,27 @@ class TestDurationParsing:
         ):
             convert(expr, dialect=dialect)
 
+    # A long chain of shifts is read without exponential work: each prefix of
+    # the chain was asked whether it is a timestamp and then for its shifts,
+    # 2^n calls of _timestamp_shifts for n shifts (98,303 for 16).
+    @pytest.mark.parametrize("name", ["postgres", "sqlite", "bigquery"])
+    def test_long_shift_chain_is_not_exponential(self, name, monkeypatch):
+        from pycel2sql._converter import Converter
+
+        calls = 0
+        original = Converter._timestamp_shifts
+
+        def counting(self, tree):
+            nonlocal calls
+            calls += 1
+            return original(self, tree)
+
+        monkeypatch.setattr(Converter, "_timestamp_shifts", counting)
+        expr = "created_at" + ' - duration("1h")' * 50 + " > updated_at"
+        convert(expr, dialect=_DIALECTS[name], max_depth=1000)
+        # About 1,300 calls for 50 shifts; 2^50 before.
+        assert calls < 10_000
+
     @pytest.mark.parametrize("name", ["mysql", "sqlite"])
     def test_bare_duration_still_written(self, name):
         # Not compared: the suite writes a duration alone as it is.

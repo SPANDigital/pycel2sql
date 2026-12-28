@@ -4863,11 +4863,20 @@ class Converter(Interpreter[Token, None]):
             isinstance(duration, (Tree, Token))
             and self._is_duration_expression(duration)
             and not self._is_timestamp_expression(duration)
-            and self._is_timestamp_expression(value)
         ):
             return tree, []
+        # ``value`` is read once. An addition is a timestamp exactly when it
+        # has shifts (``_is_timestamp_expression``): asking that and then for
+        # its shifts made a chain of n shifts take 2^n calls.
         base, shifts = self._timestamp_shifts(value)
-        return base, [*shifts, (op, duration)]
+        if shifts:
+            return base, [*shifts, (op, duration)]
+        value_node = self._unwrap(value)
+        if isinstance(value_node, Tree) and value_node.data == "addition":
+            return tree, []
+        if not self._is_timestamp_expression(value):
+            return tree, []
+        return value, [(op, duration)]
 
     def _write_julian_day_operand(self, tree: Branch) -> None:
         """An operand of a comparison of two timestamps on SQLite, through
