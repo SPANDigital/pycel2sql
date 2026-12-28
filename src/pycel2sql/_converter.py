@@ -97,6 +97,19 @@ _MIRRORED_RELATIONS = {
 }
 
 
+def _edges_to(tree: Branch, target: Branch) -> int:
+    """The number of edges from ``tree`` down to its descendant ``target``
+    (the same object), or 0 if ``target`` is not below it."""
+    stack: list[tuple[Branch, int]] = [(tree, 0)]
+    while stack:
+        node, edges = stack.pop()
+        if node is target:
+            return edges
+        if isinstance(node, Tree):
+            stack.extend((child, edges + 1) for child in node.children)
+    return 0
+
+
 def _unsupported_comprehension(dialect: Dialect, what: str) -> UnsupportedDialectFeatureError:
     return UnsupportedDialectFeatureError(
         "this comprehension is not supported by this dialect",
@@ -2128,9 +2141,9 @@ class Converter(Interpreter[Token, None]):
                 self._w, lambda: self._visit_child(obj)
             )
             return
-        if self._is_native_list_column(obj):
+        if self._is_native_list_column(obj) or self._is_lambda_comprehension_result(obj):
             # NULL for a NULL list, as CEL fails on size(null) (SPEC.md, "NULL
-            # list columns").
+            # list columns"); so is transform() or filter() of one.
             self._dialect.write_list_column_length(self._w, lambda: self._visit_child(obj))
             return
         if self._is_array_expression(obj):
@@ -2168,9 +2181,9 @@ class Converter(Interpreter[Token, None]):
                 self._w, lambda: self._visit_child(arg)
             )
             return
-        if self._is_native_list_column(arg):
+        if self._is_native_list_column(arg) or self._is_lambda_comprehension_result(arg):
             # NULL for a NULL list, as CEL fails on size(null) (SPEC.md, "NULL
-            # list columns").
+            # list columns"); so is transform() or filter() of one.
             self._dialect.write_list_column_length(self._w, lambda: self._visit_child(arg))
             return
         if self._is_array_expression(arg):
@@ -2913,6 +2926,18 @@ class Converter(Interpreter[Token, None]):
                     lambda: self._visit_child(args[0]),
                     digits,
                 )
+            elif self._is_timestamp_expression(args[0]):
+                # timestamp(x) of a timestamp is x alone: a cast is not the
+                # identity everywhere (MySQL's DATETIME rounds the fraction,
+                # SQLite's datetime() drops it; conformance SPEC.md,
+                # "Timestamp literals").
+                node = self._unwrap(args[0])
+                parens = isinstance(node, Tree) and node.data == "addition"
+                if parens:
+                    self._w.write("(")
+                self._visit_child(args[0])
+                if parens:
+                    self._w.write(")")
             else:
                 self._dialect.write_timestamp_cast(
                     self._w, lambda: self._visit_child(args[0])
@@ -3165,7 +3190,9 @@ class Converter(Interpreter[Token, None]):
         ``<decimal><unit>`` terms (``ns``, ``us``/``µs``, ``ms``, ``s``, ``m``,
         ``h``), or a bare ``0``. The whole string must parse. The result uses
         the largest unit that represents the duration exactly; a duration that
-        is not a whole number of nanoseconds is rejected.
+        is not a whole number of nanoseconds is rejected, and one that is not
+        a whole number of ``Dialect.duration_resolution_ns`` is refused with
+        ``UnsupportedDialectFeatureError``.
         """
         invalid = InvalidDurationError(
             "invalid duration value",
@@ -3186,6 +3213,16 @@ class Converter(Interpreter[Token, None]):
         if total.denominator != 1:
             raise invalid
         total_ns = -total.numerator if negative else total.numerator
+        resolution = self._dialect.duration_resolution_ns()
+        if total_ns % resolution != 0:
+            # INTERVAL 1 NANOSECOND adds nothing where the engine keeps
+            # microseconds, and SQLite computes to the millisecond
+            # (conformance SPEC.md, "Durations finer than a dialect keeps").
+            raise UnsupportedDialectFeatureError(
+                "duration finer than this dialect keeps is not supported",
+                f"duration {duration_str!r} is not a whole number of "
+                f"{resolution} nanoseconds, the finest {type(self._dialect).__name__} keeps",
+            )
 
         # Find the largest unit that represents the duration exactly
         for ns_per_unit, unit in _DURATION_SQL_UNITS:
@@ -3245,6 +3282,15 @@ class Converter(Interpreter[Token, None]):
             return
         if negated:
             raise _unsupported_comprehension(self._dialect, "a negated exists()")
+        if self._dialect.comprehensions_as_lambdas():
+            self._comprehension_depth += 1
+            try:
+                self._write_lambda_comprehension(
+                    source, macro_name, args, top=top, under_not=under_not
+                )
+            finally:
+                self._comprehension_depth -= 1
+            return
 
         if macro_name in ("exists_one", "map", "filter") and (
             not self._dialect.supports_subquery_expressions()
@@ -3275,6 +3321,122 @@ class Converter(Interpreter[Token, None]):
                 raise UnsupportedExpressionError(f"unsupported comprehension: {macro_name}")
         finally:
             self._comprehension_depth -= 1
+
+    # ---- Comprehensions as higher-order functions (Dialect.comprehensions_as_lambdas) ----
+
+    def _write_lambda_comprehension(
+        self,
+        source: Branch,
+        macro_name: str,
+        args: list[Branch],
+        *,
+        top: bool,
+        under_not: bool,
+    ) -> None:
+        """A comprehension as a higher-order function (conformance SPEC.md,
+        "Comprehensions on Spark").
+
+        ``exists()`` is ``exists(L, x -> p)``, with ``p`` at the top only
+        where the ``exists()`` is: away from the top a NULL predicate on an
+        element makes it NULL, so ``x == v`` is ``x <=> v`` there.
+        ``all()`` is ``forall(L, x -> p)``, ``p`` never at the top. Both are
+        NULL for a NULL list, so neither takes a list guard. ``exists_one()``
+        is ``size(filter(L, x -> p)) = 1``, guarded away from the top, since
+        ``size()`` of a NULL array is -1 without ANSI mode; over a list of
+        objects whose predicate reads a field of the element it is ``CASE
+        WHEN forall(L, x -> (p) IS NOT NULL) THEN ... END`` wherever it is.
+        ``map()`` is ``transform(L, x -> e)`` (``transform(filter(L, x -> p),
+        x -> e)`` with a filter) and ``filter()`` is ``filter(L, x -> p)``.
+        """
+        if macro_name == "map":
+            if len(args) not in (2, 3):
+                raise InvalidArgumentsError("map() requires 2 or 3 arguments")
+        elif macro_name in ("all", "exists", "exists_one", "filter"):
+            if len(args) != 2:
+                raise InvalidArgumentsError(f"{macro_name}() requires exactly 2 arguments")
+        else:
+            raise UnsupportedExpressionError(f"unsupported comprehension: {macro_name}")
+        iter_var = self._get_ident_name(args[0])
+        body = args[1:]
+
+        def write_list() -> None:
+            json_source = self._json_array_source(source)
+            if json_source is not None:
+                write_array = json_source[0]
+                self._dialect.write_json_array_as_list(self._w, lambda: write_array(True))
+            else:
+                self._visit_child(source)
+
+        def call(func: str, write_lst: Callable[[], None], write_body: Callable[[], None]) -> None:
+            # The list is written before the variable is bound: it is read
+            # in the scope around the lambda.
+            self._w.write(f"{func}(")
+            write_lst()
+            self._w.write(f", {iter_var} -> ")
+            self._bind_iter_var(iter_var, source, body)
+            try:
+                write_body()
+            finally:
+                self._unbind_iter_var(iter_var)
+            self._w.write(")")
+
+        def predicate(at_top: bool) -> Callable[[], None]:
+            return lambda: self._visit_condition(args[1], top=at_top)
+
+        if macro_name == "exists":
+            call("exists", write_list, predicate(top))
+        elif macro_name == "all":
+            call("forall", write_list, predicate(False))
+        elif macro_name == "filter":
+            call("filter", write_list, predicate(True))
+        elif macro_name == "map":
+            write_src = write_list
+            if len(args) == 3:
+                def write_src() -> None:
+                    call("filter", write_list, predicate(True))
+            call("transform", write_src, lambda: self._visit_child(args[-1]))
+        else:
+            objects = (
+                self._reads_field_of(iter_var, [args[1]])
+                and self._json_array_source(source) is not None
+            )
+            guard = None if top or objects else self._null_list_guard(source)
+            parens = under_not and (objects or guard is not None)
+            if parens:
+                self._w.write("(")
+            if objects:
+                def all_decided() -> None:
+                    self._w.write("(")
+                    self._visit_predicate(args[1])
+                    self._w.write(") IS NOT NULL")
+
+                self._w.write("CASE WHEN ")
+                call("forall", write_list, all_decided)
+                self._w.write(" THEN ")
+            elif guard is not None:
+                self._w.write("CASE WHEN ")
+                guard()
+                self._w.write(" THEN ")
+            self._w.write("size(")
+            call("filter", write_list, predicate(True))
+            self._w.write(") = 1")
+            if objects or guard is not None:
+                self._w.write(" END")
+            if parens:
+                self._w.write(")")
+
+    def _is_lambda_comprehension_result(self, tree: Branch) -> bool:
+        """Whether ``tree`` is ``map()`` or ``filter()`` written as a
+        higher-order function, whose ``size()`` is the bare array size."""
+        if not self._dialect.comprehensions_as_lambdas():
+            return False
+        node = self._unwrap_precedence(tree)
+        return (
+            isinstance(node, Tree)
+            and node.data == "member_dot_arg"
+            and len(node.children) > 1
+            and str(node.children[1]) in ("map", "filter")
+        )
 
     # ---- exists() without a subquery (Dialect.exists_as_field_predicate) ----
 
@@ -4568,34 +4730,63 @@ class Converter(Interpreter[Token, None]):
         any other expression), and the
         modifiers of the durations added to or subtracted from it
         (conformance SPEC.md, "Timestamp comparisons on SQLite")."""
-        base, shifts = self._timestamp_shifts(tree)
-        node = self._unwrap(base)
-        value: Branch = base
+        shifts: list[tuple[str, Branch]] = []
+        value: Branch = tree
         digits: int | None = None
-        if (
-            isinstance(node, Tree)
-            and node.data == "ident_arg"
-            and str(node.children[0]) == "timestamp"
-        ):
-            # timestamp(x) is julianday(x), the literal or other string as it
-            # is: julianday(datetime(x)) would drop a fraction of a second.
-            args = _children(node.children[1] if len(node.children) > 1 else None)
-            if len(args) == 1:
-                digits = self._timestamp_literal_fraction_digits(args[0])
+        steps = 0
+
+        def step(into: Branch) -> None:
+            # Stepping from value into a node below it, through a move or an
+            # identity cast, counts the levels visiting would, under the
+            # same limits.
+            nonlocal steps
+            levels = max(_edges_to(value, into) - 1, 1)
+            steps += levels
+            self._depth += levels
+            self._check_limits()
+
+        try:
+            while True:
+                base, inner = self._timestamp_shifts(value)
+                if inner:
+                    step(base)
+                shifts = [*inner, *shifts]
+                value = base
+                node = self._unwrap(base)
+                if not (
+                    isinstance(node, Tree)
+                    and node.data == "ident_arg"
+                    and str(node.children[0]) == "timestamp"
+                ):
+                    break
+                args = _children(node.children[1] if len(node.children) > 1 else None)
+                if len(args) != 1:
+                    break
+                # timestamp(x) is julianday(x), the literal or other string as
+                # it is: julianday(datetime(x)) would drop a fraction of a
+                # second. timestamp(x) of a timestamp is x, so the moves
+                # around and inside it are collected together:
+                # timestamp(created_at + d) is julianday(created_at, m).
+                step(args[0])
                 value = args[0]
+                if not self._is_timestamp_expression(value):
+                    digits = self._timestamp_literal_fraction_digits(value)
+                    break
 
-        def write_value() -> None:
-            self._visit_child(value)
+            def write_value() -> None:
+                self._visit_child(value)
 
-        def shift_writer(duration: Branch) -> Callable[[], None]:
-            return lambda: self._visit_child(duration)
+            def shift_writer(duration: Branch) -> Callable[[], None]:
+                return lambda: self._visit_child(duration)
 
-        self._dialect.write_timestamp_comparison_operand(
-            self._w,
-            write_value,
-            [(op, shift_writer(duration)) for op, duration in shifts],
-            digits,
-        )
+            self._dialect.write_timestamp_comparison_operand(
+                self._w,
+                write_value,
+                [(op, shift_writer(duration)) for op, duration in shifts],
+                digits,
+            )
+        finally:
+            self._depth -= steps
 
     def _is_timestamp_or_duration_context(self, lhs: Branch, rhs: Branch) -> bool:
         """Detect if this is a timestamp/duration arithmetic context.

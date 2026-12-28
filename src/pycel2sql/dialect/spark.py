@@ -4,7 +4,9 @@ Ported from cel2sql Go (PR #117) and cel2sql4j (PR #10). Spark runs on the JVM
 and uses ``java.util.regex.Pattern``, so the regex translator is mostly a
 passthrough. Spark has no separate JSONB type — JSON fields are accessed via
 ``get_json_object``; arrays use the native ``ARRAY<T>`` type with
-``array_contains`` / ``size`` / ``EXPLODE``.
+``array_contains`` / ``size``, and a comprehension is a higher-order function
+(``exists``, ``forall``, ``filter``, ``transform``; see
+``comprehensions_as_lambdas``).
 
 Spark indexing is storage-layer-specific (Delta Z-order vs Iceberg sort vs
 plain Parquet) and not portable as a single set of SQL recommendations. For
@@ -610,6 +612,10 @@ class SparkDialect(Dialect):
 
     # --- Comprehensions ---
 
+    # The subquery hooks below (write_unnest, write_json_array_comprehension_
+    # source, write_array_subquery_*) are not reached: comprehensions_as_lambdas
+    # is True.
+
     def write_unnest(self, w: StringIO, write_source: WriteFunc) -> None:
         w.write("EXPLODE(")
         write_source()
@@ -629,6 +635,19 @@ class SparkDialect(Dialect):
         # nothing.
         self.write_json_array_elements(w, is_jsonb, True, lambda: write_array(True))
         w.write(f" AS {iter_var}")
+
+    def comprehensions_as_lambdas(self) -> bool:
+        # A subquery over EXPLODE does not run: AS x names the table, not its
+        # column, and the subquery cannot see a column of the outer row
+        # (conformance SPEC.md, "Comprehensions on Spark").
+        return True
+
+    def write_json_array_as_list(self, w: StringIO, write_array: WriteFunc) -> None:
+        # An element that is an object comes out of ARRAY<STRING> as its JSON
+        # text, which get_json_object reads.
+        w.write("from_json(")
+        write_array()
+        w.write(", 'ARRAY<STRING>')")
 
     def write_array_subquery_open(self, w: StringIO) -> None:
         # Spark has no ARRAY(SELECT ...) constructor; collect_list() is the

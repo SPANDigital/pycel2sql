@@ -390,6 +390,11 @@ class SQLiteDialect(Dialect):
 
     # --- Timestamps ---
 
+    def duration_resolution_ns(self) -> int:
+        # SQLite computes a time to the millisecond: '+0.0015 seconds' adds
+        # 2 milliseconds.
+        return 1_000_000
+
     def write_duration(self, w: StringIO, value: int, unit: str) -> None:
         # SQLite has no interval type: a duration is a datetime() modifier
         # string that opens with an explicit sign, such as '+1 hours'.
@@ -498,9 +503,22 @@ class SQLiteDialect(Dialect):
         write_dur: WriteFunc,
     ) -> None:
         # x + modifier is date(x, m) for a date, time(x, m) for a time and
-        # datetime(x, m) otherwise; x - modifier takes the negated modifier.
+        # datetime(x, m) for a datetime; x - modifier takes the negated
+        # modifier. A timestamp is strftime('%Y-%m-%d %H:%M:%f', x, m)
+        # whatever x and m are, one call per move: datetime() drops the
+        # fraction x holds as well as one m adds (conformance SPEC.md,
+        # "Durations", "Outside a comparison on SQLite"). In a comparison of
+        # two timestamps each side is julianday(x, m) instead
+        # (write_timestamp_comparison_operand).
+        if kind == "timestamp":
+            w.write(_FRACTIONAL_OPEN)
+            write_value()
+            w.write(", ")
+            self._write_modifier(w, op, write_dur)
+            w.write(")")
+            return
         # datetime() drops a fraction of a second, so arithmetic on a
-        # timestamp written in the fractional form, or by a duration with a
+        # datetime written in the fractional form, or by a duration with a
         # fraction of a second, takes that form (see _keep_fraction).
         open_pos = w.tell()
         function = _MODIFIER_FUNCTIONS.get(kind, "datetime")

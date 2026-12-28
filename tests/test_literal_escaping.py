@@ -8,7 +8,7 @@ Spark 4.0.
 import pytest
 
 from pycel2sql import convert, convert_parameterized
-from pycel2sql._errors import InvalidDurationError
+from pycel2sql._errors import InvalidDurationError, UnsupportedDialectFeatureError
 from pycel2sql.dialect.bigquery import BigQueryDialect
 from pycel2sql.dialect.duckdb import DuckDBDialect
 from pycel2sql.dialect.mysql import MySQLDialect
@@ -395,7 +395,7 @@ class TestDurationParsing:
             ("1500ms", "INTERVAL 1500000 MICROSECOND"),
             ("2us", "INTERVAL 2 MICROSECOND"),
             ("2µs", "INTERVAL 2 MICROSECOND"),
-            ("5ns", "INTERVAL 5 NANOSECOND"),
+            ("5000ns", "INTERVAL 5 MICROSECOND"),
             ("0s", "INTERVAL 0 HOUR"),
             ("0", "INTERVAL 0 HOUR"),
             ("+1h", "INTERVAL 1 HOUR"),
@@ -467,8 +467,8 @@ class TestDurationParsing:
             ("100ms", "'+0.1 seconds'"),
             ("1500ms", "'+1.5 seconds'"),
             ("1ms", "'+0.001 seconds'"),
-            ("2us", "'+0.000002 seconds'"),
-            ("-250us", "'-0.00025 seconds'"),
+            ("-250ms", "'-0.25 seconds'"),
+            ("2000us", "'+0.002 seconds'"),
         ],
     )
     def test_sqlite_under_a_second(self, text, modifier):
@@ -478,3 +478,29 @@ class TestDurationParsing:
         assert convert(expr, dialect=_DIALECTS["sqlite"]) == (
             f"julianday(created_at, {modifier}) < julianday(other_at)"
         )
+
+    # Durations finer than a dialect keeps (conformance SPEC.md): finer than
+    # a microsecond on every dialect, and than a millisecond on SQLite.
+    @pytest.mark.parametrize("name", sorted(_DIALECTS))
+    @pytest.mark.parametrize("text", ["1ns", "1500ns", "-1ns", "1.001us"])
+    def test_finer_than_a_microsecond(self, name, text):
+        expr = f'created_at + duration("{text}") < other_at'
+        with pytest.raises(UnsupportedDialectFeatureError, match="finer than"):
+            convert(expr, dialect=_DIALECTS[name])
+
+    @pytest.mark.parametrize(
+        "expr",
+        [
+            'created_at + duration("1500us") < other_at',
+            '(created_at - duration("2us")).getMilliseconds() == 0',
+            'duration("1001us") == duration("1001us")',
+        ],
+    )
+    def test_sqlite_finer_than_a_millisecond(self, expr):
+        with pytest.raises(UnsupportedDialectFeatureError, match="finer than"):
+            convert(expr, dialect=_DIALECTS["sqlite"])
+
+    def test_microseconds_off_sqlite(self):
+        assert convert(
+            'created_at + duration("1500us") < other_at', dialect=_DIALECTS["postgres"]
+        ) == "created_at + INTERVAL '1500 MICROSECOND' < other_at"

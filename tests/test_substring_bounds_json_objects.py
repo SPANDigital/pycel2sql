@@ -121,8 +121,8 @@ class TestJsonObjectElements:
     def test_spark_elements_stay_strings(self):
         # An object comes out of ARRAY<STRING> as its JSON text.
         assert _convert("t.items.exists(i, has(i.sku.code))", SP) == (
-            "EXISTS (SELECT 1 FROM EXPLODE(from_json(t.items, 'ARRAY<STRING>')) AS i"
-            " WHERE array_contains(json_object_keys(get_json_object(i, '$.sku')), 'code'))"
+            "exists(from_json(t.items, 'ARRAY<STRING>'), i ->"
+            " array_contains(json_object_keys(get_json_object(i, '$.sku')), 'code'))"
         )
 
     def test_iteration_variable_scope_ends(self):

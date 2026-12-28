@@ -231,20 +231,24 @@ class MySQLDialect(Dialect):
         w.write(")")
 
     def write_timestamp_cast(self, w: StringIO, write_expr: WriteFunc) -> None:
+        # CAST(x AS DATETIME) is DATETIME(0), which rounds a fraction in x
+        # away; DATETIME(6) keeps it and still equals a whole second stored
+        # (conformance SPEC.md, "Timestamp literals").
         w.write("CAST(")
         write_expr()
-        w.write(" AS DATETIME)")
+        w.write(" AS DATETIME(6))")
 
     def write_timestamp_literal_cast(
         self, w: StringIO, write_expr: WriteFunc, fraction_digits: int
     ) -> None:
-        # CAST(s AS DATETIME) is DATETIME(0), which rounds a fraction away.
+        # A literal of a whole second is CAST(s AS DATETIME); one with a
+        # fraction DATETIME(6), as any other string is.
         if fraction_digits == 0:
-            self.write_timestamp_cast(w, write_expr)
+            w.write("CAST(")
+            write_expr()
+            w.write(" AS DATETIME)")
             return
-        w.write("CAST(")
-        write_expr()
-        w.write(" AS DATETIME(6))")
+        self.write_timestamp_cast(w, write_expr)
 
     # --- Arrays ---
 

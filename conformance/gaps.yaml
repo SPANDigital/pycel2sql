@@ -36,7 +36,10 @@
 # sync (SQLite timestamp comparisons by julianday(), durations under a second
 # on MySQL and SQLite, regex rules 6, 8 and 9: backreferences, [ and && in a
 # bracket expression on MySQL, Spark and OpenSearch, patterns that are not
-# RE2).
+# RE2), and of the v0.19.0 sync (comprehensions on Spark as higher-order
+# functions, durations finer than a microsecond, or a millisecond on SQLite,
+# SQLite timestamp arithmetic outside a comparison, timestamp(x) of a
+# timestamp, MySQL DATETIME(6) for a string that is not a literal).
 # "Rows match" means the SQL this library generates selected
 # the ids the case lists on each of those versions, and "values match" that
 # SELECT id, (<generated SQL>) and SELECT id, (<suite SQL>) gave the same value
