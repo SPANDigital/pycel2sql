@@ -2196,6 +2196,12 @@ class Converter(Interpreter[Token, None]):
 
     def _visit_size_method(self, obj: Branch) -> None:
         """size() as a method call on an object."""
+        if _is_empty_list_literal(obj):
+            # The size of [] is 0 on every dialect. PostgreSQL cannot type
+            # ARRAY[] ("cannot determine type of empty array"), even in a
+            # branch that is not taken.
+            self._w.write("0")
+            return
         if self._write_json_list_size(obj):
             return
         if self._is_split_call(obj):
@@ -2334,6 +2340,12 @@ class Converter(Interpreter[Token, None]):
 
     def _visit_size_func(self, arg: Branch) -> None:
         """size(x) function call."""
+        if _is_empty_list_literal(arg):
+            # The size of [] is 0 on every dialect. PostgreSQL cannot type
+            # ARRAY[] ("cannot determine type of empty array"), even in a
+            # branch that is not taken.
+            self._w.write("0")
+            return
         if self._write_json_list_size(arg):
             return
         if self._is_split_call(arg):

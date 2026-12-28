@@ -540,3 +540,25 @@ class TestConditionalListSizeDepth:
         assert [b - a for a, b in zip(thresholds, thresholds[1:])] == [
             b - a for a, b in zip(plain, plain[1:])
         ]
+
+
+class TestSizeOfTheEmptyList:
+    """size() of [] is 0 on every dialect: PostgreSQL cannot type ARRAY[]
+    ("cannot determine type of empty array"), even in a branch not taken."""
+
+    @pytest.mark.parametrize("dialect", [PG, MY, SQ, DU, BQ, SP, OS])
+    @pytest.mark.parametrize(
+        "cel", ["size([]) == 0", "[].size() == 0", "size(([])) == 0", "size([].map(x, x)) == 0"]
+    )
+    def test_zero(self, dialect, cel: str) -> None:
+        assert _c(cel, dialect) == "0 = 0"
+
+    @pytest.mark.parametrize(
+        ("dialect", "want"),
+        [
+            (PG, "CASE active WHEN TRUE THEN CARDINALITY(string_list) WHEN FALSE THEN 0 END = 0"),
+            (SP, "CASE active WHEN TRUE THEN array_size(string_list) WHEN FALSE THEN 0 END = 0"),
+        ],
+    )
+    def test_empty_branch(self, dialect, want: str) -> None:
+        assert _c("size(active ? string_list : []) == 0", dialect) == want
