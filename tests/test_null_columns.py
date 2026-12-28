@@ -562,3 +562,64 @@ class TestSizeOfTheEmptyList:
     )
     def test_empty_branch(self, dialect, want: str) -> None:
         assert _c("size(active ? string_list : []) == 0", dialect) == want
+
+
+class TestEmptyListFoldLimits:
+    """Folding size() of [] (or of map()/filter() of it) to 0 keeps the
+    argument checks and the limits the visit would have applied."""
+
+    @pytest.mark.parametrize(
+        "cel",
+        [
+            "[].map(x).size() == 0",
+            "size([].map(x)) == 0",
+            "[].filter(x).size() == 0",
+            "size([].filter(x)) == 0",
+            "size([].map(x, x, x, x)) == 0",
+            "size([].filter(x, x > 1, x)) == 0",
+            "size([].map(y, y).filter(x)) == 0",
+        ],
+    )
+    def test_invalid_macro_arity_raises(self, cel: str) -> None:
+        from pycel2sql._errors import InvalidArgumentsError
+
+        with pytest.raises(InvalidArgumentsError):
+            _c(cel, PG)
+
+    @pytest.mark.parametrize(
+        "cel", ["size([].map(x, x, x)) == 0", "size([].filter(x, x > 1).map(y, y)) == 0"]
+    )
+    def test_valid_chain_folds(self, cel: str) -> None:
+        assert _c(cel, PG) == "0 = 0"
+
+    @pytest.mark.parametrize("n", [1200, 5000])
+    @pytest.mark.parametrize("form", ["size([]{}) == 0", "[]{}.size() == 0"])
+    def test_long_chain_raises_a_controlled_error(self, form: str, n: int) -> None:
+        # No RecursionError: the chain is read iteratively and its levels are
+        # checked before the fold.
+        from pycel2sql._errors import (
+            MaxComprehensionDepthExceededError,
+            MaxDepthExceededError,
+        )
+
+        cel = form.format(".map(x, x)" * n)
+        with pytest.raises(MaxDepthExceededError):
+            convert(cel, dialect=PG, schemas=_COND_SCHEMAS)
+        with pytest.raises(MaxComprehensionDepthExceededError):
+            convert(cel, dialect=PG, schemas=_COND_SCHEMAS, max_depth=100_000)
+
+    @pytest.mark.parametrize("form", ["size([]{}) == 0", "[]{}.size() == 0"])
+    def test_skipped_levels_count_against_max_depth(self, form: str) -> None:
+        from pycel2sql._errors import MaxDepthExceededError
+
+        def threshold(cel: str) -> int:
+            for depth in range(1, 400):
+                try:
+                    convert(cel, dialect=PG, schemas=_COND_SCHEMAS, max_depth=depth)
+                except MaxDepthExceededError:
+                    continue
+                return depth
+            raise AssertionError("no max_depth converts")
+
+        thresholds = [threshold(form.format(".map(x, x)" * n)) for n in range(4)]
+        assert all(b > a for a, b in zip(thresholds, thresholds[1:])), thresholds

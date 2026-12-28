@@ -271,19 +271,46 @@ def _tree_is_list_literal(tree: Branch) -> bool:
     return False
 
 
+# The argument counts of map() and filter() that are macros.
+_LIST_MACRO_ARITIES = {"map": (2, 3), "filter": (2,)}
+
+
+def _empty_list_chain(tree: Branch) -> tuple[int, int] | None:
+    """If ``tree`` is the empty list, the literal ``[]`` or ``map()`` or
+    ``filter()`` of one with a valid number of arguments (conformance
+    SPEC.md, "Empty lists"): the number of nodes from ``tree`` down to the
+    ``[]`` (as visiting it would count them) and the number of macros on the
+    way. None otherwise. Iterative: a long chain costs no recursion."""
+    nodes = 0
+    macros = 0
+    node: TreeT | Token = tree
+    while True:
+        while (
+            isinstance(node, Tree)
+            and node.data not in ("list_lit", "member_dot_arg")
+            and len(node.children) == 1
+        ):
+            node = node.children[0]
+            nodes += 1
+        if not isinstance(node, Tree):
+            return None
+        nodes += 1
+        if node.data == "list_lit":
+            if _children(node.children[0] if node.children else None):
+                return None
+            return nodes, macros
+        if node.data != "member_dot_arg" or len(node.children) != 3:
+            return None
+        arities = _LIST_MACRO_ARITIES.get(str(node.children[1]))
+        if arities is None or len(_children(node.children[2])) not in arities:
+            return None
+        macros += 1
+        node = node.children[0]
+
+
 def _is_empty_list_literal(tree: Branch) -> bool:
-    """Whether ``tree`` is the empty list: the literal ``[]``, or ``map()`` or
-    ``filter()`` of one (conformance SPEC.md, "Empty lists")."""
-    node = _unwrap_to_data(tree, "list_lit")
-    if node is not None:
-        return not _children(node.children[0] if node.children else None)
-    call = _unwrap_to_data(tree, "member_dot_arg")
-    return (
-        call is not None
-        and len(call.children) == 3
-        and str(call.children[1]) in ("map", "filter")
-        and _is_empty_list_literal(call.children[0])
-    )
+    """Whether ``tree`` is the empty list (see ``_empty_list_chain``)."""
+    return _empty_list_chain(tree) is not None
 
 
 # The value of a comprehension over an empty list, for the macros that give a
@@ -2196,7 +2223,7 @@ class Converter(Interpreter[Token, None]):
 
     def _visit_size_method(self, obj: Branch) -> None:
         """size() as a method call on an object."""
-        if _is_empty_list_literal(obj):
+        if self._fold_empty_list(obj):
             # The size of [] is 0 on every dialect. PostgreSQL cannot type
             # ARRAY[] ("cannot determine type of empty array"), even in a
             # branch that is not taken.
@@ -2235,6 +2262,29 @@ class Converter(Interpreter[Token, None]):
             and len(node.children) == 3
             and self._is_array_expression(node)
         )
+
+    def _fold_empty_list(self, tree: Branch) -> bool:
+        """Whether ``tree`` is the empty list (``_empty_list_chain``), whose
+        size is written as 0 without a visit. The levels the visit would
+        have counted are checked first: its nodes against ``max_depth`` and
+        its ``map()``/``filter()`` macros against the comprehension nesting
+        limit, so folding raises the errors the visit raises."""
+        chain = _empty_list_chain(tree)
+        if chain is None:
+            return False
+        nodes, macros = chain
+        self._depth += nodes
+        try:
+            self._check_limits()
+        finally:
+            self._depth -= nodes
+        deepest = self._comprehension_depth + macros
+        if macros and deepest > MAX_COMPREHENSION_DEPTH:
+            raise MaxComprehensionDepthExceededError(
+                "comprehension nesting depth exceeded",
+                f"depth {deepest - 1} exceeds limit {MAX_COMPREHENSION_DEPTH}",
+            )
+        return True
 
     def _write_conditional_list_size(self, tree: Branch) -> None:
         """``size(c ? a : b)`` of lists is ``CASE c WHEN TRUE THEN size(a)
@@ -2340,7 +2390,7 @@ class Converter(Interpreter[Token, None]):
 
     def _visit_size_func(self, arg: Branch) -> None:
         """size(x) function call."""
-        if _is_empty_list_literal(arg):
+        if self._fold_empty_list(arg):
             # The size of [] is 0 on every dialect. PostgreSQL cannot type
             # ARRAY[] ("cannot determine type of empty array"), even in a
             # branch that is not taken.
