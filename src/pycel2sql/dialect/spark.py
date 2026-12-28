@@ -4,7 +4,9 @@ Ported from cel2sql Go (PR #117) and cel2sql4j (PR #10). Spark runs on the JVM
 and uses ``java.util.regex.Pattern``, so the regex translator is mostly a
 passthrough. Spark has no separate JSONB type — JSON fields are accessed via
 ``get_json_object``; arrays use the native ``ARRAY<T>`` type with
-``array_contains`` / ``size`` / ``EXPLODE``.
+``array_contains`` / ``size``, and a comprehension is a higher-order function
+(``exists``, ``forall``, ``filter``, ``transform``; see
+``comprehensions_as_lambdas``).
 
 Spark indexing is storage-layer-specific (Delta Z-order vs Iceberg sort vs
 plain Parquet) and not portable as a single set of SQL recommendations. For
@@ -609,6 +611,10 @@ class SparkDialect(Dialect):
         w.write(")")
 
     # --- Comprehensions ---
+
+    # The subquery hooks below (write_unnest, write_json_array_comprehension_
+    # source, write_array_subquery_*) are not reached: comprehensions_as_lambdas
+    # is True.
 
     def write_unnest(self, w: StringIO, write_source: WriteFunc) -> None:
         w.write("EXPLODE(")

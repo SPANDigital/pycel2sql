@@ -530,25 +530,22 @@ class TestTimestampLiterals:
                 f"CAST(substr(strftime('%f', strftime({F}, strftime({F}, "
                 "'2024-03-08T15:25:07.500Z'), '+1 seconds')), 4) AS INTEGER) = 500",
             ),
-            # A duration of milliseconds ('+0.5 seconds') or an interval whose
-            # quantity may have a fraction can land on a whole second, which
-            # strftime writes as .000: the .000 is taken off.
+            # Whatever the modifier: one strftime() call per move (SPEC.md,
+            # "Durations", "Outside a comparison on SQLite").
             (
                 '(timestamp("2024-03-08T15:25:07.500Z") + duration("500ms")).getSeconds() == 8',
-                f"CAST(strftime('%S', replace(strftime({F}, strftime({F}, "
-                "'2024-03-08T15:25:07.500Z'), '+0.5 seconds'), '.000', '')) AS INTEGER) = 8",
+                f"CAST(strftime('%S', strftime({F}, strftime({F}, "
+                "'2024-03-08T15:25:07.500Z'), '+0.5 seconds')) AS INTEGER) = 8",
             ),
             (
                 'timestamp("2024-03-08T15:25:07.500Z") + duration("500ms") + duration("1s")',
-                f"replace(strftime({F}, replace(strftime({F}, strftime({F}, "
-                "'2024-03-08T15:25:07.500Z'), '+0.5 seconds'), '.000', ''), '+1 seconds'), "
-                "'.000', '')",
+                f"strftime({F}, strftime({F}, strftime({F}, "
+                "'2024-03-08T15:25:07.500Z'), '+0.5 seconds'), '+1 seconds')",
             ),
-            # Arithmetic on anything else keeps datetime() (SPEC.md,
-            # "Intervals").
+            # On a column too: datetime() would drop the column's fraction.
             (
                 '(created_at + duration("1s")).getHours() == 3',
-                "CAST(strftime('%H', datetime(created_at, '+1 seconds')) AS INTEGER) = 3",
+                f"CAST(strftime('%H', strftime({F}, created_at, '+1 seconds')) AS INTEGER) = 3",
             ),
         ],
     )
@@ -572,8 +569,8 @@ class TestTimestampLiterals:
         # Outside a comparison a bound interval quantity may have a fraction.
         cel = '(timestamp("2023-12-31T00:20:00.600Z") + interval(1, DAY)).getHours() == 0'
         assert _convert_parameterized("sqlite", "default", cel) == (
-            f"CAST(strftime('%H', replace(strftime({F}, strftime({F}, ?), (?)||' days'), "
-            "'.000', '')) AS INTEGER) = ?",
+            f"CAST(strftime('%H', strftime({F}, strftime({F}, ?), (?)||' days')) "
+            "AS INTEGER) = ?",
             ["2023-12-31T00:20:00.600Z", 1, 0],
         )
 
@@ -599,11 +596,11 @@ class TestTimestampLiterals:
                 f"CAST(strftime('%H', strftime({F}, strftime({F}, created_at, "
                 "'+0.25 seconds'), '+1 hours')) AS INTEGER) = 1",
             ),
-            # A whole duration keeps datetime() on a column (SPEC.md,
-            # "Intervals").
+            # So does a whole duration on a column: datetime(created_at,
+            # '+1 hours') dropped the column's fraction.
             (
                 '(created_at + duration("1h")).getMilliseconds() == 0',
-                "CAST(substr(strftime('%f', datetime(created_at, '+1 hours')), 4) "
+                f"CAST(substr(strftime('%f', strftime({F}, created_at, '+1 hours')), 4) "
                 "AS INTEGER) = 0",
             ),
             # In a comparison the julianday() form is unchanged.
@@ -628,7 +625,8 @@ class TestTimestampLiterals:
 
     def test_not_a_literal_keeps_its_form(self) -> None:
         cel = "created_at == timestamp(name)"
-        assert _convert("mysql", "default", cel) == "created_at = CAST(name AS DATETIME)"
+        # DATETIME(6): CAST(name AS DATETIME) rounds a fraction in name away.
+        assert _convert("mysql", "default", cel) == "created_at = CAST(name AS DATETIME(6))"
         assert _convert("sqlite", "default", cel) == (
             "julianday(created_at) = julianday(name)"
         )

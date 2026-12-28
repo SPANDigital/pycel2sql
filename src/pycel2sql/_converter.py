@@ -2913,6 +2913,18 @@ class Converter(Interpreter[Token, None]):
                     lambda: self._visit_child(args[0]),
                     digits,
                 )
+            elif self._is_timestamp_expression(args[0]):
+                # timestamp(x) of a timestamp is x alone: a cast is not the
+                # identity everywhere (MySQL's DATETIME rounds the fraction,
+                # SQLite's datetime() drops it; conformance SPEC.md,
+                # "Timestamp literals").
+                node = self._unwrap(args[0])
+                parens = isinstance(node, Tree) and node.data == "addition"
+                if parens:
+                    self._w.write("(")
+                self._visit_child(args[0])
+                if parens:
+                    self._w.write(")")
             else:
                 self._dialect.write_timestamp_cast(
                     self._w, lambda: self._visit_child(args[0])
@@ -3165,7 +3177,9 @@ class Converter(Interpreter[Token, None]):
         ``<decimal><unit>`` terms (``ns``, ``us``/``µs``, ``ms``, ``s``, ``m``,
         ``h``), or a bare ``0``. The whole string must parse. The result uses
         the largest unit that represents the duration exactly; a duration that
-        is not a whole number of nanoseconds is rejected.
+        is not a whole number of nanoseconds is rejected, and one that is not
+        a whole number of ``Dialect.duration_resolution_ns`` is refused with
+        ``UnsupportedDialectFeatureError``.
         """
         invalid = InvalidDurationError(
             "invalid duration value",
@@ -3186,6 +3200,16 @@ class Converter(Interpreter[Token, None]):
         if total.denominator != 1:
             raise invalid
         total_ns = -total.numerator if negative else total.numerator
+        resolution = self._dialect.duration_resolution_ns()
+        if total_ns % resolution != 0:
+            # INTERVAL 1 NANOSECOND adds nothing where the engine keeps
+            # microseconds, and SQLite computes to the millisecond
+            # (conformance SPEC.md, "Durations finer than a dialect keeps").
+            raise UnsupportedDialectFeatureError(
+                "duration finer than this dialect keeps is not supported",
+                f"duration {duration_str!r} is not a whole number of "
+                f"{resolution} nanoseconds, the finest {type(self._dialect).__name__} keeps",
+            )
 
         # Find the largest unit that represents the duration exactly
         for ns_per_unit, unit in _DURATION_SQL_UNITS:

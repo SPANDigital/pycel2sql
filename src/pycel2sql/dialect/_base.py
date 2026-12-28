@@ -1018,6 +1018,13 @@ class Dialect(ABC):
             f"{type(self).__name__} does not implement write_nested_field",
         )
 
+    def duration_resolution_ns(self) -> int:
+        """The finest duration this dialect keeps, in nanoseconds: a duration
+        that is not a whole number of it is refused with
+        ``UnsupportedDialectFeatureError`` (conformance SPEC.md, "Durations
+        finer than a dialect keeps"). Default: a microsecond."""
+        return 1_000
+
     def comprehensions_as_lambdas(self) -> bool:
         """Whether a comprehension is a higher-order function whose lambda
         takes the iteration variable, rather than a subquery over the
