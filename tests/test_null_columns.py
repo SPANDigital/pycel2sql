@@ -208,6 +208,20 @@ class TestNullListColumns:
         assert sql.startswith("CASE WHEN t.arr IS NOT NULL THEN COALESCE(")
         assert sql.endswith(" END = 0")
 
+    @pytest.mark.parametrize("dialect", [PG, MY, SQ, DU])
+    @pytest.mark.parametrize(
+        "cel",
+        [
+            'size((t.arr.filter(x, x != "a")).map(y, y)) == 0',
+            'size(((t.arr).filter(x, x != "a")).map(y, y)) == 0',
+            '((t.arr.filter(x, x != "a"))).map(y, y).size() == 0',
+        ],
+    )
+    def test_size_of_a_parenthesized_chain_is_guarded(self, dialect, cel: str) -> None:
+        sql = _t(cel, dialect)
+        assert sql.startswith("CASE WHEN t.arr IS NOT NULL THEN COALESCE(")
+        assert sql.endswith(" END = 0")
+
     @pytest.mark.parametrize("dialect", [BQ, SP])
     def test_size_of_a_chain_unguarded(self, dialect) -> None:
         assert "CASE" not in _t('size(t.arr.filter(x, x != "a").map(y, y)) == 0', dialect)

@@ -2210,9 +2210,11 @@ class Converter(Interpreter[Token, None]):
         NOT NULL THEN <length> END``: the subquery over a NULL list is an
         empty list, where CEL fails (conformance SPEC.md, "NULL list
         columns"). A chain of them, ``L.filter(...).map(...)``, is guarded on
-        the list it starts from."""
+        the list it starts from, parentheses ignored:
+        ``(L.filter(...)).map(...)`` too. The guard is only ever a column or
+        a JSON key list, which need no parentheses of their own."""
         guard = None
-        node = self._unwrap_precedence(tree)
+        node = self._unwrap(tree)
         source: Branch | None = None
         while (
             isinstance(node, Tree)
@@ -2220,8 +2222,7 @@ class Converter(Interpreter[Token, None]):
             and len(node.children) > 1
             and str(node.children[1]) in ("map", "filter")
         ):
-            source = node.children[0]
-            node = self._unwrap_precedence(source)
+            source = node = self._unwrap(node.children[0])
         if source is not None:
             guard = self._null_list_guard(source)
         if guard is not None:
