@@ -12,6 +12,7 @@ from pycel2sql._errors import InvalidDurationError, UnsupportedDialectFeatureErr
 from pycel2sql.dialect.bigquery import BigQueryDialect
 from pycel2sql.dialect.duckdb import DuckDBDialect
 from pycel2sql.dialect.mysql import MySQLDialect
+from pycel2sql.dialect.opensearch import OpenSearchDialect
 from pycel2sql.dialect.postgres import PostgresDialect
 from pycel2sql.dialect.spark import SparkDialect
 from pycel2sql.dialect.sqlite import SQLiteDialect
@@ -530,6 +531,42 @@ class TestDurationParsing:
     def test_timestamp_difference(self, name, expected):
         expr = 'updated_at - created_at > duration("2904h")'
         assert convert(expr, dialect=_DIALECTS[name]) == expected
+
+    # A timestamp shifted by a duration is a timestamp: subtracting it from a
+    # timestamp is a difference of two timestamps, not a shift.
+    @pytest.mark.parametrize(
+        "name,expected",
+        [
+            (
+                "postgres",
+                "updated_at - (created_at + INTERVAL '1 HOUR')"
+                " = updated_at - (created_at - INTERVAL '2 HOUR')",
+            ),
+            (
+                "bigquery",
+                "updated_at - (TIMESTAMP_ADD(created_at, INTERVAL 1 HOUR))"
+                " = updated_at - (TIMESTAMP_SUB(created_at, INTERVAL 2 HOUR))",
+            ),
+        ],
+    )
+    def test_difference_with_a_shifted_timestamp(self, name, expected):
+        expr = (
+            'updated_at - (created_at + duration("1h"))'
+            ' == updated_at - (created_at - duration("2h"))'
+        )
+        assert convert(expr, dialect=_DIALECTS[name]) == expected
+
+    @pytest.mark.parametrize("name", ["mysql", "sqlite", "opensearch"])
+    def test_difference_with_a_shifted_timestamp_unsupported(self, name):
+        dialect = _DIALECTS.get(name) or OpenSearchDialect()
+        expr = (
+            'updated_at - (created_at + duration("1h"))'
+            ' == updated_at - (created_at - duration("2h"))'
+        )
+        with pytest.raises(
+            UnsupportedDialectFeatureError, match="difference of two timestamps"
+        ):
+            convert(expr, dialect=dialect)
 
     @pytest.mark.parametrize("name", ["mysql", "sqlite"])
     def test_bare_duration_still_written(self, name):

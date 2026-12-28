@@ -1240,12 +1240,12 @@ class Converter(Interpreter[Token, None]):
             self._visit_arithmetic_operand(rhs, other=lhs)
         elif op_name == "addition_sub":
             # The difference of two timestamps is a duration (conformance
-            # SPEC.md, "Durations outside timestamp arithmetic").
-            if (
-                not self._is_duration_expression(rhs)
-                and self._is_timestamp_expression(lhs)
-                and self._is_timestamp_expression(rhs)
-            ):
+            # SPEC.md, "Durations outside timestamp arithmetic"). A timestamp
+            # shifted by a duration is a timestamp, so ``updated_at -
+            # (created_at + duration("1h"))`` is one too. Decided from the
+            # two timestamp checks alone: ``_is_duration_expression`` would
+            # find the duration inside the shifted timestamp.
+            if self._is_timestamp_expression(lhs) and self._is_timestamp_expression(rhs):
                 self._dialect.write_timestamp_difference(
                     self._w,
                     lambda: self._visit_child(lhs),
@@ -4850,9 +4850,13 @@ class Converter(Interpreter[Token, None]):
             value, duration, op = lhs, rhs, "-"
         else:
             return tree, []
+        # A shifted timestamp holds a duration but is not one:
+        # ``updated_at - (created_at + duration("1h"))`` is a difference of
+        # two timestamps, not a shift of updated_at.
         if not (
             isinstance(duration, (Tree, Token))
             and self._is_duration_expression(duration)
+            and not self._is_timestamp_expression(duration)
             and self._is_timestamp_expression(value)
         ):
             return tree, []
