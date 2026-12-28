@@ -2248,12 +2248,41 @@ class Converter(Interpreter[Token, None]):
             self._w.write("CASE ")
             self._visit_predicate(cond)
             self._w.write(" WHEN TRUE THEN ")
-            self._visit_size_func(when_true)
+            self._visit_size_along(when_true)
             self._w.write(" WHEN FALSE THEN ")
-            self._visit_size_func(when_false)
+            self._visit_size_along(when_false)
             self._w.write(" END")
         finally:
             self._value_depth -= 1
+
+    def _visit_size_along(self, branch: Branch) -> None:
+        """``size()`` of a branch of a conditional list. A branch that is a
+        conditional list itself is written without a visit, so it is counted
+        in the depth as visiting it would count it: one level for each node from
+        the branch down through its precedence wrappers and parentheses to
+        the node ``size()`` reads, each checked against ``max_depth``. So a
+        nested conditional costs the depth it costs elsewhere. Any other
+        branch is visited, which counts its own levels."""
+        if not self._is_conditional_list(branch):
+            self._visit_size_func(branch)
+            return
+        steps = 0
+        node: Branch = branch
+        try:
+            while True:
+                self._depth += 1
+                steps += 1
+                self._check_limits()
+                if not (
+                    isinstance(node, Tree)
+                    and len(node.children) == 1
+                    and (node.data in self._PRECEDENCE_WRAPPERS or node.data == "paren_expr")
+                ):
+                    break
+                node = node.children[0]
+            self._visit_size_func(branch)
+        finally:
+            self._depth -= steps
 
     def _write_array_length_guarded(self, tree: Branch) -> None:
         """The length of a list. Of ``map()`` or ``filter()`` (written as a

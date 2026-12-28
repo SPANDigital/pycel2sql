@@ -503,3 +503,40 @@ class TestSizeOfAConditionalList:
     def test_conditional_strings_keep_string_length(self) -> None:
         assert _c('size(active ? "a" : "bc") == 1', PG).startswith("LENGTH(")
         assert _c('size(active ? (active ? "a" : "b") : "cd") == 1', PG).startswith("LENGTH(")
+
+
+class TestConditionalListSizeDepth:
+    """Each level of a nested conditional list under size() counts in the
+    depth, as it does outside size(): the smallest max_depth that converts
+    grows with the nesting."""
+
+    @staticmethod
+    def _nest(n: int) -> str:
+        e = "[1]"
+        for _ in range(n):
+            e = f"(active ? {e} : [2])"
+        return e
+
+    @staticmethod
+    def _threshold(cel: str) -> int:
+        from pycel2sql._errors import MaxDepthExceededError
+
+        for depth in range(1, 500):
+            try:
+                convert(
+                    cel, dialect=PG, schemas=_COND_SCHEMAS, max_depth=depth
+                )
+            except MaxDepthExceededError:
+                continue
+            return depth
+        raise AssertionError("no max_depth converts")
+
+    @pytest.mark.parametrize("form", ["size({}) == 1", "{}.size() == 1"])
+    def test_threshold_grows_with_nesting(self, form: str) -> None:
+        thresholds = [self._threshold(form.format(self._nest(n))) for n in range(1, 5)]
+        assert all(b > a for a, b in zip(thresholds, thresholds[1:])), thresholds
+        # As much as the same nesting costs outside size().
+        plain = [self._threshold(f"{self._nest(n)} == [1]") for n in range(1, 5)]
+        assert [b - a for a, b in zip(thresholds, thresholds[1:])] == [
+            b - a for a, b in zip(plain, plain[1:])
+        ]
