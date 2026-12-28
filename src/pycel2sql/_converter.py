@@ -97,6 +97,19 @@ _MIRRORED_RELATIONS = {
 }
 
 
+def _edges_to(tree: Branch, target: Branch) -> int:
+    """The number of edges from ``tree`` down to its descendant ``target``
+    (the same object), or 0 if ``target`` is not below it."""
+    stack: list[tuple[Branch, int]] = [(tree, 0)]
+    while stack:
+        node, edges = stack.pop()
+        if node is target:
+            return edges
+        if isinstance(node, Tree):
+            stack.extend((child, edges + 1) for child in node.children)
+    return 0
+
+
 def _unsupported_comprehension(dialect: Dialect, what: str) -> UnsupportedDialectFeatureError:
     return UnsupportedDialectFeatureError(
         "this comprehension is not supported by this dialect",
@@ -4717,34 +4730,63 @@ class Converter(Interpreter[Token, None]):
         any other expression), and the
         modifiers of the durations added to or subtracted from it
         (conformance SPEC.md, "Timestamp comparisons on SQLite")."""
-        base, shifts = self._timestamp_shifts(tree)
-        node = self._unwrap(base)
-        value: Branch = base
+        shifts: list[tuple[str, Branch]] = []
+        value: Branch = tree
         digits: int | None = None
-        if (
-            isinstance(node, Tree)
-            and node.data == "ident_arg"
-            and str(node.children[0]) == "timestamp"
-        ):
-            # timestamp(x) is julianday(x), the literal or other string as it
-            # is: julianday(datetime(x)) would drop a fraction of a second.
-            args = _children(node.children[1] if len(node.children) > 1 else None)
-            if len(args) == 1:
-                digits = self._timestamp_literal_fraction_digits(args[0])
+        steps = 0
+
+        def step(into: Branch) -> None:
+            # Stepping from value into a node below it, through a move or an
+            # identity cast, counts the levels visiting would, under the
+            # same limits.
+            nonlocal steps
+            levels = max(_edges_to(value, into) - 1, 1)
+            steps += levels
+            self._depth += levels
+            self._check_limits()
+
+        try:
+            while True:
+                base, inner = self._timestamp_shifts(value)
+                if inner:
+                    step(base)
+                shifts = [*inner, *shifts]
+                value = base
+                node = self._unwrap(base)
+                if not (
+                    isinstance(node, Tree)
+                    and node.data == "ident_arg"
+                    and str(node.children[0]) == "timestamp"
+                ):
+                    break
+                args = _children(node.children[1] if len(node.children) > 1 else None)
+                if len(args) != 1:
+                    break
+                # timestamp(x) is julianday(x), the literal or other string as
+                # it is: julianday(datetime(x)) would drop a fraction of a
+                # second. timestamp(x) of a timestamp is x, so the moves
+                # around and inside it are collected together:
+                # timestamp(created_at + d) is julianday(created_at, m).
+                step(args[0])
                 value = args[0]
+                if not self._is_timestamp_expression(value):
+                    digits = self._timestamp_literal_fraction_digits(value)
+                    break
 
-        def write_value() -> None:
-            self._visit_child(value)
+            def write_value() -> None:
+                self._visit_child(value)
 
-        def shift_writer(duration: Branch) -> Callable[[], None]:
-            return lambda: self._visit_child(duration)
+            def shift_writer(duration: Branch) -> Callable[[], None]:
+                return lambda: self._visit_child(duration)
 
-        self._dialect.write_timestamp_comparison_operand(
-            self._w,
-            write_value,
-            [(op, shift_writer(duration)) for op, duration in shifts],
-            digits,
-        )
+            self._dialect.write_timestamp_comparison_operand(
+                self._w,
+                write_value,
+                [(op, shift_writer(duration)) for op, duration in shifts],
+                digits,
+            )
+        finally:
+            self._depth -= steps
 
     def _is_timestamp_or_duration_context(self, lhs: Branch, rhs: Branch) -> bool:
         """Detect if this is a timestamp/duration arithmetic context.
