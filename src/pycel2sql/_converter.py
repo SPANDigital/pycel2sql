@@ -2203,11 +2203,10 @@ class Converter(Interpreter[Token, None]):
                 self._w, lambda: self._visit_child(obj)
             )
             return
-        if (
-            self._is_native_list_column(obj)
-            or self._is_lambda_comprehension_result(obj)
-            or self._is_conditional_list(obj)
-        ):
+        if self._is_conditional_list(obj):
+            self._write_conditional_list_size(obj)
+            return
+        if self._is_native_list_column(obj) or self._is_lambda_comprehension_result(obj):
             # NULL for a NULL list, as CEL fails on size(null) (SPEC.md, "NULL
             # list columns"); so is transform() or filter() of one.
             self._dialect.write_list_column_length(self._w, lambda: self._visit_child(obj))
@@ -2221,17 +2220,40 @@ class Converter(Interpreter[Token, None]):
         """``c ? a : b`` where a branch is a list. Its length is the list
         length that is NULL for a NULL list, with no ``COALESCE(..., 0)``: the
         branch taken may be a list column that is NULL, where CEL fails
-        (SPEC.md, "NULL list columns")."""
+        (SPEC.md, "NULL list columns"). Parentheses and nested conditionals
+        are seen through (``_is_array_expression``)."""
         node = self._unwrap(tree)
         return (
             isinstance(node, Tree)
             and node.data == "expr"
             and len(node.children) == 3
-            and (
-                self._is_array_expression(node.children[1])
-                or self._is_array_expression(node.children[2])
-            )
+            and self._is_array_expression(node)
         )
+
+    def _write_conditional_list_size(self, tree: Branch) -> None:
+        """``size(c ? a : b)`` of lists is ``CASE c WHEN TRUE THEN size(a)
+        WHEN FALSE THEN size(b) END``: each branch takes the length its own
+        form needs. One length of the whole CASE does not serve: PostgreSQL's
+        CARDINALITY counts every scalar of a list of lists, and on MySQL an
+        empty map() or filter() is NULL through JSON_ARRAYAGG, where its size
+        is 0. NULL where ``c`` is, as the conditional is (conformance SPEC.md,
+        "Conditionals"); a branch that is a NULL list column is NULL by
+        ``size()``'s own rule ("NULL list columns")."""
+        node = self._unwrap(tree)
+        assert isinstance(node, Tree)
+        cond, when_true, when_false = node.children
+        self._value_depth += 1
+        try:
+            self._case_conditions.add(id(self._unwrap(cond)))
+            self._w.write("CASE ")
+            self._visit_predicate(cond)
+            self._w.write(" WHEN TRUE THEN ")
+            self._visit_size_func(when_true)
+            self._w.write(" WHEN FALSE THEN ")
+            self._visit_size_func(when_false)
+            self._w.write(" END")
+        finally:
+            self._value_depth -= 1
 
     def _write_array_length_guarded(self, tree: Branch) -> None:
         """The length of a list. Of ``map()`` or ``filter()`` (written as a
@@ -2290,11 +2312,10 @@ class Converter(Interpreter[Token, None]):
                 self._w, lambda: self._visit_child(arg)
             )
             return
-        if (
-            self._is_native_list_column(arg)
-            or self._is_lambda_comprehension_result(arg)
-            or self._is_conditional_list(arg)
-        ):
+        if self._is_conditional_list(arg):
+            self._write_conditional_list_size(arg)
+            return
+        if self._is_native_list_column(arg) or self._is_lambda_comprehension_result(arg):
             # NULL for a NULL list, as CEL fails on size(null) (SPEC.md, "NULL
             # list columns"); so is transform() or filter() of one.
             self._dialect.write_list_column_length(self._w, lambda: self._visit_child(arg))
@@ -3045,6 +3066,9 @@ class Converter(Interpreter[Token, None]):
         if data == "member_dot_arg" and len(children) > 1:
             method = str(children[1])
             return method == "size" or method in self._ACCESSOR_PARTS
+        if data == "expr" and len(children) == 3:
+            # c ? a : b with two int results.
+            return self._is_int_expression(children[1]) and self._is_int_expression(children[2])
         if data == "unary" and len(children) == 2:
             head = children[0]
             return (
@@ -3530,16 +3554,31 @@ class Converter(Interpreter[Token, None]):
             else:
                 self._visit_child(source)
 
-        def call(func: str, write_lst: Callable[[], None], write_body: Callable[[], None]) -> None:
+        def call(
+            func: str,
+            write_lst: Callable[[], None],
+            write_body: Callable[[], None],
+            *,
+            below_exists: bool = False,
+        ) -> None:
             # The list is written before the variable is bound: it is read
-            # in the scope around the lambda.
+            # in the scope around the lambda, where neither this variable nor
+            # (for an exists() away from the top) its <=> rule applies:
+            # ![null].map(x, x == e).exists(x, !x) keeps x = e in transform().
+            # In the body the variable shadows an outer exists() variable of
+            # the same name, and is one itself only with ``below_exists``.
             self._w.write(f"{func}(")
             write_lst()
             self._w.write(f", {iter_var} -> ")
             self._bind_iter_var(iter_var, source, body)
+            saved = self._below_exists_vars
+            self._below_exists_vars = [v for v in saved if v != iter_var]
+            if below_exists:
+                self._below_exists_vars.append(iter_var)
             try:
                 write_body()
             finally:
+                self._below_exists_vars = saved
                 self._unbind_iter_var(iter_var)
             self._w.write(")")
 
@@ -3547,14 +3586,7 @@ class Converter(Interpreter[Token, None]):
             return lambda: self._visit_condition(args[1], top=at_top)
 
         if macro_name == "exists":
-            if top:
-                call("exists", write_list, predicate(top))
-            else:
-                self._below_exists_vars.append(iter_var)
-                try:
-                    call("exists", write_list, predicate(top))
-                finally:
-                    self._below_exists_vars.pop()
+            call("exists", write_list, predicate(top), below_exists=not top)
         elif macro_name == "all":
             call("forall", write_list, predicate(False))
         elif macro_name == "filter":
@@ -4670,14 +4702,11 @@ class Converter(Interpreter[Token, None]):
         """Check if a tree produces an array result.
 
         Detects: schema array fields, list literals, split(), filter(), map(),
-        empty typed arrays, and similar array-producing expressions.
+        empty typed arrays, and similar array-producing expressions;
+        parentheses ignored. A conditional ``c ? a : b`` is one where a
+        branch is, nested conditionals included; each branch is read once.
         """
-        node = tree
-        while isinstance(node, Tree) and node.data in (
-            "expr", "conditionalor", "conditionaland", "relation",
-            "addition", "multiplication", "unary", "member", "primary",
-        ) and len(node.children) == 1:
-            node = node.children[0]
+        node = self._unwrap(tree)
 
         if not isinstance(node, Tree):
             return False
@@ -4685,6 +4714,11 @@ class Converter(Interpreter[Token, None]):
         # List literal
         if node.data == "list_lit":
             return True
+
+        if node.data == "expr" and len(node.children) == 3:
+            return self._is_array_expression(node.children[1]) or self._is_array_expression(
+                node.children[2]
+            )
 
         # A concatenation of lists: [1] + [2] + [3] nests as ([1] + [2]) + [3]
         if node.data == "addition" and len(node.children) == 2:

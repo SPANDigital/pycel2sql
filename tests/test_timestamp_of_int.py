@@ -117,3 +117,20 @@ def test_size_is_an_int(dialect: object, want: str) -> None:
 )
 def test_int_functions_and_accessors(cel: str, want: str) -> None:
     assert convert(cel, dialect=PostgresDialect(), schemas=_SCHEMAS) == want
+
+
+def test_conditional_of_two_ints_is_an_int() -> None:
+    cel = "timestamp(age > 1 ? 1704067200 : 1704153600) > created_at"
+    assert convert(cel, dialect=PostgresDialect(), schemas=_SCHEMAS) == (
+        "to_timestamp(CASE age > 1 WHEN TRUE THEN 1704067200 WHEN FALSE THEN 1704153600 END)"
+        " > created_at"
+    )
+    assert convert(cel, dialect=BigQueryDialect(), schemas=_SCHEMAS).startswith(
+        "TIMESTAMP_SECONDS(CASE"
+    )
+    # One branch not an int: the string cast stays.
+    assert convert(
+        "timestamp(age > 1 ? 1704067200 : name) > created_at",
+        dialect=PostgresDialect(),
+        schemas=_SCHEMAS,
+    ).startswith("CAST(CASE")
