@@ -366,6 +366,10 @@ class Converter(Interpreter[Token, None]):
         self._top_nodes: set[int] = set()
         # Nodes (by id) that are the operand of NOT.
         self._not_operands: set[int] = set()
+        # Nodes (by id, below precedence wrappers) that are an operand of a
+        # comparison or ``in``: a condition written ``a = 1`` is
+        # parenthesized there (``exists_one()``).
+        self._relation_operands: set[int] = set()
         # Nodes (by id, below parentheses) that are the operand of a NOT that
         # is itself at the top (see _top_nodes). See
         # Dialect.any_of_subquery_needs_truth_test.
@@ -579,6 +583,9 @@ class Converter(Interpreter[Token, None]):
 
         op_name = op_node.data
         lhs = op_node.children[0]  # left operand is inside the prefix node
+        self._relation_operands.update(
+            (id(self._unwrap_precedence(lhs)), id(self._unwrap_precedence(rhs)))
+        )
 
         # Nothing precedes the operand written first when the comparison is
         # the whole condition or the whole of a parenthesized group.
@@ -1592,6 +1599,7 @@ class Converter(Interpreter[Token, None]):
                 under_not=id(tree) in self._not_operands,
                 top_not_operand=id(tree) in self._top_not_operands,
                 value=self._value_depth > 0,
+                operand=id(tree) in self._relation_operands,
             )
             return
 
@@ -2195,7 +2203,11 @@ class Converter(Interpreter[Token, None]):
                 self._w, lambda: self._visit_child(obj)
             )
             return
-        if self._is_native_list_column(obj) or self._is_lambda_comprehension_result(obj):
+        if (
+            self._is_native_list_column(obj)
+            or self._is_lambda_comprehension_result(obj)
+            or self._is_conditional_list(obj)
+        ):
             # NULL for a NULL list, as CEL fails on size(null) (SPEC.md, "NULL
             # list columns"); so is transform() or filter() of one.
             self._dialect.write_list_column_length(self._w, lambda: self._visit_child(obj))
@@ -2204,6 +2216,22 @@ class Converter(Interpreter[Token, None]):
             self._write_array_length_guarded(obj)
             return
         self._write_length(obj)
+
+    def _is_conditional_list(self, tree: Branch) -> bool:
+        """``c ? a : b`` where a branch is a list. Its length is the list
+        length that is NULL for a NULL list, with no ``COALESCE(..., 0)``: the
+        branch taken may be a list column that is NULL, where CEL fails
+        (SPEC.md, "NULL list columns")."""
+        node = self._unwrap(tree)
+        return (
+            isinstance(node, Tree)
+            and node.data == "expr"
+            and len(node.children) == 3
+            and (
+                self._is_array_expression(node.children[1])
+                or self._is_array_expression(node.children[2])
+            )
+        )
 
     def _write_array_length_guarded(self, tree: Branch) -> None:
         """The length of a list. Of ``map()`` or ``filter()`` (written as a
@@ -2262,7 +2290,11 @@ class Converter(Interpreter[Token, None]):
                 self._w, lambda: self._visit_child(arg)
             )
             return
-        if self._is_native_list_column(arg) or self._is_lambda_comprehension_result(arg):
+        if (
+            self._is_native_list_column(arg)
+            or self._is_lambda_comprehension_result(arg)
+            or self._is_conditional_list(arg)
+        ):
             # NULL for a NULL list, as CEL fails on size(null) (SPEC.md, "NULL
             # list columns"); so is transform() or filter() of one.
             self._dialect.write_list_column_length(self._w, lambda: self._visit_child(arg))
@@ -3367,6 +3399,7 @@ class Converter(Interpreter[Token, None]):
         under_not: bool = False,
         top_not_operand: bool = False,
         value: bool = False,
+        operand: bool = False,
     ) -> None:
         """Handle comprehension macros: all, exists, exists_one, map, filter.
 
@@ -3375,7 +3408,9 @@ class Converter(Interpreter[Token, None]):
         is True for a condition at the top (see ``_top_nodes``),
         ``under_not`` for the operand of ``NOT``, ``top_not_operand`` for the
         operand of a ``NOT`` at the top (see ``_top_not_operands``), and
-        ``value`` where the comprehension is a value (see ``_value_depth``).
+        ``value`` where the comprehension is a value (see ``_value_depth``),
+        and ``operand`` where it is an operand of a comparison or ``in`` (see
+        ``_relation_operands``).
         """
         if self._comprehension_depth >= MAX_COMPREHENSION_DEPTH:
             raise MaxComprehensionDepthExceededError(
@@ -3410,7 +3445,7 @@ class Converter(Interpreter[Token, None]):
             self._comprehension_depth += 1
             try:
                 self._write_lambda_comprehension(
-                    source, macro_name, args, top=top, under_not=under_not
+                    source, macro_name, args, top=top, under_not=under_not, operand=operand
                 )
             finally:
                 self._comprehension_depth -= 1
@@ -3433,7 +3468,9 @@ class Converter(Interpreter[Token, None]):
                     source, args, top=top, under_not=under_not, top_not_operand=top_not_operand
                 )
             elif macro_name == "exists_one":
-                self._visit_comp_exists_one(source, args, top=top, under_not=under_not)
+                self._visit_comp_exists_one(
+                    source, args, top=top, under_not=under_not, operand=operand
+                )
             elif macro_name == "map":
                 if len(args) == 3:
                     self._visit_comp_map_filter(source, args)
@@ -3456,6 +3493,7 @@ class Converter(Interpreter[Token, None]):
         *,
         top: bool,
         under_not: bool,
+        operand: bool = False,
     ) -> None:
         """A comprehension as a higher-order function (conformance SPEC.md,
         "Comprehensions on Spark").
@@ -3532,7 +3570,11 @@ class Converter(Interpreter[Token, None]):
                 self._reads_field_of(iter_var, [args[1]])
                 and self._json_array_source(source) is not None
             )
-            parens = under_not
+            # ``array_size(...) = 1`` is parenthesized as the operand of NOT
+            # or of a comparison: ``active = (array_size(...) = 1)``, not
+            # ``active = array_size(...) = 1``, which compares a boolean with
+            # an integer.
+            parens = under_not or (operand and not objects)
             if parens:
                 self._w.write("(")
             if objects:
@@ -4070,7 +4112,13 @@ class Converter(Interpreter[Token, None]):
             self._w.write(")")
 
     def _visit_comp_exists_one(
-        self, source: Branch, args: list[Branch], *, top: bool = False, under_not: bool = False
+        self,
+        source: Branch,
+        args: list[Branch],
+        *,
+        top: bool = False,
+        under_not: bool = False,
+        operand: bool = False,
     ) -> None:
         """exists_one(x, pred) -> (SELECT COUNT(*) FROM UNNEST(src) AS x WHERE pred) = 1.
 
@@ -4089,7 +4137,12 @@ class Converter(Interpreter[Token, None]):
             self._reads_field_of(iter_var, [pred]) and self._json_array_source(source) is not None
         )
         guard = None if top else self._null_list_guard(source)
-        parens = under_not and guard is not None
+        # ``(SELECT COUNT(*) ...) = 1`` is parenthesized as the operand of a
+        # comparison: ``active = (... = 1)``, not ``active = ... = 1``. The
+        # guard's CASE ... END is one term already.
+        parens = (under_not and guard is not None) or (
+            operand and guard is None and not objects
+        )
         if parens:
             self._w.write("(")
         if guard is not None:

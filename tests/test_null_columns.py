@@ -345,3 +345,85 @@ class TestPostgresSplit:
         result = convert_parameterized('name.split(",")[0] == "a"', dialect=PG)
         assert result.sql == "(regexp_split_to_array(name, '***=' || $1))[1] = $2"
         assert result.parameters == [",", "a"]
+
+
+# exists_one() as the operand of a comparison, and size() of a conditional
+# of lists (review follow-ups to suite v0.20.0).
+_COND_SCHEMAS = {
+    "t": Schema(
+        [
+            FieldSchema("string_list", type="text", repeated=True),
+            FieldSchema("active", type="bool"),
+        ]
+    )
+}
+
+
+def _c(cel: str, dialect) -> str:
+    return convert(cel, dialect=dialect, schemas=_COND_SCHEMAS)
+
+
+class TestExistsOneOperand:
+    @pytest.mark.parametrize(
+        ("dialect", "want"),
+        [
+            (SP, "active = (array_size(filter(string_list, x -> x = 'a')) = 1)"),
+            (BQ, "active = ((SELECT COUNT(*) FROM UNNEST(string_list) AS x WHERE x = 'a') = 1)"),
+            (
+                PG,
+                "active = CASE WHEN string_list IS NOT NULL THEN (SELECT COUNT(*) FROM"
+                " UNNEST(string_list) AS x WHERE x = 'a') = 1 END",
+            ),
+        ],
+    )
+    def test_compared(self, dialect, want: str) -> None:
+        assert _c('active == string_list.exists_one(x, x == "a")', dialect) == want
+
+    def test_left_operand_and_in(self) -> None:
+        assert _c('string_list.exists_one(x, x == "a") != active', SP) == (
+            "(array_size(filter(string_list, x -> x = 'a')) = 1) != active"
+        )
+        assert _c('string_list.exists_one(x, x == "a") in [true]', SP) == (
+            "array_contains(array(TRUE), (array_size(filter(string_list, x -> x = 'a')) = 1))"
+        )
+
+    @pytest.mark.parametrize(
+        ("dialect", "form"),
+        [
+            (SP, "array_size(filter(string_list, x -> x = 'a')) = 1"),
+            (BQ, "(SELECT COUNT(*) FROM UNNEST(string_list) AS x WHERE x = 'a') = 1"),
+        ],
+    )
+    def test_not_an_operand_unchanged(self, dialect, form: str) -> None:
+        # AND and OR bind more loosely than =: no parentheses there.
+        assert _c('string_list.exists_one(x, x == "a") && active', dialect) == f"{form} AND active"
+        assert _c('string_list.exists_one(x, x == "a")', dialect) == form
+
+
+class TestSizeOfAConditionalList:
+    @pytest.mark.parametrize(
+        ("dialect", "want"),
+        [
+            (SP, "array_size(CASE active WHEN TRUE THEN string_list WHEN FALSE THEN array('a') END) = 0"),
+            (PG, "CARDINALITY(CASE active WHEN TRUE THEN string_list WHEN FALSE THEN ARRAY['a'] END) = 0"),
+            (MY, "JSON_LENGTH(CASE active WHEN TRUE THEN string_list WHEN FALSE THEN JSON_ARRAY('a') END) = 0"),
+            (
+                SQ,
+                "json_array_length(CASE active WHEN TRUE THEN string_list WHEN FALSE THEN"
+                " json_array('a') END) = 0",
+            ),
+            (DU, "array_length(CASE active WHEN TRUE THEN string_list WHEN FALSE THEN ['a'] END) = 0"),
+            (BQ, "ARRAY_LENGTH(CASE active WHEN TRUE THEN string_list WHEN FALSE THEN ['a'] END) = 0"),
+        ],
+    )
+    def test_no_coalesce(self, dialect, want: str) -> None:
+        # A NULL list in the branch taken is NULL, not 0.
+        assert _c('size(active ? string_list : ["a"]) == 0', dialect) == want
+
+    def test_method_form(self) -> None:
+        assert _c('(active ? ["a"] : string_list).size() > 1', SP) == (
+            "array_size((CASE active WHEN TRUE THEN array('a') WHEN FALSE THEN string_list END)) > 1"
+        )
+
+    def test_conditional_string_keeps_string_length(self) -> None:
+        assert _c('size(active ? "a" : "bc") == 1', PG).startswith("LENGTH(")
