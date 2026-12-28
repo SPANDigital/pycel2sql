@@ -2997,8 +2997,10 @@ class Converter(Interpreter[Token, None]):
 
     def _is_int_expression(self, tree: Branch) -> bool:
         """True if the expression is known to be an integer: an int or uint
-        literal, ``int(x)``, a column declared with an integer type, a
-        negation of one, or ``*``, ``/``, ``%``, ``+`` or ``-`` of two."""
+        literal, ``int(x)``, ``size(x)`` or ``x.size()``, a timestamp
+        accessor (``x.getSeconds()``), a column declared with an integer
+        type, a negation of one, or ``*``, ``/``, ``%``, ``+`` or ``-`` of
+        two."""
         node = self._unwrap(tree)
         if not isinstance(node, Tree):
             return False
@@ -3007,7 +3009,10 @@ class Converter(Interpreter[Token, None]):
             token = children[0] if children else None
             return isinstance(token, Token) and (_is_int_token(token) or _is_uint_token(token))
         if data == "ident_arg":
-            return bool(children) and str(children[0]) in ("int", "uint")
+            return bool(children) and str(children[0]) in ("int", "uint", "size")
+        if data == "member_dot_arg" and len(children) > 1:
+            method = str(children[1])
+            return method == "size" or method in self._ACCESSOR_PARTS
         if data == "unary" and len(children) == 2:
             head = children[0]
             return (
