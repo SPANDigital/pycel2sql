@@ -611,11 +611,12 @@ class Converter(Interpreter[Token, None]):
 
         # A duration compared with anything has no value that compares by
         # length on MySQL, SQLite and OpenSearch (conformance SPEC.md,
-        # "Durations outside timestamp arithmetic").
+        # "Durations outside timestamp arithmetic"); nor has a duration plus
+        # or minus a duration, which is a duration too.
         if (
             op_name in COMPARISON_OPERATORS
             and not self._dialect.supports_duration_values()
-            and (self._is_duration_call(lhs) or self._is_duration_call(rhs))
+            and (self._is_duration_value(lhs) or self._is_duration_value(rhs))
         ):
             raise UnsupportedDialectFeatureError(
                 "a duration outside timestamp arithmetic is not supported",
@@ -4744,6 +4745,25 @@ class Converter(Interpreter[Token, None]):
             and bool(node.children)
             and str(node.children[0]) == "duration"
         )
+
+    def _is_duration_value(self, tree: Branch) -> bool:
+        """A duration as a value: ``duration(s)``, or a duration plus or
+        minus a duration (``duration("10s") + duration("1s")``), parentheses
+        ignored. A timestamp shifted by a duration is not one. Each node is
+        read once."""
+        node = self._unwrap(tree)
+        if not isinstance(node, Tree):
+            return False
+        if node.data == "addition" and len(node.children) == 2:
+            op_node, rhs = node.children
+            return (
+                isinstance(op_node, Tree)
+                and op_node.data in ("addition_add", "addition_sub")
+                and bool(op_node.children)
+                and self._is_duration_value(op_node.children[0])
+                and self._is_duration_value(rhs)
+            )
+        return self._is_duration_call(node)
 
     def _write_temporal_arithmetic(self, op: str, value: Branch, duration: Branch) -> None:
         """``value <op> duration``, where ``value`` is a timestamp, date,
