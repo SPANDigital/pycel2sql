@@ -135,6 +135,11 @@ class BigQueryDialect(Dialect):
         write_expr()
         w.write(")")
 
+    def write_timestamp_from_unix_seconds(self, w: StringIO, write_expr: WriteFunc) -> None:
+        w.write("TIMESTAMP_SECONDS(")
+        write_expr()
+        w.write(")")
+
     def write_timestamp_cast(self, w: StringIO, write_expr: WriteFunc) -> None:
         w.write("CAST(")
         write_expr()
@@ -302,6 +307,19 @@ class BigQueryDialect(Dialect):
             w.write(", ")
             write_dur()
             w.write(")")
+
+    def write_timestamp_interval_arithmetic(
+        self,
+        w: StringIO,
+        op: str,
+        write_ts: WriteFunc,
+        write_interval: WriteFunc,
+    ) -> None:
+        # TIMESTAMP + INTERVAL and TIMESTAMP - INTERVAL are operators of their
+        # own (conformance SPEC.md, "Intervals").
+        write_ts()
+        w.write(f" {op} ")
+        write_interval()
 
     def write_temporal_arithmetic(
         self,

@@ -135,7 +135,7 @@ class TestSizeOfDynJsonList:
             ),
             (
                 SparkDialect(),
-                "size(from_json(get_json_object(get_json_object(t.meta, '$.a'), '$.b'),"
+                "array_size(from_json(get_json_object(get_json_object(t.meta, '$.a'), '$.b'),"
                 " 'ARRAY<STRING>')) = 2",
             ),
         ],

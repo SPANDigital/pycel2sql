@@ -353,6 +353,9 @@ class Converter(Interpreter[Token, None]):
         # Operands (by id) of a comparison of two timestamps on a dialect that
         # compares their julianday() (SQLite). See _write_julian_day_operand.
         self._julian_operands: set[int] = set()
+        # The iteration variables of the Spark exists() lambdas being written
+        # away from the top (see _null_safe_operands).
+        self._below_exists_vars: list[str] = []
         # Nodes (by id) that are an operand of AND.
         self._and_operands: set[int] = set()
         # Conditions (by id) at the top: nothing but AND and OR between them
@@ -606,6 +609,20 @@ class Converter(Interpreter[Token, None]):
         rhs_literal = _get_literal_token(rhs)
         lhs_literal = _get_literal_token(lhs)
 
+        # A duration compared with anything has no value that compares by
+        # length on MySQL, SQLite and OpenSearch (conformance SPEC.md,
+        # "Durations outside timestamp arithmetic").
+        if (
+            op_name in COMPARISON_OPERATORS
+            and not self._dialect.supports_duration_values()
+            and (self._is_duration_call(lhs) or self._is_duration_call(rhs))
+        ):
+            raise UnsupportedDialectFeatureError(
+                "a duration outside timestamp arithmetic is not supported",
+                f"{type(self._dialect).__name__} has no interval value that "
+                "compares by length",
+            )
+
         # A comparison of two timestamps on SQLite compares the julianday() of
         # each side (conformance SPEC.md, "Timestamp comparisons on SQLite").
         if (
@@ -771,7 +788,30 @@ class Converter(Interpreter[Token, None]):
 
         lhs_col = self._is_null_column(lhs)
         rhs_col = self._is_null_column(rhs)
-        return (lhs_col and (rhs_col or is_literal(rhs))) or (rhs_col and is_literal(lhs))
+        if (lhs_col and (rhs_col or is_literal(rhs))) or (rhs_col and is_literal(lhs)):
+            return True
+        # Inside a Spark exists() away from the top, an element compared with
+        # any expression (conformance SPEC.md, "Comprehensions on Spark").
+        return (lhs_col and self._is_below_exists_element(lhs) and not self._is_null_or_bool(rhs)) or (
+            rhs_col and self._is_below_exists_element(rhs) and not self._is_null_or_bool(lhs)
+        )
+
+    def _is_below_exists_element(self, tree: Branch) -> bool:
+        """The iteration variable of a Spark ``exists()`` written away from
+        the top."""
+        if not self._below_exists_vars:
+            return False
+        node = self._unwrap(tree)
+        return (
+            isinstance(node, Tree)
+            and node.data == "ident"
+            and str(node.children[0]) in self._below_exists_vars
+        )
+
+    @staticmethod
+    def _is_null_or_bool(tree: Branch) -> bool:
+        tok = _get_literal_token(tree)
+        return tok is not None and (_is_null_token(tok) or _is_bool_token(tok))
 
     def _is_condition_expression(self, tree: Branch) -> bool:
         """A boolean expression that is not a column: a comparison, a logical
@@ -1199,6 +1239,19 @@ class Converter(Interpreter[Token, None]):
             self._w.write(" + ")
             self._visit_arithmetic_operand(rhs, other=lhs)
         elif op_name == "addition_sub":
+            # The difference of two timestamps is a duration (conformance
+            # SPEC.md, "Durations outside timestamp arithmetic").
+            if (
+                not self._is_duration_expression(rhs)
+                and self._is_timestamp_expression(lhs)
+                and self._is_timestamp_expression(rhs)
+            ):
+                self._dialect.write_timestamp_difference(
+                    self._w,
+                    lambda: self._visit_child(lhs),
+                    lambda: self._visit_child(rhs),
+                )
+                return
             # Check for timestamp arithmetic
             if self._is_timestamp_or_duration_context(lhs, rhs):
                 self._write_temporal_arithmetic("-", lhs, rhs)
@@ -2147,11 +2200,32 @@ class Converter(Interpreter[Token, None]):
             self._dialect.write_list_column_length(self._w, lambda: self._visit_child(obj))
             return
         if self._is_array_expression(obj):
-            self._dialect.write_array_length(
-                self._w, 1, lambda: self._visit_child(obj)
-            )
+            self._write_array_length_guarded(obj)
             return
         self._write_length(obj)
+
+    def _write_array_length_guarded(self, tree: Branch) -> None:
+        """The length of a list. Of ``map()`` or ``filter()`` (written as a
+        subquery) over a list that may be NULL it is guarded ``CASE WHEN L IS
+        NOT NULL THEN <length> END``: the subquery over a NULL list is an
+        empty list, where CEL fails (conformance SPEC.md, "NULL list
+        columns")."""
+        guard = None
+        node = self._unwrap_precedence(tree)
+        if (
+            isinstance(node, Tree)
+            and node.data == "member_dot_arg"
+            and len(node.children) > 1
+            and str(node.children[1]) in ("map", "filter")
+        ):
+            guard = self._null_list_guard(node.children[0])
+        if guard is not None:
+            self._w.write("CASE WHEN ")
+            guard()
+            self._w.write(" THEN ")
+        self._dialect.write_array_length(self._w, 1, lambda: self._visit_child(tree))
+        if guard is not None:
+            self._w.write(" END")
 
     def _write_length(self, tree: Branch) -> None:
         """Length of a string in characters, or of a bytes value in bytes."""
@@ -2187,9 +2261,7 @@ class Converter(Interpreter[Token, None]):
             self._dialect.write_list_column_length(self._w, lambda: self._visit_child(arg))
             return
         if self._is_array_expression(arg):
-            self._dialect.write_array_length(
-                self._w, 1, lambda: self._visit_child(arg)
-            )
+            self._write_array_length_guarded(arg)
             return
         self._write_length(arg)
 
@@ -2912,6 +2984,40 @@ class Converter(Interpreter[Token, None]):
             return bool(node.children) and str(node.children[0]) == "bytes"
         return self._declared_type(node) in self._BYTES_TYPE_NAMES
 
+    _INT_TYPE_NAMES = frozenset(
+        {"int", "integer", "bigint", "smallint", "tinyint", "int64", "int32", "uint", "long"}
+    )
+
+    def _is_int_expression(self, tree: Branch) -> bool:
+        """True if the expression is known to be an integer: an int or uint
+        literal, ``int(x)``, a column declared with an integer type, a
+        negation of one, or ``*``, ``/``, ``%``, ``+`` or ``-`` of two."""
+        node = self._unwrap(tree)
+        if not isinstance(node, Tree):
+            return False
+        data, children = node.data, node.children
+        if data == "literal":
+            token = children[0] if children else None
+            return isinstance(token, Token) and (_is_int_token(token) or _is_uint_token(token))
+        if data == "ident_arg":
+            return bool(children) and str(children[0]) in ("int", "uint")
+        if data == "unary" and len(children) == 2:
+            head = children[0]
+            return (
+                isinstance(head, Tree)
+                and head.data == "unary_neg"
+                and self._is_int_expression(children[1])
+            )
+        if data in ("multiplication", "addition") and len(children) == 2:
+            op_node, rhs = children
+            return (
+                isinstance(op_node, Tree)
+                and bool(op_node.children)
+                and self._is_int_expression(op_node.children[0])
+                and self._is_int_expression(rhs)
+            )
+        return self._declared_type(node) in self._INT_TYPE_NAMES
+
     # ---- Timestamp functions ----
 
     def _visit_timestamp_func(self, args: list[Branch]) -> None:
@@ -2938,6 +3044,12 @@ class Converter(Interpreter[Token, None]):
                 self._visit_child(args[0])
                 if parens:
                     self._w.write(")")
+            elif self._is_int_expression(args[0]):
+                # timestamp(n) of an int is n seconds after the Unix epoch
+                # (conformance SPEC.md, "Timestamps from numbers").
+                self._dialect.write_timestamp_from_unix_seconds(
+                    self._w, lambda: self._visit_child(args[0])
+                )
             else:
                 self._dialect.write_timestamp_cast(
                     self._w, lambda: self._visit_child(args[0])
@@ -3341,10 +3453,11 @@ class Converter(Interpreter[Token, None]):
         element makes it NULL, so ``x == v`` is ``x <=> v`` there.
         ``all()`` is ``forall(L, x -> p)``, ``p`` never at the top. Both are
         NULL for a NULL list, so neither takes a list guard. ``exists_one()``
-        is ``size(filter(L, x -> p)) = 1``, guarded away from the top, since
-        ``size()`` of a NULL array is -1 without ANSI mode; over a list of
-        objects whose predicate reads a field of the element it is ``CASE
-        WHEN forall(L, x -> (p) IS NOT NULL) THEN ... END`` wherever it is.
+        is ``array_size(filter(L, x -> p)) = 1``, with no list guard either:
+        ``array_size()`` of a NULL array is NULL (``size()`` would be -1
+        without ANSI mode). Over a list of objects whose predicate reads a
+        field of the element it is ``CASE WHEN forall(L, x -> (p) IS NOT
+        NULL) THEN ... END`` wherever it is.
         ``map()`` is ``transform(L, x -> e)`` (``transform(filter(L, x -> p),
         x -> e)`` with a filter) and ``filter()`` is ``filter(L, x -> p)``.
         """
@@ -3384,7 +3497,14 @@ class Converter(Interpreter[Token, None]):
             return lambda: self._visit_condition(args[1], top=at_top)
 
         if macro_name == "exists":
-            call("exists", write_list, predicate(top))
+            if top:
+                call("exists", write_list, predicate(top))
+            else:
+                self._below_exists_vars.append(iter_var)
+                try:
+                    call("exists", write_list, predicate(top))
+                finally:
+                    self._below_exists_vars.pop()
         elif macro_name == "all":
             call("forall", write_list, predicate(False))
         elif macro_name == "filter":
@@ -3400,8 +3520,7 @@ class Converter(Interpreter[Token, None]):
                 self._reads_field_of(iter_var, [args[1]])
                 and self._json_array_source(source) is not None
             )
-            guard = None if top or objects else self._null_list_guard(source)
-            parens = under_not and (objects or guard is not None)
+            parens = under_not
             if parens:
                 self._w.write("(")
             if objects:
@@ -3413,14 +3532,10 @@ class Converter(Interpreter[Token, None]):
                 self._w.write("CASE WHEN ")
                 call("forall", write_list, all_decided)
                 self._w.write(" THEN ")
-            elif guard is not None:
-                self._w.write("CASE WHEN ")
-                guard()
-                self._w.write(" THEN ")
-            self._w.write("size(")
+            self._w.write("array_size(")
             call("filter", write_list, predicate(True))
             self._w.write(") = 1")
-            if objects or guard is not None:
+            if objects:
                 self._w.write(" END")
             if parens:
                 self._w.write(")")
@@ -4614,15 +4729,36 @@ class Converter(Interpreter[Token, None]):
             and not (isinstance(child, Tree) and child.data == "exprlist")
         )
 
+    def _is_duration_call(self, tree: Branch) -> bool:
+        """``duration(s)``, parentheses ignored."""
+        node = self._unwrap(tree)
+        return (
+            isinstance(node, Tree)
+            and node.data == "ident_arg"
+            and bool(node.children)
+            and str(node.children[0]) == "duration"
+        )
+
     def _write_temporal_arithmetic(self, op: str, value: Branch, duration: Branch) -> None:
         """``value <op> duration``, where ``value`` is a timestamp, date,
         datetime or time."""
-        self._dialect.write_temporal_arithmetic(
-            self._w, op,
-            self._date_kind(value) or "timestamp",
-            lambda: self._visit_child(value),
-            lambda: self._visit_child(duration),
-        )
+        kind = self._date_kind(value) or "timestamp"
+        write_value = lambda: self._visit_child(value)  # noqa: E731
+        write_dur = lambda: self._visit_child(duration)  # noqa: E731
+        node = self._unwrap(duration)
+        if (
+            kind == "timestamp"
+            and isinstance(node, Tree)
+            and node.data == "ident_arg"
+            and str(node.children[0]) == "interval"
+        ):
+            # A CEL timestamp plus or minus interval() (conformance SPEC.md,
+            # "Intervals").
+            self._dialect.write_timestamp_interval_arithmetic(
+                self._w, op, write_value, write_dur
+            )
+            return
+        self._dialect.write_temporal_arithmetic(self._w, op, kind, write_value, write_dur)
 
     _DATE_KINDS = frozenset({"date", "datetime", "time"})
     _DATE_CONSTRUCTOR_KINDS = {
@@ -4733,6 +4869,7 @@ class Converter(Interpreter[Token, None]):
         shifts: list[tuple[str, Branch]] = []
         value: Branch = tree
         digits: int | None = None
+        unix_seconds = False
         steps = 0
 
         def step(into: Branch) -> None:
@@ -4771,6 +4908,7 @@ class Converter(Interpreter[Token, None]):
                 value = args[0]
                 if not self._is_timestamp_expression(value):
                     digits = self._timestamp_literal_fraction_digits(value)
+                    unix_seconds = digits is None and self._is_int_expression(value)
                     break
 
             def write_value() -> None:
@@ -4784,6 +4922,7 @@ class Converter(Interpreter[Token, None]):
                 write_value,
                 [(op, shift_writer(duration)) for op, duration in shifts],
                 digits,
+                unix_seconds=unix_seconds,
             )
         finally:
             self._depth -= steps

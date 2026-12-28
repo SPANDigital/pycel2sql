@@ -114,6 +114,30 @@ def test_write_duration(d: OpenSearchDialect) -> None:
     assert w.getvalue() == "INTERVAL 250000 MICROSECOND"
 
 
+@pytest.mark.parametrize(
+    "expr",
+    [
+        'duration("10s") > duration("9s")',
+        'duration("1500us") > duration("1ms")',
+        'updated_at - created_at > duration("2904h")',
+        "updated_at - created_at",
+    ],
+)
+def test_duration_values_unsupported(d: OpenSearchDialect, expr: str) -> None:
+    # An interval of microseconds compares wrongly, and there is no - of two
+    # timestamps (conformance SPEC.md, "Durations outside timestamp
+    # arithmetic"). A duration alone is still written.
+    with pytest.raises(UnsupportedDialectFeatureError):
+        convert(expr, dialect=d)
+    assert convert('duration("10s")', dialect=d) == "INTERVAL 10 SECOND"
+
+
+def test_timestamp_of_int(d: OpenSearchDialect) -> None:
+    assert convert("created_at > timestamp(1704067200)", dialect=d) == (
+        "created_at > FROM_UNIXTIME(1704067200)"
+    )
+
+
 def test_comprehension_forms(d: OpenSearchDialect) -> None:
     # No subquery over a list: EXISTS (SELECT * FROM parent.field AS x ...)
     # runs on the plugin's legacy engine only.

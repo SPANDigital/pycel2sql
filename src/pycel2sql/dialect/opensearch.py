@@ -321,6 +321,11 @@ class OpenSearchDialect(Dialect):
         write_expr()
         w.write(") AS LONG)")
 
+    def write_timestamp_from_unix_seconds(self, w: StringIO, write_expr: WriteFunc) -> None:
+        w.write("FROM_UNIXTIME(")
+        write_expr()
+        w.write(")")
+
     def write_timestamp_cast(self, w: StringIO, write_expr: WriteFunc) -> None:
         w.write("CAST(")
         write_expr()
@@ -405,6 +410,9 @@ class OpenSearchDialect(Dialect):
         raise _unsupported("a membership test on a multi-value field")
 
     # --- Timestamps ---
+
+    def supports_duration_values(self) -> bool:
+        return False
 
     def write_duration(self, w: StringIO, value: int, unit: str) -> None:
         # OpenSearch has no MILLISECOND unit: milliseconds are written in

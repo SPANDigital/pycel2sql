@@ -108,6 +108,11 @@ class DuckDBDialect(Dialect):
         write_expr()
         w.write(")::BIGINT")
 
+    def write_timestamp_from_unix_seconds(self, w: StringIO, write_expr: WriteFunc) -> None:
+        w.write("to_timestamp(")
+        write_expr()
+        w.write(")")
+
     def write_timestamp_cast(self, w: StringIO, write_expr: WriteFunc) -> None:
         w.write("CAST(")
         write_expr()

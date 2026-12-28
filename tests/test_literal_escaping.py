@@ -348,7 +348,7 @@ class TestDurationArithmetic:
             "mysql": "created_at + INTERVAL n HOUR < other_at",
             "sqlite": "julianday(created_at, (n)||' hours') < julianday(other_at)",
             "duckdb": "created_at + INTERVAL (n) HOUR < other_at",
-            "bigquery": "TIMESTAMP_ADD(created_at, INTERVAL n HOUR) < other_at",
+            "bigquery": "created_at + INTERVAL n HOUR < other_at",
             "spark": "created_at + (n) * INTERVAL 1 HOUR < other_at",
         }),
     )
@@ -493,12 +493,48 @@ class TestDurationParsing:
         [
             'created_at + duration("1500us") < other_at',
             '(created_at - duration("2us")).getMilliseconds() == 0',
-            'duration("1001us") == duration("1001us")',
         ],
     )
     def test_sqlite_finer_than_a_millisecond(self, expr):
         with pytest.raises(UnsupportedDialectFeatureError, match="finer than"):
             convert(expr, dialect=_DIALECTS["sqlite"])
+
+    # A duration compared with a duration, or the difference of two
+    # timestamps, outside timestamp arithmetic (conformance SPEC.md,
+    # "Durations outside timestamp arithmetic"): an interval on PostgreSQL,
+    # DuckDB, BigQuery and Spark; unsupported on MySQL, SQLite and OpenSearch,
+    # whatever the precision.
+    @pytest.mark.parametrize("name", ["mysql", "sqlite"])
+    @pytest.mark.parametrize(
+        "expr",
+        [
+            'duration("10s") > duration("9s")',
+            'duration("1001us") == duration("1001us")',
+            'updated_at - created_at > duration("2904h")',
+            'updated_at - created_at',
+        ],
+    )
+    def test_duration_values_unsupported(self, name, expr):
+        with pytest.raises(UnsupportedDialectFeatureError):
+            convert(expr, dialect=_DIALECTS[name])
+
+    @pytest.mark.parametrize(
+        "name,expected",
+        [
+            ("postgres", "updated_at - created_at > INTERVAL '2904 HOUR'"),
+            ("duckdb", "updated_at - created_at > INTERVAL 2904 HOUR"),
+            ("bigquery", "updated_at - created_at > INTERVAL 2904 HOUR"),
+            ("spark", "updated_at - created_at > INTERVAL 2904 HOUR"),
+        ],
+    )
+    def test_timestamp_difference(self, name, expected):
+        expr = 'updated_at - created_at > duration("2904h")'
+        assert convert(expr, dialect=_DIALECTS[name]) == expected
+
+    @pytest.mark.parametrize("name", ["mysql", "sqlite"])
+    def test_bare_duration_still_written(self, name):
+        # Not compared: the suite writes a duration alone as it is.
+        convert('duration("10s")', dialect=_DIALECTS[name])
 
     def test_microseconds_off_sqlite(self):
         assert convert(

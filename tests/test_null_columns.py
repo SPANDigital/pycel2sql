@@ -162,7 +162,7 @@ class TestNullListColumns:
             (SQ, "json_array_length(t.arr)"),
             (DU, "array_length(t.arr)"),
             (BQ, "ARRAY_LENGTH(t.arr)"),
-            (SP, "size(t.arr)"),
+            (SP, "array_size(t.arr)"),
         ],
     )
     def test_size_of_a_field(self, dialect, want: str) -> None:
@@ -170,7 +170,14 @@ class TestNullListColumns:
         assert _t("size(t.arr)", dialect) == want
 
     def test_size_of_a_computed_list_keeps_coalesce(self) -> None:
-        assert _t('size(t.arr.filter(x, x != "a"))', PG).startswith("COALESCE(ARRAY_LENGTH(")
+        # map()/filter() of a NULL list is an empty subquery, so its size is
+        # guarded (conformance SPEC.md, "NULL list columns").
+        assert _t('size(t.arr.filter(x, x != "a"))', PG) == (
+            "CASE WHEN t.arr IS NOT NULL THEN COALESCE(ARRAY_LENGTH(ARRAY(SELECT x FROM"
+            " UNNEST(t.arr) AS x WHERE x IS DISTINCT FROM 'a'), 1), 0) END"
+        )
+        # A list literal is never NULL: no guard.
+        assert _t('size([1, 2].filter(x, x > 1))', PG).startswith("COALESCE(ARRAY_LENGTH(")
 
     def test_all_of_a_field_is_guarded_at_the_top(self) -> None:
         assert _t('t.arr.all(x, x.startsWith("a"))', DU) == (

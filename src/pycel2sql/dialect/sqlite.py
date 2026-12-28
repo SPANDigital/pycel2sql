@@ -231,6 +231,12 @@ class SQLiteDialect(Dialect):
         write_expr()
         w.write(")")
 
+    def write_timestamp_from_unix_seconds(self, w: StringIO, write_expr: WriteFunc) -> None:
+        # datetime(n) reads n as a Julian day number.
+        w.write("datetime(")
+        write_expr()
+        w.write(", 'unixepoch')")
+
     def write_timestamp_literal_cast(
         self, w: StringIO, write_expr: WriteFunc, fraction_digits: int
     ) -> None:
@@ -254,6 +260,8 @@ class SQLiteDialect(Dialect):
         write_value: WriteFunc,
         shifts: Sequence[tuple[str, WriteFunc]],
         fraction_digits: int | None,
+        *,
+        unix_seconds: bool = False,
     ) -> None:
         # Text compares as time only when both sides have the same number of
         # fraction digits ('...07.1' < '...07.100'), and datetime(x, m) drops
@@ -264,6 +272,9 @@ class SQLiteDialect(Dialect):
             _check_literal_fraction(fraction_digits)
         w.write("julianday(")
         write_value()
+        if unix_seconds:
+            # julianday(n) reads n as a Julian day number.
+            w.write(", 'unixepoch'")
         for op, write_dur in shifts:
             w.write(", ")
             self._write_modifier(w, op, write_dur)
@@ -394,6 +405,9 @@ class SQLiteDialect(Dialect):
         # SQLite computes a time to the millisecond: '+0.0015 seconds' adds
         # 2 milliseconds.
         return 1_000_000
+
+    def supports_duration_values(self) -> bool:
+        return False
 
     def write_duration(self, w: StringIO, value: int, unit: str) -> None:
         # SQLite has no interval type: a duration is a datetime() modifier

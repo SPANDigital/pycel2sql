@@ -53,7 +53,7 @@ class TestComprehensionWithSchemaFields:
             "data.tags.filter(t, t.startsWith('a')).size() > 0",
             schemas=self._schemas(),
         )
-        assert result == "COALESCE(ARRAY_LENGTH(ARRAY(SELECT t FROM UNNEST(data.tags) AS t WHERE t LIKE 'a%' ESCAPE E'\\\\'), 1), 0) > 0"
+        assert result == "CASE WHEN data.tags IS NOT NULL THEN COALESCE(ARRAY_LENGTH(ARRAY(SELECT t FROM UNNEST(data.tags) AS t WHERE t LIKE 'a%' ESCAPE E'\\\\'), 1), 0) END > 0"
 
     def test_map_with_field(self):
         result = convert(

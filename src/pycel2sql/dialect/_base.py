@@ -398,6 +398,13 @@ class Dialect(ABC):
     @abstractmethod
     def write_timestamp_cast(self, w: StringIO, write_expr: WriteFunc) -> None: ...
 
+    def write_timestamp_from_unix_seconds(self, w: StringIO, write_expr: WriteFunc) -> None:
+        """``timestamp(n)`` of an int: the instant ``n`` seconds after the Unix
+        epoch (the conformance suite's SPEC.md, "Timestamps from numbers").
+        The default is ``write_timestamp_cast``, which reads seconds only on
+        Spark; every other dialect overrides it."""
+        self.write_timestamp_cast(w, write_expr)
+
     def write_timestamp_literal_cast(
         self, w: StringIO, write_expr: WriteFunc, fraction_digits: int
     ) -> None:
@@ -652,13 +659,17 @@ class Dialect(ABC):
         write_value: WriteFunc,
         shifts: Sequence[tuple[str, WriteFunc]],
         fraction_digits: int | None,
+        *,
+        unix_seconds: bool = False,
     ) -> None:
         """One side of a comparison of two timestamps where
         ``compares_timestamps_by_julian_day()``: the timestamp ``write_value``
         writes, with each duration of ``shifts`` added (``"+"``) or subtracted
         (``"-"``) in order. ``fraction_digits`` is the number of digits of the
         fraction of a second of a timestamp literal, whose string
-        ``write_value`` then writes, and None for any other timestamp."""
+        ``write_value`` then writes, and None for any other timestamp.
+        ``unix_seconds`` is True when ``write_value`` writes an int, the
+        argument of ``timestamp(n)``: seconds after the Unix epoch."""
         raise NotImplementedError(
             f"{type(self).__name__} does not compare timestamps by another value"
         )
@@ -706,6 +717,43 @@ class Dialect(ABC):
         write_ts()
         w.write(f" {op} ")
         write_dur()
+
+    def write_timestamp_interval_arithmetic(
+        self,
+        w: StringIO,
+        op: str,
+        write_ts: WriteFunc,
+        write_interval: WriteFunc,
+    ) -> None:
+        """A CEL timestamp plus or minus ``interval()`` (the ``sql-datetime``
+        environment). Default: ``write_temporal_arithmetic`` of a timestamp.
+        BigQuery overrides it with the infix form (conformance SPEC.md,
+        "Intervals")."""
+        self.write_temporal_arithmetic(w, op, "timestamp", write_ts, write_interval)
+
+    def write_timestamp_difference(
+        self, w: StringIO, write_lhs: WriteFunc, write_rhs: WriteFunc
+    ) -> None:
+        """The difference of two timestamps, a duration. Default: the interval
+        ``<lhs> - <rhs>``. Where there is no interval value
+        (``supports_duration_values()`` is False) it fails (conformance
+        SPEC.md, "Durations outside timestamp arithmetic")."""
+        if not self.supports_duration_values():
+            raise UnsupportedDialectFeatureError(
+                "the difference of two timestamps is not supported",
+                f"{type(self).__name__} has no interval value for timestamp - timestamp",
+            )
+        write_lhs()
+        w.write(" - ")
+        write_rhs()
+
+    def supports_duration_values(self) -> bool:
+        """Whether a duration outside timestamp arithmetic (either side of
+        ``duration("10s") > duration("9s")``, or ``ts1 - ts2``) is a value
+        that compares by length. False for MySQL, SQLite and OpenSearch
+        (conformance SPEC.md, "Durations outside timestamp arithmetic").
+        Default: True."""
+        return True
 
     def write_date_arithmetic(
         self,

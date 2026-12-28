@@ -230,6 +230,11 @@ class MySQLDialect(Dialect):
         write_expr()
         w.write(")")
 
+    def write_timestamp_from_unix_seconds(self, w: StringIO, write_expr: WriteFunc) -> None:
+        w.write("FROM_UNIXTIME(")
+        write_expr()
+        w.write(")")
+
     def write_timestamp_cast(self, w: StringIO, write_expr: WriteFunc) -> None:
         # CAST(x AS DATETIME) is DATETIME(0), which rounds a fraction in x
         # away; DATETIME(6) keeps it and still equals a whole second stored
@@ -385,6 +390,9 @@ class MySQLDialect(Dialect):
 
     # --- Timestamps ---
     # write_duration / write_interval: inherit the base `INTERVAL <n> <unit>` defaults.
+
+    def supports_duration_values(self) -> bool:
+        return False
 
     def write_duration(self, w: StringIO, value: int, unit: str) -> None:
         # MySQL has no MILLISECOND unit (INTERVAL 100 MILLISECOND is a syntax
