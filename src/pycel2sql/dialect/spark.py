@@ -630,6 +630,19 @@ class SparkDialect(Dialect):
         self.write_json_array_elements(w, is_jsonb, True, lambda: write_array(True))
         w.write(f" AS {iter_var}")
 
+    def comprehensions_as_lambdas(self) -> bool:
+        # A subquery over EXPLODE does not run: AS x names the table, not its
+        # column, and the subquery cannot see a column of the outer row
+        # (conformance SPEC.md, "Comprehensions on Spark").
+        return True
+
+    def write_json_array_as_list(self, w: StringIO, write_array: WriteFunc) -> None:
+        # An element that is an object comes out of ARRAY<STRING> as its JSON
+        # text, which get_json_object reads.
+        w.write("from_json(")
+        write_array()
+        w.write(", 'ARRAY<STRING>')")
+
     def write_array_subquery_open(self, w: StringIO) -> None:
         # Spark has no ARRAY(SELECT ...) constructor; collect_list() is the
         # closest equivalent.

@@ -1018,6 +1018,21 @@ class Dialect(ABC):
             f"{type(self).__name__} does not implement write_nested_field",
         )
 
+    def comprehensions_as_lambdas(self) -> bool:
+        """Whether a comprehension is a higher-order function whose lambda
+        takes the iteration variable, rather than a subquery over the
+        unnested list (conformance SPEC.md, "Comprehensions on Spark"):
+        ``exists(L, x -> p)``, ``forall(L, x -> p)``, ``size(filter(L, x ->
+        p)) = 1``, ``transform(L, x -> e)`` and ``filter(L, x -> p)``. A list
+        held in JSON is written with ``write_json_array_as_list``. Default:
+        False."""
+        return False
+
+    def write_json_array_as_list(self, w: StringIO, write_array: WriteFunc) -> None:
+        """A JSON array as a native list, the argument of a higher-order
+        function (see ``comprehensions_as_lambdas``)."""
+        raise NotImplementedError
+
     def supports_subquery_expressions(self) -> bool:
         """Whether a subquery can be used as a value, as ``exists_one()``,
         ``map()`` and ``filter()`` need. When False the converter raises

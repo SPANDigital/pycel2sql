@@ -2128,9 +2128,9 @@ class Converter(Interpreter[Token, None]):
                 self._w, lambda: self._visit_child(obj)
             )
             return
-        if self._is_native_list_column(obj):
+        if self._is_native_list_column(obj) or self._is_lambda_comprehension_result(obj):
             # NULL for a NULL list, as CEL fails on size(null) (SPEC.md, "NULL
-            # list columns").
+            # list columns"); so is transform() or filter() of one.
             self._dialect.write_list_column_length(self._w, lambda: self._visit_child(obj))
             return
         if self._is_array_expression(obj):
@@ -2168,9 +2168,9 @@ class Converter(Interpreter[Token, None]):
                 self._w, lambda: self._visit_child(arg)
             )
             return
-        if self._is_native_list_column(arg):
+        if self._is_native_list_column(arg) or self._is_lambda_comprehension_result(arg):
             # NULL for a NULL list, as CEL fails on size(null) (SPEC.md, "NULL
-            # list columns").
+            # list columns"); so is transform() or filter() of one.
             self._dialect.write_list_column_length(self._w, lambda: self._visit_child(arg))
             return
         if self._is_array_expression(arg):
@@ -3245,6 +3245,15 @@ class Converter(Interpreter[Token, None]):
             return
         if negated:
             raise _unsupported_comprehension(self._dialect, "a negated exists()")
+        if self._dialect.comprehensions_as_lambdas():
+            self._comprehension_depth += 1
+            try:
+                self._write_lambda_comprehension(
+                    source, macro_name, args, top=top, under_not=under_not
+                )
+            finally:
+                self._comprehension_depth -= 1
+            return
 
         if macro_name in ("exists_one", "map", "filter") and (
             not self._dialect.supports_subquery_expressions()
@@ -3275,6 +3284,122 @@ class Converter(Interpreter[Token, None]):
                 raise UnsupportedExpressionError(f"unsupported comprehension: {macro_name}")
         finally:
             self._comprehension_depth -= 1
+
+    # ---- Comprehensions as higher-order functions (Dialect.comprehensions_as_lambdas) ----
+
+    def _write_lambda_comprehension(
+        self,
+        source: Branch,
+        macro_name: str,
+        args: list[Branch],
+        *,
+        top: bool,
+        under_not: bool,
+    ) -> None:
+        """A comprehension as a higher-order function (conformance SPEC.md,
+        "Comprehensions on Spark").
+
+        ``exists()`` is ``exists(L, x -> p)``, with ``p`` at the top only
+        where the ``exists()`` is: away from the top a NULL predicate on an
+        element makes it NULL, so ``x == v`` is ``x <=> v`` there.
+        ``all()`` is ``forall(L, x -> p)``, ``p`` never at the top. Both are
+        NULL for a NULL list, so neither takes a list guard. ``exists_one()``
+        is ``size(filter(L, x -> p)) = 1``, guarded away from the top, since
+        ``size()`` of a NULL array is -1 without ANSI mode; over a list of
+        objects whose predicate reads a field of the element it is ``CASE
+        WHEN forall(L, x -> (p) IS NOT NULL) THEN ... END`` wherever it is.
+        ``map()`` is ``transform(L, x -> e)`` (``transform(filter(L, x -> p),
+        x -> e)`` with a filter) and ``filter()`` is ``filter(L, x -> p)``.
+        """
+        if macro_name == "map":
+            if len(args) not in (2, 3):
+                raise InvalidArgumentsError("map() requires 2 or 3 arguments")
+        elif macro_name in ("all", "exists", "exists_one", "filter"):
+            if len(args) != 2:
+                raise InvalidArgumentsError(f"{macro_name}() requires exactly 2 arguments")
+        else:
+            raise UnsupportedExpressionError(f"unsupported comprehension: {macro_name}")
+        iter_var = self._get_ident_name(args[0])
+        body = args[1:]
+
+        def write_list() -> None:
+            json_source = self._json_array_source(source)
+            if json_source is not None:
+                write_array = json_source[0]
+                self._dialect.write_json_array_as_list(self._w, lambda: write_array(True))
+            else:
+                self._visit_child(source)
+
+        def call(func: str, write_lst: Callable[[], None], write_body: Callable[[], None]) -> None:
+            # The list is written before the variable is bound: it is read
+            # in the scope around the lambda.
+            self._w.write(f"{func}(")
+            write_lst()
+            self._w.write(f", {iter_var} -> ")
+            self._bind_iter_var(iter_var, source, body)
+            try:
+                write_body()
+            finally:
+                self._unbind_iter_var(iter_var)
+            self._w.write(")")
+
+        def predicate(at_top: bool) -> Callable[[], None]:
+            return lambda: self._visit_condition(args[1], top=at_top)
+
+        if macro_name == "exists":
+            call("exists", write_list, predicate(top))
+        elif macro_name == "all":
+            call("forall", write_list, predicate(False))
+        elif macro_name == "filter":
+            call("filter", write_list, predicate(True))
+        elif macro_name == "map":
+            write_src = write_list
+            if len(args) == 3:
+                def write_src() -> None:
+                    call("filter", write_list, predicate(True))
+            call("transform", write_src, lambda: self._visit_child(args[-1]))
+        else:
+            objects = (
+                self._reads_field_of(iter_var, [args[1]])
+                and self._json_array_source(source) is not None
+            )
+            guard = None if top or objects else self._null_list_guard(source)
+            parens = under_not and (objects or guard is not None)
+            if parens:
+                self._w.write("(")
+            if objects:
+                def all_decided() -> None:
+                    self._w.write("(")
+                    self._visit_predicate(args[1])
+                    self._w.write(") IS NOT NULL")
+
+                self._w.write("CASE WHEN ")
+                call("forall", write_list, all_decided)
+                self._w.write(" THEN ")
+            elif guard is not None:
+                self._w.write("CASE WHEN ")
+                guard()
+                self._w.write(" THEN ")
+            self._w.write("size(")
+            call("filter", write_list, predicate(True))
+            self._w.write(") = 1")
+            if objects or guard is not None:
+                self._w.write(" END")
+            if parens:
+                self._w.write(")")
+
+    def _is_lambda_comprehension_result(self, tree: Branch) -> bool:
+        """Whether ``tree`` is ``map()`` or ``filter()`` written as a
+        higher-order function, whose ``size()`` is the bare array size."""
+        if not self._dialect.comprehensions_as_lambdas():
+            return False
+        node = self._unwrap_precedence(tree)
+        return (
+            isinstance(node, Tree)
+            and node.data == "member_dot_arg"
+            and len(node.children) > 1
+            and str(node.children[1]) in ("map", "filter")
+        )
 
     # ---- exists() without a subquery (Dialect.exists_as_field_predicate) ----
 

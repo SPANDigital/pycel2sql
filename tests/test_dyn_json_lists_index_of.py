@@ -95,11 +95,10 @@ class TestDynListOfObjects:
             ),
             (
                 SP,
-                "CASE WHEN get_json_object(t.meta, '$.variants') IS NOT NULL THEN FALSE NOT IN"
-                " (SELECT CASE WHEN is_variant_null(variant_get(parse_json(v), '$.color'))"
-                " THEN FALSE ELSE get_json_object(v, '$.color') = 'red' END FROM"
-                " EXPLODE(from_json(get_json_object(t.meta, '$.variants'), 'ARRAY<STRING>'))"
-                " AS v) END",
+                # forall() is NULL for a NULL array: no list guard.
+                "forall(from_json(get_json_object(t.meta, '$.variants'), 'ARRAY<STRING>'),"
+                " v -> CASE WHEN is_variant_null(variant_get(parse_json(v), '$.color'))"
+                " THEN FALSE ELSE get_json_object(v, '$.color') = 'red' END)",
             ),
         ],
     )

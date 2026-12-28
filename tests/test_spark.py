@@ -256,10 +256,44 @@ class TestSparkTypeCasting:
 
 
 class TestSparkComprehensions:
-    def test_exists_uses_explode_and_collect_list(self, d):
-        result = convert("[1, 2, 3].exists(x, x > 1)", dialect=d)
-        # The comprehension scaffolding should reference EXPLODE.
-        assert "EXPLODE" in result
+    # Comprehensions are higher-order functions (conformance SPEC.md,
+    # "Comprehensions on Spark"): a subquery over EXPLODE does not run.
+
+    _TAGS = {"t": Schema([FieldSchema(name="tags", type="text", repeated=True)])}
+
+    @pytest.mark.parametrize(
+        ("cel", "expected"),
+        [
+            ("[1, 2, 3].exists(x, x > 1)", "exists(array(1, 2, 3), x -> x > 1)"),
+            ('t.tags.all(x, x != "a")', "forall(t.tags, x -> NOT (x <=> 'a'))"),
+            ('t.tags.exists_one(x, x == "a")', "size(filter(t.tags, x -> x = 'a')) = 1"),
+            # size() of a NULL array is -1 without ANSI mode: guarded away
+            # from the top.
+            (
+                '!t.tags.exists_one(x, x == "a")',
+                "NOT (CASE WHEN t.tags IS NOT NULL THEN size(filter(t.tags, x -> x = 'a')) = 1"
+                " END)",
+            ),
+            # Away from the top a NULL predicate makes exists() NULL.
+            ('!t.tags.exists(x, x == "a")', "NOT exists(t.tags, x -> x <=> 'a')"),
+            (
+                't.tags.map(x, x + "!").size() == 2',
+                "size(transform(t.tags, x -> concat(x, '!'))) = 2",
+            ),
+            (
+                't.tags.map(x, x != "a", x + "!").size() == 2',
+                "size(transform(filter(t.tags, x -> NOT (x <=> 'a')), x -> concat(x, '!'))) = 2",
+            ),
+            ('t.tags.filter(x, x == "a").size() > 0', "size(filter(t.tags, x -> x = 'a')) > 0"),
+        ],
+    )
+    def test_higher_order_functions(self, d, cel, expected):
+        assert convert(cel, dialect=d, schemas=self._TAGS) == expected
+
+    def test_higher_order_function_parameters(self, d):
+        result = convert_parameterized('t.tags.exists(x, x == "p")', dialect=d, schemas=self._TAGS)
+        assert result.sql == "exists(t.tags, x -> x = ?)"
+        assert result.parameters == ["p"]
 
 
 class TestSparkStructs:
