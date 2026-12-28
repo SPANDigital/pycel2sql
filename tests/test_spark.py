@@ -78,7 +78,7 @@ class TestSparkArrays:
     def test_array_length(self, d):
         schemas = {"t": Schema([FieldSchema("arr", repeated=True)])}
         result = convert("t.arr.size()", dialect=d, schemas=schemas)
-        assert result == "size(t.arr)"
+        assert result == "array_size(t.arr)"
 
     def test_empty_typed_array(self, d):
         result = convert('"a,b".split(",", 0)', dialect=d)
@@ -266,25 +266,30 @@ class TestSparkComprehensions:
         [
             ("[1, 2, 3].exists(x, x > 1)", "exists(array(1, 2, 3), x -> x > 1)"),
             ('t.tags.all(x, x != "a")', "forall(t.tags, x -> NOT (x <=> 'a'))"),
-            ('t.tags.exists_one(x, x == "a")', "size(filter(t.tags, x -> x = 'a')) = 1"),
-            # size() of a NULL array is -1 without ANSI mode: guarded away
-            # from the top.
+            ('t.tags.exists_one(x, x == "a")', "array_size(filter(t.tags, x -> x = 'a')) = 1"),
+            # array_size() of a NULL array is NULL: no list guard.
             (
                 '!t.tags.exists_one(x, x == "a")',
-                "NOT (CASE WHEN t.tags IS NOT NULL THEN size(filter(t.tags, x -> x = 'a')) = 1"
-                " END)",
+                "NOT (array_size(filter(t.tags, x -> x = 'a')) = 1)",
             ),
+            # Away from the top an element compared with any expression is
+            # null-safe (conformance SPEC.md, "Comprehensions on Spark").
+            (
+                '!t.tags.exists(x, x == t.name + "!")',
+                "NOT exists(t.tags, x -> x <=> concat(t.name, '!'))",
+            ),
+            ('t.tags.exists(x, x == t.name + "!")', "exists(t.tags, x -> x = concat(t.name, '!'))"),
             # Away from the top a NULL predicate makes exists() NULL.
             ('!t.tags.exists(x, x == "a")', "NOT exists(t.tags, x -> x <=> 'a')"),
             (
                 't.tags.map(x, x + "!").size() == 2',
-                "size(transform(t.tags, x -> concat(x, '!'))) = 2",
+                "array_size(transform(t.tags, x -> concat(x, '!'))) = 2",
             ),
             (
                 't.tags.map(x, x != "a", x + "!").size() == 2',
-                "size(transform(filter(t.tags, x -> NOT (x <=> 'a')), x -> concat(x, '!'))) = 2",
+                "array_size(transform(filter(t.tags, x -> NOT (x <=> 'a')), x -> concat(x, '!'))) = 2",
             ),
-            ('t.tags.filter(x, x == "a").size() > 0', "size(filter(t.tags, x -> x = 'a')) > 0"),
+            ('t.tags.filter(x, x == "a").size() > 0', "array_size(filter(t.tags, x -> x = 'a')) > 0"),
         ],
     )
     def test_higher_order_functions(self, d, cel, expected):

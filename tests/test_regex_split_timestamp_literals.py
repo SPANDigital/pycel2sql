@@ -388,15 +388,15 @@ class TestSparkSplitDelimiter:
 
     def test_with_limit(self) -> None:
         assert _convert("spark", "default", 'name.split("|", 2).size() == 2') == (
-            "size(split(name, '\\\\|', 2)) = 2"
+            "array_size(split(name, '\\\\|', 2)) = 2"
         )
         sql, params = _convert_parameterized("spark", "default", 'name.split("|", 2).size() == 2')
-        assert sql == "size(split(name, ?, 2)) = ?"
+        assert sql == "array_size(split(name, ?, 2)) = ?"
         assert params == ["\\|", 2]
 
     def test_raw_string_delimiter(self) -> None:
         assert _convert("spark", "default", 'name.split(r"a.b").size() == 1') == (
-            "size(split(name, 'a\\\\.b')) = 1"
+            "array_size(split(name, 'a\\\\.b')) = 1"
         )
 
     def test_not_literal_with_limit_fails(self) -> None:
@@ -406,7 +406,7 @@ class TestSparkSplitDelimiter:
     def test_not_literal_unwritten_delimiter_converts(self) -> None:
         # A limit of 0 or 1 does not write the delimiter.
         assert _convert("spark", "default", "name.split(pattern, 1).size() == 1") == (
-            "size(CASE WHEN name IS NOT NULL THEN array(name) END) = 1"
+            "array_size(CASE WHEN name IS NOT NULL THEN array(name) END) = 1"
         )
 
     @pytest.mark.parametrize("dialect", ["postgresql", "duckdb", "bigquery"])

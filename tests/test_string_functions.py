@@ -308,7 +308,7 @@ class TestSplitSize:
             (PostgresDialect(), "CARDINALITY(regexp_split_to_array(name, '***=' || ' ')) = 3"),
             (DuckDBDialect(), "array_length(STRING_SPLIT(name, ' ')) = 3"),
             (BigQueryDialect(), "ARRAY_LENGTH(SPLIT(name, ' ')) = 3"),
-            (SparkDialect(), "size(split(name, ' ')) = 3"),
+            (SparkDialect(), "array_size(split(name, ' ')) = 3"),
         ],
     )
     def test_function_form(self, dialect, expected):
@@ -329,7 +329,7 @@ class TestSplitSize:
                 "STRING_SPLIT(name, ' ')[1:1] || [array_to_string(STRING_SPLIT(name, ' ')"
                 "[2:], ' ')] ELSE STRING_SPLIT(name, ' ') END) = 2",
             ),
-            (SparkDialect(), "size(split(name, ' ', 2)) = 2"),
+            (SparkDialect(), "array_size(split(name, ' ', 2)) = 2"),
         ],
     )
     def test_with_limit(self, dialect, expected):
@@ -346,7 +346,7 @@ class TestSplitSize:
             (PostgresDialect(), "COALESCE(ARRAY_LENGTH(ARRAY[1, 2], 1), 0) = 2"),
             (DuckDBDialect(), "COALESCE(array_length([1, 2]), 0) = 2"),
             (BigQueryDialect(), "ARRAY_LENGTH([1, 2]) = 2"),
-            (SparkDialect(), "COALESCE(size(array(1, 2)), 0) = 2"),
+            (SparkDialect(), "COALESCE(array_size(array(1, 2)), 0) = 2"),
         ],
     )
     def test_native_array_unchanged(self, dialect, expected):

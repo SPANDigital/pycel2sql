@@ -12,6 +12,7 @@ from pycel2sql._errors import InvalidDurationError, UnsupportedDialectFeatureErr
 from pycel2sql.dialect.bigquery import BigQueryDialect
 from pycel2sql.dialect.duckdb import DuckDBDialect
 from pycel2sql.dialect.mysql import MySQLDialect
+from pycel2sql.dialect.opensearch import OpenSearchDialect
 from pycel2sql.dialect.postgres import PostgresDialect
 from pycel2sql.dialect.spark import SparkDialect
 from pycel2sql.dialect.sqlite import SQLiteDialect
@@ -348,7 +349,7 @@ class TestDurationArithmetic:
             "mysql": "created_at + INTERVAL n HOUR < other_at",
             "sqlite": "julianday(created_at, (n)||' hours') < julianday(other_at)",
             "duckdb": "created_at + INTERVAL (n) HOUR < other_at",
-            "bigquery": "TIMESTAMP_ADD(created_at, INTERVAL n HOUR) < other_at",
+            "bigquery": "created_at + INTERVAL n HOUR < other_at",
             "spark": "created_at + (n) * INTERVAL 1 HOUR < other_at",
         }),
     )
@@ -493,12 +494,105 @@ class TestDurationParsing:
         [
             'created_at + duration("1500us") < other_at',
             '(created_at - duration("2us")).getMilliseconds() == 0',
-            'duration("1001us") == duration("1001us")',
         ],
     )
     def test_sqlite_finer_than_a_millisecond(self, expr):
         with pytest.raises(UnsupportedDialectFeatureError, match="finer than"):
             convert(expr, dialect=_DIALECTS["sqlite"])
+
+    # A duration compared with a duration, or the difference of two
+    # timestamps, outside timestamp arithmetic (conformance SPEC.md,
+    # "Durations outside timestamp arithmetic"): an interval on PostgreSQL,
+    # DuckDB, BigQuery and Spark; unsupported on MySQL, SQLite and OpenSearch,
+    # whatever the precision.
+    @pytest.mark.parametrize("name", ["mysql", "sqlite"])
+    @pytest.mark.parametrize(
+        "expr",
+        [
+            'duration("10s") > duration("9s")',
+            'duration("1001us") == duration("1001us")',
+            'updated_at - created_at > duration("2904h")',
+            'updated_at - created_at',
+        ],
+    )
+    def test_duration_values_unsupported(self, name, expr):
+        with pytest.raises(UnsupportedDialectFeatureError):
+            convert(expr, dialect=_DIALECTS[name])
+
+    @pytest.mark.parametrize(
+        "name,expected",
+        [
+            ("postgres", "updated_at - created_at > INTERVAL '2904 HOUR'"),
+            ("duckdb", "updated_at - created_at > INTERVAL 2904 HOUR"),
+            ("bigquery", "updated_at - created_at > INTERVAL 2904 HOUR"),
+            ("spark", "updated_at - created_at > INTERVAL 2904 HOUR"),
+        ],
+    )
+    def test_timestamp_difference(self, name, expected):
+        expr = 'updated_at - created_at > duration("2904h")'
+        assert convert(expr, dialect=_DIALECTS[name]) == expected
+
+    # A timestamp shifted by a duration is a timestamp: subtracting it from a
+    # timestamp is a difference of two timestamps, not a shift.
+    @pytest.mark.parametrize(
+        "name,expected",
+        [
+            (
+                "postgres",
+                "updated_at - (created_at + INTERVAL '1 HOUR')"
+                " = updated_at - (created_at - INTERVAL '2 HOUR')",
+            ),
+            (
+                "bigquery",
+                "updated_at - (TIMESTAMP_ADD(created_at, INTERVAL 1 HOUR))"
+                " = updated_at - (TIMESTAMP_SUB(created_at, INTERVAL 2 HOUR))",
+            ),
+        ],
+    )
+    def test_difference_with_a_shifted_timestamp(self, name, expected):
+        expr = (
+            'updated_at - (created_at + duration("1h"))'
+            ' == updated_at - (created_at - duration("2h"))'
+        )
+        assert convert(expr, dialect=_DIALECTS[name]) == expected
+
+    @pytest.mark.parametrize("name", ["mysql", "sqlite", "opensearch"])
+    def test_difference_with_a_shifted_timestamp_unsupported(self, name):
+        dialect = _DIALECTS.get(name) or OpenSearchDialect()
+        expr = (
+            'updated_at - (created_at + duration("1h"))'
+            ' == updated_at - (created_at - duration("2h"))'
+        )
+        with pytest.raises(
+            UnsupportedDialectFeatureError, match="difference of two timestamps"
+        ):
+            convert(expr, dialect=dialect)
+
+    # A long chain of shifts is read without exponential work: each prefix of
+    # the chain was asked whether it is a timestamp and then for its shifts,
+    # 2^n calls of _timestamp_shifts for n shifts (98,303 for 16).
+    @pytest.mark.parametrize("name", ["postgres", "sqlite", "bigquery"])
+    def test_long_shift_chain_is_not_exponential(self, name, monkeypatch):
+        from pycel2sql._converter import Converter
+
+        calls = 0
+        original = Converter._timestamp_shifts
+
+        def counting(self, tree):
+            nonlocal calls
+            calls += 1
+            return original(self, tree)
+
+        monkeypatch.setattr(Converter, "_timestamp_shifts", counting)
+        expr = "created_at" + ' - duration("1h")' * 50 + " > updated_at"
+        convert(expr, dialect=_DIALECTS[name], max_depth=1000)
+        # About 1,300 calls for 50 shifts; 2^50 before.
+        assert calls < 10_000
+
+    @pytest.mark.parametrize("name", ["mysql", "sqlite"])
+    def test_bare_duration_still_written(self, name):
+        # Not compared: the suite writes a duration alone as it is.
+        convert('duration("10s")', dialect=_DIALECTS[name])
 
     def test_microseconds_off_sqlite(self):
         assert convert(

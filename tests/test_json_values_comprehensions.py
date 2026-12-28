@@ -131,7 +131,7 @@ class TestJsonArrayColumn:
             (SQ, "json_array_length(t.jtags) = 2"),
             (DU, "json_array_length(t.jtags) = 2"),
             (BQ, "ARRAY_LENGTH(JSON_QUERY_ARRAY(t.jtags)) = 2"),
-            (SP, "size(from_json(t.jtags, 'ARRAY<STRING>')) = 2"),
+            (SP, "array_size(from_json(t.jtags, 'ARRAY<STRING>')) = 2"),
         ],
     )
     def test_size(self, dialect, expected):

@@ -368,13 +368,17 @@ class SparkDialect(Dialect):
                 f"Spark dialect does not support multi-dimensional array "
                 f"length (dimension={dimension})",
             )
-        # In Spark SQL, size(NULL) evaluates to NULL; COALESCE converts that to 0.
-        w.write("COALESCE(size(")
+        # array_size(NULL) is NULL whatever the settings (size(NULL) is -1
+        # without ANSI mode); COALESCE converts that to 0.
+        w.write("COALESCE(array_size(")
         write_expr()
         w.write("), 0)")
 
     def write_split_length(self, w: StringIO, write_split: WriteFunc) -> None:
-        w.write("size(")
+        # The length of a list is array_size() (Spark 3.3 or later): NULL for
+        # a NULL array whatever the settings, where size() is -1 without ANSI
+        # mode (conformance SPEC.md, "NULL list columns").
+        w.write("array_size(")
         write_split()
         w.write(")")
 
@@ -443,9 +447,9 @@ class SparkDialect(Dialect):
     def write_json_array_length(
         self, w: StringIO, write_expr: WriteFunc, *, is_jsonb: bool = True
     ) -> None:
-        # size(NULL) is NULL with ANSI mode (the default from Spark 4.0), so a
-        # missing list is not 0.
-        w.write("size(from_json(")
+        # array_size(NULL) is NULL, so a missing list is not 0 (size(NULL) is
+        # -1 without ANSI mode).
+        w.write("array_size(from_json(")
         write_expr()
         w.write(", 'ARRAY<STRING>'))")
 

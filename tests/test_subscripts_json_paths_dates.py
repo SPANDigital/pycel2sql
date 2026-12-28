@@ -226,12 +226,20 @@ class TestBigQueryDateArithmetic:
         [
             (
                 'created_at - interval(1, DAY) < timestamp("2024-01-01T00:00:00Z")',
-                "TIMESTAMP_SUB(created_at, INTERVAL 1 DAY)"
+                "created_at - INTERVAL 1 DAY"
+                " < CAST('2024-01-01T00:00:00Z' AS TIMESTAMP)",
+            ),
+            (
+                'created_at + duration("1h") < timestamp("2024-01-01T00:00:00Z")',
+                "TIMESTAMP_ADD(created_at, INTERVAL 1 HOUR)"
                 " < CAST('2024-01-01T00:00:00Z' AS TIMESTAMP)",
             ),
         ],
     )
-    def test_timestamp_keeps_timestamp_add(self, cel, expected):
+    def test_timestamp_interval_operators(self, cel, expected):
+        # A CEL timestamp plus or minus interval() takes the operators; a
+        # duration() keeps TIMESTAMP_ADD/TIMESTAMP_SUB (conformance SPEC.md,
+        # "Intervals").
         assert convert(cel, dialect=self.BQ, schemas=self._SCHEMA) == expected
 
     def test_parameterized(self):
