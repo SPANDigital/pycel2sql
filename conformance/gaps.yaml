@@ -60,4 +60,320 @@
 # This file belongs to this repository. scripts/sync-conformance.sh never
 # touches it.
 
-[]
+
+- id: arrays/list_index_literal
+  dialects: [spark]
+  reason: >-
+    Real defect: L[i] fails the whole query with INVALID_ARRAY_INDEX under ANSI mode; get(L, i) is required.
+- id: arrays/list_var_index
+  dialects: [spark]
+  reason: >-
+    Real defect: L[i] fails the whole query with INVALID_ARRAY_INDEX under ANSI mode; get(L, i) is required.
+- id: arrays/list_index_computed
+  dialects: [spark]
+  reason: >-
+    Real defect: L[i] fails the whole query with INVALID_ARRAY_INDEX under ANSI mode; get(L, i) is required.
+- id: arrays/size_concatenation
+  dialects: [postgresql]
+  reason: >-
+    Real defect: PostgreSQL || takes a NULL array as empty, so a concatenation with one NULL list is not NULL (no row has exactly one NULL list, so the rows match).
+- id: arrays/size_concatenation_null_list
+  dialects: [postgresql]
+  reason: >-
+    Real defect: unguarded || on PostgreSQL treats the NULL list of row 28 as empty.
+- id: arrays/concatenation_null_list_membership
+  dialects: [postgresql]
+  reason: >-
+    Real defect: unguarded || on PostgreSQL treats the NULL list of row 28 as empty.
+- id: arrays/size_concatenation_empty_list
+  dialects: [postgresql]
+  reason: >-
+    Real defect: ARRAY[] has no type on PostgreSQL ("cannot determine type of empty array"); an empty literal operand must be left out.
+- id: arrays/size_concatenation_empty_list
+  dialects: [mysql, duckdb, bigquery, spark]
+  reason: >-
+    Text only: the empty literal operand is concatenated instead of left out.
+- id: arrays/size_concatenation_empty_list
+  dialects: [sqlite]
+  reason: >-
+    Real defect: conversion fails (no JSON array concatenation) where leaving out the empty operand gives the list.
+- id: arrays/concatenation_empty_list_membership
+  dialects: [postgresql]
+  reason: >-
+    Real defect: ARRAY[] has no type on PostgreSQL ("cannot determine type of empty array"); an empty literal operand must be left out.
+- id: arrays/concatenation_empty_list_membership
+  dialects: [mysql, duckdb, bigquery, spark]
+  reason: >-
+    Text only: the empty literal operand is concatenated instead of left out.
+- id: arrays/concatenation_empty_list_membership
+  dialects: [sqlite]
+  reason: >-
+    Real defect: conversion fails (no JSON array concatenation) where leaving out the empty operand gives the list.
+- id: arrays/size_concatenation_conditional
+  dialects: [postgresql]
+  reason: >-
+    Real defect: no NULL-list guard on the PostgreSQL concatenation.
+- id: arrays/size_concatenation_conditional
+  dialects: [mysql]
+  reason: >-
+    Text only: extra parentheses around the conditional.
+- id: arrays/size_concatenation_conditional_filter_branch
+  dialects: [postgresql, duckdb]
+  reason: >-
+    Real defect: the filter() branch of a concatenation is not guarded by T(r).
+- id: arrays/size_concatenation_conditional_filter_branch
+  dialects: [mysql]
+  reason: >-
+    Real defect: the filter() branch has no guard and no COALESCE(..., JSON_ARRAY()), so an empty result is NULL.
+- id: arrays/size_list_of_lists_column
+  dialects: [postgresql]
+  reason: >-
+    Real defect: CARDINALITY counts every element of a 2-D array (4 for [[a, b], [c, d]]).
+- id: arrays/size_list_of_lists_column
+  dialects: [bigquery]
+  reason: >-
+    Real defect: converts where BigQuery has no array of arrays (want unsupported-dialect-feature).
+- id: arrays/size_list_of_lists_column_empty
+  dialects: [postgresql]
+  reason: >-
+    Real defect: CARDINALITY counts every element of a 2-D array (4 for [[a, b], [c, d]]).
+- id: arrays/size_list_of_lists_column_empty
+  dialects: [bigquery]
+  reason: >-
+    Real defect: converts where BigQuery has no array of arrays (want unsupported-dialect-feature).
+- id: comprehensions/map_concatenation_membership_null_list
+  dialects: [postgresql, duckdb]
+  reason: >-
+    Real defect: map()/filter() of a NULL list as an operand of + is an empty list, not NULL.
+- id: comprehensions/filter_concatenation_size_null_list
+  dialects: [postgresql, duckdb]
+  reason: >-
+    Real defect: map()/filter() of a NULL list as an operand of + is an empty list, not NULL.
+- id: comprehensions/filter_size_over_conditional
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: >-
+    Real defect: size() of filter() over a conditional has no T() guard (rows 24 and 28).
+- id: comprehensions/filter_size_over_conditional
+  dialects: [spark]
+  reason: >-
+    Text only: extra parentheses around the conditional.
+- id: comprehensions/filter_size_over_concatenation
+  dialects: [postgresql, mysql, duckdb]
+  reason: >-
+    Real defect: size() of filter() over a concatenation has no T() guard (row 28).
+- id: comprehensions/filter_size_over_concatenation
+  dialects: [bigquery, spark]
+  reason: >-
+    Text only: extra parentheses around the concatenation.
+- id: comprehensions/map_to_lists_size
+  dialects: [bigquery]
+  reason: >-
+    Real defect: converts where BigQuery has no array of arrays (want unsupported-dialect-feature).
+- id: comprehensions/exists_negated_row_list_null_row
+  dialects: [spark]
+  reason: >-
+    Real defect: the failure test of r.name over a list of rows is r.name IS NOT NULL, which drops [{name: NULL}]; it must be r IS NOT NULL.
+- id: comprehensions/filter_not_equals_missing_key
+  dialects: [spark]
+  reason: >-
+    Real defect: filter() whose predicate has a failure test drops the NULL elements (rows 15 and 16); needs the forall(... IS NOT NULL) guard.
+- id: comprehensions/exists_negated_element_vs_not
+  dialects: [spark]
+  reason: >-
+    Real defect: b <=> NOT adult is a syntax error on Spark; the NOT operand needs parentheses.
+- id: comprehensions/exists_not_equals_json_list_index
+  dialects: [postgresql, mysql, duckdb, bigquery, spark]
+  reason: >-
+    Real defect: the index is applied to the text of the list, not as a step of the JSON path.
+- id: comprehensions/exists_not_equals_json_list_index
+  dialects: [sqlite]
+  reason: >-
+    Text only: nested json_extract instead of one path '$.labels[0]'.
+- id: durations/duration_getMinutes_total
+  dialects: [postgresql, duckdb, bigquery, spark]
+  reason: >-
+    Real defect: the accessor is the field of the interval (EXTRACT), not its total.
+- id: durations/duration_getMinutes_total
+  dialects: [mysql, sqlite, opensearch]
+  reason: >-
+    Real defect: a duration accessor converts where it must fail with unsupported-dialect-feature.
+- id: durations/duration_getSeconds_total
+  dialects: [postgresql, duckdb, bigquery, spark]
+  reason: >-
+    Real defect: the accessor is the field of the interval (EXTRACT), not its total.
+- id: durations/duration_getSeconds_total
+  dialects: [mysql, sqlite, opensearch]
+  reason: >-
+    Real defect: a duration accessor converts where it must fail with unsupported-dialect-feature.
+- id: durations/duration_getMilliseconds_total
+  dialects: [postgresql, duckdb, bigquery]
+  reason: >-
+    Real defect: the accessor is the field of the interval (EXTRACT), not its total.
+- id: durations/duration_getMilliseconds_total
+  dialects: [mysql, sqlite, opensearch]
+  reason: >-
+    Real defect: a duration accessor converts where it must fail with unsupported-dialect-feature.
+- id: durations/duration_getMilliseconds_total
+  dialects: [spark]
+  reason: >-
+    Real defect: conversion fails where the total-microseconds form is expected.
+- id: durations/timestamp_difference_getHours
+  dialects: [postgresql, duckdb, bigquery, spark]
+  reason: >-
+    Real defect: the accessor is the field of the interval (EXTRACT), not its total.
+- id: json/json_repeated_list_all_null
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: >-
+    Real defect: no NULL-list guard on a repeated JSON field (rows 4 to 7).
+- id: json/json_repeated_list_exists_negated_null
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: >-
+    Real defect: no NULL-list guard on a repeated JSON field (rows 4 to 7).
+- id: json/json_repeated_list_exists_negated_null
+  dialects: [opensearch]
+  reason: >-
+    Real defect: converts where OpenSearch cannot tell a NULL list from an empty one (want unsupported-dialect-feature).
+- id: json/json_repeated_list_membership_negated_null
+  dialects: [postgresql, sqlite, duckdb, bigquery]
+  reason: >-
+    Real defect: no NULL-list guard on a repeated JSON field (rows 4 to 7).
+- id: json/json_uint_divided
+  dialects: [postgresql, bigquery]
+  reason: >-
+    Real defect: the JSON uint is not cast to an exact type (BIGINT/INT64 overflow or DOUBLE rounding above 2^63).
+- id: json/json_uint_divided
+  dialects: [sqlite, opensearch]
+  reason: >-
+    Real defect: a JSON uint converts where it must fail with unsupported-dialect-feature.
+- id: json/json_uint_divided
+  dialects: [spark]
+  reason: >-
+    Real defect: division of a JSON uint converts where it must fail (Spark div of a DECIMAL wraps around).
+- id: json/json_uint_equals_large
+  dialects: [postgresql]
+  reason: >-
+    Text only: ::numeric instead of CAST(... AS NUMERIC).
+- id: json/json_uint_equals_large
+  dialects: [mysql, duckdb, bigquery, spark]
+  reason: >-
+    Real defect: the JSON uint is not cast to an exact type (BIGINT/INT64 overflow or DOUBLE rounding above 2^63).
+- id: json/json_uint_equals_large
+  dialects: [sqlite, opensearch]
+  reason: >-
+    Real defect: a JSON uint converts where it must fail with unsupported-dialect-feature.
+- id: json/json_uint_modulo
+  dialects: [postgresql, bigquery, spark]
+  reason: >-
+    Real defect: the JSON uint is not cast to an exact type (BIGINT/INT64 overflow or DOUBLE rounding above 2^63).
+- id: json/json_uint_modulo
+  dialects: [sqlite, opensearch]
+  reason: >-
+    Real defect: a JSON uint converts where it must fail with unsupported-dialect-feature.
+- id: json/json_list_index
+  dialects: [postgresql, mysql, duckdb, bigquery, spark]
+  reason: >-
+    Real defect: the index is applied to the text of the list, not as a step of the JSON path.
+- id: json/json_list_index
+  dialects: [sqlite]
+  reason: >-
+    Text only: nested json_extract instead of one path '$.labels[0]'.
+- id: operators/modulo
+  dialects: [sqlite]
+  reason: >-
+    Text only: MOD() instead of %; same values for these small operands.
+- id: operators/list_concat_columns_in
+  dialects: [postgresql]
+  reason: >-
+    Real defect: PostgreSQL || takes a NULL array as empty, so a concatenation with one NULL list is not NULL (no row has exactly one NULL list, so the rows match).
+- id: operators/int_modulo_negative
+  dialects: [sqlite]
+  reason: >-
+    Text only: MOD() instead of %; same values for these small operands.
+- id: operators/int_modulo_by_expression
+  dialects: [sqlite]
+  reason: >-
+    Text only: MOD() instead of %; same values for these small operands.
+- id: operators/int_modulo_large
+  dialects: [sqlite]
+  reason: >-
+    Real defect: SQLite MOD() works in REAL and is wrong above 2^53; % is required.
+- id: operators/int_modulo_large_in_division
+  dialects: [sqlite]
+  reason: >-
+    Real defect: SQLite MOD() works in REAL and is wrong above 2^53; % is required.
+- id: operators/not_operand_of_equals
+  dialects: [postgresql, sqlite, duckdb]
+  reason: >-
+    Text only: missing parentheses; the engine parses active = NOT adult.
+- id: operators/not_operand_of_equals
+  dialects: [mysql, spark]
+  reason: >-
+    Real defect: active = NOT adult is a syntax error; the NOT operand needs parentheses.
+- id: operators/not_operand_of_equals
+  dialects: [bigquery]
+  reason: >-
+    Real defect: the NOT operand of a comparison is not parenthesised (not run; written from the grammar, as MySQL and Spark reject it).
+- id: operators/not_operand_of_equals
+  dialects: [opensearch]
+  reason: >-
+    Real defect: active = adult = false reads as (active = adult) = false.
+- id: operators/not_operand_of_not_equals
+  dialects: [postgresql, sqlite, duckdb]
+  reason: >-
+    Text only: missing parentheses; the engine parses active = NOT adult.
+- id: operators/not_operand_of_not_equals
+  dialects: [mysql, spark]
+  reason: >-
+    Real defect: active = NOT adult is a syntax error; the NOT operand needs parentheses.
+- id: operators/not_operand_of_not_equals
+  dialects: [bigquery]
+  reason: >-
+    Real defect: the NOT operand of a comparison is not parenthesised (not run; written from the grammar, as MySQL and Spark reject it).
+- id: operators/not_operand_of_not_equals
+  dialects: [opensearch]
+  reason: >-
+    Real defect: active = adult = false reads as (active = adult) = false.
+- id: strings/split_limit_rest
+  dialects: [spark]
+  reason: >-
+    Real defect: L[i] fails the whole query with INVALID_ARRAY_INDEX under ANSI mode; get(L, i) is required.
+- id: timestamps/timestamp_getHours_withTimezone
+  dialects: [spark]
+  reason: >-
+    Real defect: Spark has no AT TIME ZONE; from_utc_timestamp(created_at, zone) is required.
+- id: timestamps/timestamp_getHours_withTimezone_comparison
+  dialects: [spark]
+  reason: >-
+    Real defect: Spark has no AT TIME ZONE; from_utc_timestamp(created_at, zone) is required.
+- id: timestamps/timestamp_getFullYear_withTimezone_comparison
+  dialects: [spark]
+  reason: >-
+    Real defect: Spark has no AT TIME ZONE; from_utc_timestamp(created_at, zone) is required.
+- id: timestamps/timestamp_getMonth_withTimezone_comparison
+  dialects: [spark]
+  reason: >-
+    Real defect: Spark has no AT TIME ZONE; from_utc_timestamp(created_at, zone) is required.
+- id: timestamps/timestamp_getDate_withTimezone_comparison
+  dialects: [spark]
+  reason: >-
+    Real defect: Spark has no AT TIME ZONE; from_utc_timestamp(created_at, zone) is required.
+- id: timestamps/timestamp_getDayOfMonth_withTimezone_comparison
+  dialects: [spark]
+  reason: >-
+    Real defect: Spark has no AT TIME ZONE; from_utc_timestamp(created_at, zone) is required.
+- id: timestamps/timestamp_getDayOfWeek_withTimezone_comparison
+  dialects: [spark]
+  reason: >-
+    Real defect: Spark has no AT TIME ZONE; from_utc_timestamp(created_at, zone) is required.
+- id: timestamps/timestamp_getDayOfYear_withTimezone_comparison
+  dialects: [spark]
+  reason: >-
+    Real defect: Spark has no AT TIME ZONE; from_utc_timestamp(created_at, zone) is required.
+- id: timestamps/timestamp_getMinutes_withTimezone_comparison
+  dialects: [spark]
+  reason: >-
+    Real defect: Spark has no AT TIME ZONE; from_utc_timestamp(created_at, zone) is required.
+- id: timestamps/timestamp_getSeconds_withTimezone_comparison
+  dialects: [spark]
+  reason: >-
+    Real defect: Spark has no AT TIME ZONE; from_utc_timestamp(created_at, zone) is required.

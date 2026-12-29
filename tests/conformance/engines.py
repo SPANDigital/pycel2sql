@@ -179,6 +179,9 @@ def open_mysql(container: Any) -> _Session:
         use_pure=True,
     )
     for statement in (
+        # SPEC.md ("Tested engines"): a TIMESTAMP column (people.logged_at)
+        # reads as the instant it holds only in a UTC session.
+        "SET time_zone = '+00:00'",
         f"DROP DATABASE IF EXISTS {DATABASE}",
         f"CREATE DATABASE {DATABASE} CHARACTER SET utf8mb4",
         f"USE {DATABASE}",

@@ -280,21 +280,67 @@ def _setup_sqlite(conn) -> None:
 # Session-scoped container fixtures
 # ---------------------------------------------------------------------------
 
+def engine_version(engine: str, default: str) -> str:
+    """The version (image tag) of an engine this package starts itself.
+
+    SPEC.md ("Tested engines") has a runner take each engine's version from
+    CEL2SQL_CONFORMANCE_<ENGINE>_VERSION when it is set, for example
+    CEL2SQL_CONFORMANCE_POSTGRESQL_VERSION=17 or
+    CEL2SQL_CONFORMANCE_MYSQL_VERSION=8.0.
+    """
+    return os.environ.get(f"CEL2SQL_CONFORMANCE_{engine.upper()}_VERSION") or default
+
+
+class ExternalServer:
+    """A running server named by a URL, in place of a testcontainers container.
+
+    It has the attributes the fixtures read from a container, so
+    PYCEL2SQL_POSTGRES_URL (postgresql://user:password@host:port/dbname) and
+    PYCEL2SQL_MYSQL_URL (mysql://root:password@host:port/dbname) let the
+    integration tests use a server started and removed by the caller.
+    """
+
+    def __init__(self, url: str) -> None:
+        from urllib.parse import unquote, urlsplit
+
+        parts = urlsplit(url)
+        self._host = parts.hostname or "localhost"
+        self._port = str(parts.port)
+        self.username = unquote(parts.username or "")
+        self.password = unquote(parts.password or "")
+        self.root_password = self.password
+        self.dbname = parts.path.lstrip("/") or "test"
+
+    def get_container_host_ip(self) -> str:
+        return self._host
+
+    def get_exposed_port(self, port: int) -> str:
+        return self._port
+
+
 @pytest.fixture(scope="session")
 def pg_container():
+    url = os.environ.get("PYCEL2SQL_POSTGRES_URL")
+    if url:
+        yield ExternalServer(url)
+        return
     if not CONTAINER_RUNTIME_AVAILABLE:
         pytest.skip("No container runtime (Docker/Podman) available")
     from testcontainers.postgres import PostgresContainer
-    with PostgresContainer("postgres:16") as pg:
+    with PostgresContainer(f"postgres:{engine_version('postgresql', '16')}") as pg:
         yield pg
 
 
 @pytest.fixture(scope="session")
 def mysql_container():
+    url = os.environ.get("PYCEL2SQL_MYSQL_URL")
+    if url:
+        yield ExternalServer(url)
+        return
     if not CONTAINER_RUNTIME_AVAILABLE:
         pytest.skip("No container runtime (Docker/Podman) available")
     from testcontainers.mysql import MySqlContainer
-    with MySqlContainer("mysql:8.4") as mysql:
+    with MySqlContainer(f"mysql:{engine_version('mysql', '8.4')}") as mysql:
         yield mysql
 
 
@@ -348,7 +394,9 @@ def bq_container():
     container.stop()
 
 
-_OPENSEARCH_IMAGE = "opensearchproject/opensearch:3.5.0"
+_OPENSEARCH_IMAGE = (
+    f"opensearchproject/opensearch:{engine_version('opensearch', '3.5.0')}"
+)
 
 
 @pytest.fixture(scope="session")
