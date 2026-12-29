@@ -244,20 +244,6 @@ def _children(node: Branch | None) -> list[Branch]:
     return node.children if isinstance(node, Tree) else []
 
 
-def _tree_contains_string_literal(tree: Branch) -> bool:
-    """Check if a tree contains any string literal at its leaves."""
-    if isinstance(tree, Token):
-        return _is_string_token(tree)
-    if tree.data == "literal" and tree.children:
-        tok = tree.children[0]
-        return isinstance(tok, Token) and _is_string_token(tok)
-    return any(
-        _tree_contains_string_literal(child)
-        for child in tree.children
-        if isinstance(child, Tree)
-    )
-
-
 def _tree_is_list_literal(tree: Branch) -> bool:
     """Check if a tree is a list literal (for IN operator)."""
     node: TreeT | Token = tree
@@ -1577,7 +1563,7 @@ class Converter(Interpreter[Token, None]):
                 self._write_list_concat(tree, lhs, rhs)
                 return
             # Check for string concatenation (only pure string contexts)
-            if _tree_contains_string_literal(lhs) or _tree_contains_string_literal(rhs):
+            if self._is_string_operand(lhs) or self._is_string_operand(rhs):
                 self._dialect.write_string_concat(
                     self._w,
                     lambda: self._write_json_safe_operand(
@@ -1615,6 +1601,189 @@ class Converter(Interpreter[Token, None]):
                 "unsupported addition operator",
                 f"unknown addition operator: {op_name}",
             )
+
+    # Calls whose result is a string, and calls whose result is not, whatever
+    # their arguments: ``duration("90m").getMinutes()`` is an int although a
+    # string literal is in it. A call in neither set (a function this
+    # converter does not know) is a string where its arguments hold one.
+    _STRING_RESULT_FUNCTIONS = frozenset({"string"})
+    _STRING_RESULT_METHODS = frozenset(
+        {"lowerAscii", "upperAscii", "trim", "replace", "substring", "charAt",
+         "format", "join", "reverse"}
+    )
+    _NON_STRING_RESULT_FUNCTIONS = frozenset(
+        {"has", "size", "matches", "bool", "bytes", "double", "int", "uint",
+         "timestamp", "duration", "interval", "date", "time", "datetime",
+         "current_date", "current_datetime"}
+    )
+    _NON_STRING_RESULT_METHODS = frozenset(
+        {"contains", "startsWith", "endsWith", "matches", "size", "indexOf",
+         "lastIndexOf", "split", "all", "exists", "exists_one", "map", "filter"}
+    )
+
+    def _is_string_operand(self, tree: Branch) -> bool:
+        """True if the operand ``tree`` of ``+`` is a string, so the ``+`` is
+        string concatenation: a string literal, ``string(...)``, a call that
+        gives a string, a value of a JSON variable declared as string (``page:
+        map<string,string>``, ``doc: map<string,list<string>>``), or a
+        concatenation, a conditional or an index of a list holding one. A
+        call whose result is not a string, a comparison, a logical operator
+        and an arithmetic operator other than ``+`` are never one, whatever
+        their operands hold. Iterative: a long chain costs no recursion."""
+        pending: list[Branch] = [tree]
+        while pending:
+            node = pending.pop()
+            if isinstance(node, Token):
+                if _is_string_token(node):
+                    return True
+                continue
+            data = node.data
+            children = node.children
+            if data == "literal":
+                tok = children[0] if children else None
+                if isinstance(tok, Token) and _is_string_token(tok):
+                    return True
+                continue
+            if data in ("relation", "conditionalor", "conditionaland", "unary",
+                        "multiplication") and len(children) == 2:
+                # A comparison, a logical operator, ! or unary -, or * / %.
+                continue
+            if data == "expr" and len(children) == 3:
+                # c ? a : b is a string where a branch is one.
+                pending.extend(children[1:])
+                continue
+            if data == "addition" and len(children) == 2:
+                op = children[0]
+                if isinstance(op, Tree) and op.data == "addition_add":
+                    pending.extend((op.children[0], children[1]))
+                continue
+            if data == "ident_arg":
+                name = str(children[0])
+                if name in self._STRING_RESULT_FUNCTIONS:
+                    return True
+                if name in self._NON_STRING_RESULT_FUNCTIONS:
+                    continue
+                pending.extend(children[1:])
+                continue
+            if data == "member_dot_arg":
+                method = str(children[1])
+                if method in self._STRING_RESULT_METHODS:
+                    return True
+                if method in self._NON_STRING_RESULT_METHODS or method in self._ACCESSOR_PARTS:
+                    continue
+                pending.extend(children)
+                continue
+            if data in ("member_dot", "member_index"):
+                if self._is_json_string_access(node):
+                    return True
+                if data == "member_index":
+                    # l[0] or m["k"]: a string where the container's elements
+                    # (or a map literal's values) are strings. The type of the
+                    # container itself (a list) and the index do not count.
+                    if self._has_string_elements(children[0]):
+                        return True
+                    continue
+            pending.extend(children)
+        return False
+
+    def _has_string_elements(self, tree: Branch) -> bool:
+        """True if ``tree`` is a list whose elements are strings, or a map
+        literal whose values are: ``split()``, a list literal holding a string,
+        a list column (or a repeated JSON column) declared with a text element
+        type, ``filter()`` of one, ``map()`` whose result is a string (or the
+        iteration variable over one), a concatenation or a conditional branch
+        holding one. Iterative over chains of ``filter()`` and ``map()``."""
+        pending: list[Branch] = [tree]
+        while pending:
+            node = self._unwrap(pending.pop())
+            if not isinstance(node, Tree):
+                continue
+            data = node.data
+            children = node.children
+            if data == "list_lit":
+                elements = _children(children[0] if children else None)
+                if any(self._is_string_operand(e) for e in elements):
+                    return True
+                continue
+            if data == "map_lit":
+                inits = _children(children[0] if children else None)
+                if any(self._is_string_operand(v) for v in inits[1::2]):
+                    return True
+                continue
+            if data == "member_dot_arg" and len(children) > 1:
+                method = str(children[1])
+                args = _children(children[2] if len(children) > 2 else None)
+                if method == "split":
+                    return True
+                if method == "filter" and len(args) == 2:
+                    pending.append(children[0])
+                elif method == "map" and len(args) in (2, 3):
+                    body = self._unwrap(args[-1])
+                    if self._is_string_operand(body):
+                        return True
+                    if (
+                        isinstance(body, Tree)
+                        and body.data == "ident"
+                        and isinstance(args[0], Tree)
+                        and self._get_ident_name(args[0]) == str(body.children[0])
+                    ):
+                        pending.append(children[0])
+                continue
+            if data in ("ident", "member_dot"):
+                found = self._list_field(node)
+                if (
+                    found is not None
+                    and found.repeated
+                    and self._column_element_type(found) == "string"
+                ):
+                    return True
+                continue
+            if data == "expr" and len(children) == 3:
+                pending.extend(children[1:])
+                continue
+            if data == "addition" and len(children) == 2:
+                op = children[0]
+                if isinstance(op, Tree) and op.data == "addition_add":
+                    pending.extend((op.children[0], children[1]))
+                continue
+        return False
+
+    def _list_field(self, node: TreeT) -> FieldSchema | None:
+        """The schema field an identifier or ``table.field`` names, or None
+        (an iteration variable or a JSON variable is none)."""
+        if node.data == "ident":
+            name = str(node.children[0])
+            if self._is_comprehension_var(name) or name in self._json_variables:
+                return None
+            for schema in self._schemas.values():
+                found = schema.find_field(name)
+                if found is not None:
+                    return found
+            return None
+        found = self._object_path_field(node)
+        if found is None:
+            obj = node.children[0]
+            table = self._get_root_ident(obj)
+            if table and self._obj_is_bare_root(obj):
+                table_schema = self._schemas.get(table)
+                if table_schema is not None:
+                    found = table_schema.find_field(str(node.children[1]))
+        return found
+
+    def _is_json_string_access(self, node: TreeT) -> bool:
+        """True if ``node`` is a value of a JSON variable declared as a string:
+        ``page.title`` for ``page: map<string,string>``, or ``doc.labels[0]``
+        for ``doc: map<string,list<string>>``."""
+        if self._json_list_element_type(node) == "string":
+            return True
+        root_node, parts = self._collect_json_chain(node)
+        root = self._get_root_ident(root_node)
+        return (
+            root is not None
+            and not self._is_comprehension_var(root)
+            and self._is_json_variable_root(root)
+            and self._json_value_type(root, parts) == "string"
+        )
 
     def _write_list_concat(self, tree: TreeT, lhs: Branch, rhs: Branch) -> None:
         """``a + b`` of lists. Where the dialect's concatenation takes a NULL
