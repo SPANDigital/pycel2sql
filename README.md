@@ -527,6 +527,15 @@ uv run pytest tests/conformance/ -v
 # PYCEL2SQL_OPENSEARCH_URL=http://... (uses one; its suite indices are replaced)
 uv run pytest tests/integration/test_conformance_rows.py -v
 
+# Other engine versions for the containers the tests start (the image tag)
+CEL2SQL_CONFORMANCE_POSTGRESQL_VERSION=17 CEL2SQL_CONFORMANCE_MYSQL_VERSION=8.0 \
+  uv run pytest tests/integration/test_conformance_rows.py -v
+
+# Servers you started yourself, instead of containers
+PYCEL2SQL_POSTGRES_URL=postgresql://user:pw@127.0.0.1:5432/db \
+PYCEL2SQL_MYSQL_URL=mysql://root:pw@127.0.0.1:3306/db \
+  uv run pytest tests/integration/test_conformance_rows.py -v
+
 # Update the pinned copy (default: the ref in conformance/VERSION)
 scripts/sync-conformance.sh [tag-or-commit]
 ```
@@ -559,7 +568,7 @@ cel2sql is implemented in five languages. Every implementation converts CEL to S
 | .NET | [Cel2Sql.NET](https://github.com/SPANDigital/Cel2Sql.NET) | `Cel2Sql` (not yet on NuGet) | build from source |
 | Rust | [cel2sql-rs](https://github.com/SPANDigital/cel2sql-rs) | [`cel2sql`](https://crates.io/crates/cel2sql) | `cargo add cel2sql` |
 
-This library pins suite [v0.21.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.21.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
+This library pins suite [v0.22.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.22.0) in `conformance/VERSION` and passes every case but two (`json/json_repeated_list_all_null` and `json/json_repeated_list_exists_negated_null`, which the suite's own cases over `product.tags` contradict). See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
 
 ## License
 
