@@ -723,23 +723,35 @@ class Converter(Interpreter[Token, None]):
             # value: != is null-safe wherever it is, and == below the top
             # (SPEC.md, "NULL columns"), where FALSE and NULL do not select
             # the same rows.
-            if self._null_safe_operands(lhs, rhs):
+            is_ne = op_name == "relation_ne"
+            if self._null_safe_operands(lhs, rhs, ne=is_ne):
                 def write_lhs() -> None:
                     self._write_comparison_operand(lhs, rhs, bare_json=whole)
 
                 def write_rhs() -> None:
                     self._write_comparison_operand(rhs, lhs, bare_json=False)
 
-                if op_name == "relation_ne":
-                    self._dialect.write_null_safe_ne(self._w, write_lhs, write_rhs)
-                    return
-                below = (
+                below = is_ne or (
                     id(tree) in self._case_conditions
                     if self._dialect.null_safe_eq_in_case_condition_only()
                     else not top
                 )
                 if below:
-                    self._dialect.write_null_safe_eq(self._w, write_lhs, write_rhs)
+                    # Beside an operand CEL may reject, the comparison is NULL
+                    # where that operand fails (Spark: CASE WHEN F(e) THEN
+                    # x <=> e END; conformance SPEC.md, "Comprehensions on
+                    # Spark").
+                    test = self._lambda_element_failure_test(lhs, rhs)
+                    if test is not None:
+                        self._w.write("CASE WHEN ")
+                        test()
+                        self._w.write(" THEN ")
+                    if is_ne:
+                        self._dialect.write_null_safe_ne(self._w, write_lhs, write_rhs)
+                    else:
+                        self._dialect.write_null_safe_eq(self._w, write_lhs, write_rhs)
+                    if test is not None:
+                        self._w.write(" END")
                     return
 
         sql_op = COMPARISON_OPERATORS.get(op_name)
@@ -819,10 +831,13 @@ class Converter(Interpreter[Token, None]):
         found = self._object_path_field(node)
         return found is not None and not found.repeated
 
-    def _null_safe_operands(self, lhs: Branch, rhs: Branch) -> bool:
+    def _null_safe_operands(self, lhs: Branch, rhs: Branch, *, ne: bool = False) -> bool:
         """Whether a comparison of ``lhs`` and ``rhs`` is written null-safe:
         one is a column or an element (``_is_null_column``) and the other a
-        literal other than ``null`` or a boolean, or another such value."""
+        literal other than ``null`` or a boolean, or another such value; on
+        Spark also an element beside any expression, for ``==`` inside an
+        ``exists()`` away from the top or a ``forall()``
+        (``_below_exists_vars``) and for ``!=`` in any lambda."""
 
         def is_literal(tree: Branch) -> bool:
             tok = _get_literal_token(tree)
@@ -834,9 +849,119 @@ class Converter(Interpreter[Token, None]):
             return True
         # Inside a Spark exists() away from the top, an element compared with
         # any expression (conformance SPEC.md, "Comprehensions on Spark").
-        return (lhs_col and self._is_below_exists_element(lhs) and not self._is_null_or_bool(rhs)) or (
-            rhs_col and self._is_below_exists_element(rhs) and not self._is_null_or_bool(lhs)
+        return (
+            lhs_col and self._is_lambda_element(lhs, ne=ne) and not self._is_null_or_bool(rhs)
+        ) or (rhs_col and self._is_lambda_element(rhs, ne=ne) and not self._is_null_or_bool(lhs))
+
+    def _is_lambda_element(self, tree: Branch, *, ne: bool) -> bool:
+        """For ``==``, the iteration variable of a comprehension in a Spark
+        ``exists()`` away from the top or a ``forall()``
+        (``_is_below_exists_element``); for ``!=``, of any Spark lambda."""
+        if not ne:
+            return self._is_below_exists_element(tree)
+        if not self._dialect.comprehensions_as_lambdas():
+            return False
+        node = self._unwrap(tree)
+        return (
+            isinstance(node, Tree)
+            and node.data == "ident"
+            and self._is_comprehension_var(str(node.children[0]))
         )
+
+    def _lambda_element_failure_test(
+        self, lhs: Branch, rhs: Branch
+    ) -> Callable[[], None] | None:
+        """For a Spark comparison of a lambda element with another operand
+        ``e``, the writer of ``e``'s failure test ``F(e)``
+        (``_failure_test``); None where ``e`` needs none, or on another
+        dialect, or where neither operand is such an element."""
+        if not self._dialect.comprehensions_as_lambdas():
+            return None
+        for elem, other in ((lhs, rhs), (rhs, lhs)):
+            node = self._unwrap(elem)
+            if (
+                isinstance(node, Tree)
+                and node.data == "ident"
+                and self._is_comprehension_var(str(node.children[0]))
+            ):
+                return self._failure_test(other)
+        return None
+
+    def _has_no_failure_test(self, tree: Branch) -> bool:
+        """Whether ``e`` does not fail in CEL and its NULL is CEL's ``null``:
+        a literal, a variable of the environment (a column, a JSON variable
+        or an element), or a field of a row-typed variable
+        (``product.name``)."""
+        node = self._unwrap(tree)
+        if _get_literal_token(node) is not None:
+            return True
+        if not isinstance(node, Tree):
+            return False
+        if node.data == "ident":
+            return True
+        if node.data == "member_dot" and self._obj_is_bare_root(node.children[0]):
+            root = self._get_root_ident(node.children[0])
+            return (
+                root is not None
+                and not self._is_comprehension_var(root)
+                and not self._is_json_variable_root(root)
+                and root in self._schemas
+            )
+        return False
+
+    def _failure_test(self, tree: Branch) -> Callable[[], None] | None:
+        """The failure test ``F(e)`` of SPEC.md's "Comprehensions on Spark":
+        TRUE where CEL evaluates ``e`` without error, NULL where it fails,
+        read from the form of ``e``. None for an operand with no test
+        (``_has_no_failure_test``); for a conditional ``c ? a : b``, ``c IS
+        NOT NULL`` when neither branch has a test, else ``CASE c WHEN TRUE
+        THEN F(a) WHEN FALSE THEN F(b) END`` (``TRUE`` for a branch with
+        none); for anything else ``e IS NOT NULL``. Each node is read once
+        per level of conditional."""
+        if self._has_no_failure_test(tree):
+            return None
+        node = self._unwrap(tree)
+        if isinstance(node, Tree) and node.data == "expr" and len(node.children) == 3:
+            cond, when_true, when_false = node.children
+            test_a = self._failure_test(when_true)
+            test_b = self._failure_test(when_false)
+
+            def write_condition() -> None:
+                self._value_depth += 1
+                try:
+                    self._case_conditions.add(id(self._unwrap(cond)))
+                    self._visit_predicate(cond)
+                finally:
+                    self._value_depth -= 1
+
+            if test_a is None and test_b is None:
+                def write_both() -> None:
+                    simple = self._has_no_failure_test(cond)
+                    if not simple:
+                        self._w.write("(")
+                    write_condition()
+                    if not simple:
+                        self._w.write(")")
+                    self._w.write(" IS NOT NULL")
+
+                return write_both
+
+            def write_case() -> None:
+                self._w.write("CASE ")
+                write_condition()
+                self._w.write(" WHEN TRUE THEN ")
+                (test_a or (lambda: self._w.write("TRUE")))()
+                self._w.write(" WHEN FALSE THEN ")
+                (test_b or (lambda: self._w.write("TRUE")))()
+                self._w.write(" END")
+
+            return write_case
+
+        def write_not_null() -> None:
+            self._visit_child(tree)
+            self._w.write(" IS NOT NULL")
+
+        return write_not_null
 
     def _is_below_exists_element(self, tree: Branch) -> bool:
         """The iteration variable of a Spark ``exists()`` written away from
@@ -3818,7 +3943,9 @@ class Converter(Interpreter[Token, None]):
             self._bind_iter_var(iter_var, source, body)
             saved = self._below_exists_vars
             self._below_exists_vars = [v for v in saved if v != iter_var]
-            if below_exists:
+            if below_exists or saved:
+                # Every lambda inside an exists() away from the top or a
+                # forall() is under the rule, and so is its element.
                 self._below_exists_vars.append(iter_var)
             try:
                 write_body()
@@ -3833,7 +3960,7 @@ class Converter(Interpreter[Token, None]):
         if macro_name == "exists":
             call("exists", write_list, predicate(top), below_exists=not top)
         elif macro_name == "all":
-            call("forall", write_list, predicate(False))
+            call("forall", write_list, predicate(False), below_exists=True)
         elif macro_name == "filter":
             call("filter", write_list, predicate(True))
         elif macro_name == "map":
