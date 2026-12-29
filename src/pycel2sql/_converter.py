@@ -459,11 +459,15 @@ class Converter(Interpreter[Token, None]):
         # How many Spark failure tests F(e) have been written (see
         # _write_lambda_comprehension, which guards a filter() with one).
         self._failure_tests_written = 0
-        # True while writing an operand of integer /: a timestamp or duration
-        # accessor there is cast to the dialect's integer type where its SQL
+        # True while writing an operand of integer /: a timestamp accessor
+        # there is cast to the dialect's integer type where its SQL
         # is not an integer (Dialect.accessor_is_integer), so that the
         # division truncates.
         self._accessor_int_cast = False
+        # True while writing an operand of integer / or %: a duration
+        # accessor there is cast to the dialect's integer type where its SQL
+        # is not an integer (Dialect.duration_total_is_integer).
+        self._duration_int_cast = False
         # _is_int_expression by (node id, comprehension variables), so that
         # the type inference stays linear in the size of the tree.
         self._int_memo: dict[tuple[int, frozenset[str]], bool] = {}
@@ -1861,7 +1865,9 @@ class Converter(Interpreter[Token, None]):
             operator = self._dialect.int_division_operator()
         saved = self._json_int_cast
         saved_accessor = self._accessor_int_cast
+        saved_duration = self._duration_int_cast
         self._json_int_cast = True
+        self._duration_int_cast = True
         if not modulo and not self._dialect.accessor_is_integer():
             self._accessor_int_cast = True
         try:
@@ -1886,6 +1892,7 @@ class Converter(Interpreter[Token, None]):
         finally:
             self._json_int_cast = saved
             self._accessor_int_cast = saved_accessor
+            self._duration_int_cast = saved_duration
 
     def _is_json_uint_access(self, tree: Branch) -> bool:
         """Whether ``tree`` (parentheses ignored) is a value of a
@@ -4122,14 +4129,23 @@ class Converter(Interpreter[Token, None]):
         value = self._unwrap(obj)
         compound = isinstance(value, Tree) and value.data in ("addition", "expr")
         start = self._w.tell()
-        self._dialect.write_duration_total(
-            self._w,
-            self._DURATION_ACCESSORS[method_name],
-            lambda: self._visit_child(value),
-            compound=compound,
-        )
+        # The duration is not an operand of the division.
+        saved = (self._accessor_int_cast, self._duration_int_cast)
+        self._accessor_int_cast = self._duration_int_cast = False
+        try:
+            self._dialect.write_duration_total(
+                self._w,
+                self._DURATION_ACCESSORS[method_name],
+                lambda: self._visit_child(value),
+                compound=compound,
+            )
+        finally:
+            self._accessor_int_cast, self._duration_int_cast = saved
         text = self._w.getvalue()[start:]
-        cast = self._accessor_int_cast and not self._dialect.accessor_is_integer()
+        # In an operand of integer / or %, a total that is not an integer
+        # (PostgreSQL's numeric, DuckDB's DOUBLE) is cast, so that the
+        # division truncates.
+        cast = self._duration_int_cast and not self._dialect.duration_total_is_integer()
         if cast or (arithmetic_operand and _has_top_level_operator(text)):
             self._w.seek(start)
             self._w.truncate()
@@ -4516,9 +4532,18 @@ class Converter(Interpreter[Token, None]):
         start = self._w.tell()
         param_count = self._param_count
         params = len(self._parameters)
-        tests = self._failure_tests_written
-        call("filter", write_list, write_predicate)
-        if not objects and self._failure_tests_written == tests:
+        # Only the failure tests of the predicate count: those written in the
+        # list it filters (an inner filter(), already guarded) do not.
+        predicate_tests = 0
+
+        def counted_predicate() -> None:
+            nonlocal predicate_tests
+            before = self._failure_tests_written
+            write_predicate()
+            predicate_tests += self._failure_tests_written - before
+
+        call("filter", write_list, counted_predicate)
+        if not objects and predicate_tests == 0:
             return
         self._w.seek(start)
         self._w.truncate()

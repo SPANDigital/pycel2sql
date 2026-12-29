@@ -289,6 +289,9 @@ class BigQueryDialect(Dialect):
     # --- Timestamps ---
     # write_duration / write_interval: inherit the base `INTERVAL <n> <unit>` defaults.
 
+    def duration_total_is_integer(self) -> bool:
+        return True
+
     def write_duration_total(
         self, w: StringIO, unit: str, write_duration: WriteFunc, *, compound: bool
     ) -> None:

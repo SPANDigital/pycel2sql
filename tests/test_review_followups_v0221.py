@@ -1,0 +1,253 @@
+"""Review follow-ups to conformance suite v0.22.1: duration totals in integer
+division on DuckDB and PostgreSQL, and the Spark filter() guard of a filter()
+chain. Also pins three forms the review of other ports found wrong and this
+library already writes right: a concatenation written more than once keeps
+its NULL guard, a schema field joined with an empty list stays NULL, and an
+empty concatenation does not hide a map()/filter() operand."""
+
+import pytest
+
+from pycel2sql import convert, convert_parameterized
+from pycel2sql.dialect.bigquery import BigQueryDialect
+from pycel2sql.dialect.duckdb import DuckDBDialect
+from pycel2sql.dialect.mysql import MySQLDialect
+from pycel2sql.dialect.postgres import PostgresDialect
+from pycel2sql.dialect.spark import SparkDialect
+from pycel2sql.dialect.sqlite import SQLiteDialect
+from pycel2sql.schema import FieldSchema, Schema
+
+_SCHEMAS = {
+    "t": Schema(
+        [
+            FieldSchema(name="string_list", type="text", repeated=True),
+            FieldSchema(name="matrix", type="text", repeated=True, dimensions=2),
+            FieldSchema(name="page", type="jsonb", is_json=True),
+            FieldSchema(name="created_at", type="timestamp"),
+            FieldSchema(name="updated_at", type="timestamp"),
+        ]
+    ),
+    "product": Schema([FieldSchema(name="sizes", type="text", repeated=True)]),
+}
+_JSON = {"page": "string"}
+
+
+def _sql(cel: str, dialect) -> str:
+    return convert(cel, dialect=dialect, schemas=_SCHEMAS, json_variables=_JSON)
+
+
+# ---- Duration totals in integer / and % ----
+
+_DUCK_30S = "TRUNC(EXTRACT(EPOCH FROM INTERVAL 30 SECOND))"
+_PG_30S = "TRUNC(EXTRACT(EPOCH FROM INTERVAL '30 SECOND'))"
+
+
+@pytest.mark.parametrize(
+    ("cel", "want"),
+    [
+        # TRUNC(...) is a DOUBLE: its // gives 7.5.
+        (
+            'duration("30s").getSeconds() / 4 == 7',
+            f"CAST({_DUCK_30S} AS BIGINT) // 4 = 7",
+        ),
+        (
+            'duration("30s").getSeconds() % 4 == 2',
+            f"MOD(CAST({_DUCK_30S} AS BIGINT), 4) = 2",
+        ),
+        (
+            'duration("90m").getMinutes() / 4 == 22',
+            "CAST(TRUNC(EXTRACT(EPOCH FROM INTERVAL 90 MINUTE) / 60) AS BIGINT) // 4 = 22",
+        ),
+        (
+            "(updated_at - created_at).getSeconds() / 4 == 18",
+            "CAST(TRUNC(EXTRACT(EPOCH FROM updated_at - created_at)) AS BIGINT) // 4 = 18",
+        ),
+        (
+            '(duration("30s").getSeconds() % 4) / 2 == 1',
+            f"(MOD(CAST({_DUCK_30S} AS BIGINT), 4)) // 2 = 1",
+        ),
+        # Outside integer division the total is not cast.
+        ('duration("30s").getSeconds() == 30', f"{_DUCK_30S} = 30"),
+        ('duration("30s").getSeconds() * 2 == 60', f"{_DUCK_30S} * 2 = 60"),
+        # A timestamp accessor is a BIGINT on DuckDB already.
+        ("created_at.getSeconds() / 4 == 1", "EXTRACT(SECOND FROM created_at) // 4 = 1"),
+    ],
+)
+def test_duckdb_duration_total_in_integer_division(cel: str, want: str) -> None:
+    assert _sql(cel, DuckDBDialect()) == want
+
+
+@pytest.mark.parametrize(
+    ("cel", "want"),
+    [
+        ('duration("30s").getSeconds() / 4 == 7', f"CAST({_PG_30S} AS BIGINT) / 4 = 7"),
+        # TRUNC(...) is a numeric there; % casts it as / does.
+        ('duration("30s").getSeconds() % 4 == 2', f"MOD(CAST({_PG_30S} AS BIGINT), 4) = 2"),
+        (
+            '(duration("30s").getSeconds() % 4) / 2 == 1',
+            f"(MOD(CAST({_PG_30S} AS BIGINT), 4)) / 2 = 1",
+        ),
+        ('duration("30s").getSeconds() == 30', f"{_PG_30S} = 30"),
+    ],
+)
+def test_postgres_duration_total_in_integer_division(cel: str, want: str) -> None:
+    assert _sql(cel, PostgresDialect()) == want
+
+
+@pytest.mark.parametrize(
+    ("dialect", "want"),
+    [
+        # Already integers: no cast.
+        (
+            BigQueryDialect(),
+            "MOD(DIV(UNIX_MICROS(TIMESTAMP_MICROS(0) + INTERVAL 30 SECOND), 1000000), 4) = 2",
+        ),
+        (
+            SparkDialect(),
+            "MOD(unix_micros(timestamp_micros(0) + INTERVAL 30 SECOND) div 1000000, 4) = 2",
+        ),
+    ],
+)
+def test_integer_duration_totals_are_not_cast(dialect, want: str) -> None:
+    assert _sql('duration("30s").getSeconds() % 4 == 2', dialect) == want
+
+
+def test_duration_total_cast_parameterized() -> None:
+    result = convert_parameterized(
+        'duration("30s").getSeconds() / 4 == 7',
+        dialect=DuckDBDialect(),
+        schemas=_SCHEMAS,
+    )
+    assert result.sql == f"CAST({_DUCK_30S} AS BIGINT) // $1 = $2"
+    assert result.parameters == [4, 7]
+
+
+# ---- Spark: a filter() chain is guarded where its own predicate can fail ----
+
+_TITLE = "get_json_object(page, '$.title')"
+_NE_TITLE = f"CASE WHEN {_TITLE} IS NOT NULL THEN NOT (x <=> {_TITLE}) END"
+_INNER = (
+    f"CASE WHEN forall(string_list, x -> ({_NE_TITLE}) IS NOT NULL)"
+    f" THEN filter(string_list, x -> {_NE_TITLE}) END"
+)
+
+
+def test_spark_filter_chain_guards_only_the_failing_predicate() -> None:
+    # The outer filter()'s predicate has no failure test: it is not guarded,
+    # and the inner filter() is written once.
+    assert (
+        _sql("string_list.filter(x, x != page.title).filter(y, true).size() == 0", SparkDialect())
+        == f"array_size(filter({_INNER}, y -> TRUE)) = 0"
+    )
+
+
+def test_spark_filter_chain_guards_the_outer_predicate() -> None:
+    ne_y = f"CASE WHEN {_TITLE} IS NOT NULL THEN NOT (y <=> {_TITLE}) END"
+    assert (
+        _sql("string_list.filter(x, true).filter(y, y != page.title).size() == 0", SparkDialect())
+        == f"array_size(CASE WHEN forall(filter(string_list, x -> TRUE), y -> ({ne_y}) IS NOT"
+        f" NULL) THEN filter(filter(string_list, x -> TRUE), y -> {ne_y}) END) = 0"
+    )
+
+
+def test_spark_filter_chain_guards_both_predicates() -> None:
+    ne_y = f"CASE WHEN {_TITLE} IS NOT NULL THEN NOT (y <=> {_TITLE}) END"
+    assert (
+        _sql(
+            "string_list.filter(x, x != page.title).filter(y, y != page.title).size() == 0",
+            SparkDialect(),
+        )
+        == f"array_size(CASE WHEN forall({_INNER}, y -> ({ne_y}) IS NOT NULL)"
+        f" THEN filter({_INNER}, y -> {ne_y}) END) = 0"
+    )
+
+
+def test_spark_filter_chain_parameterized() -> None:
+    result = convert_parameterized(
+        'string_list.filter(x, x != page.title).filter(y, y != "a").size() == 0',
+        dialect=SparkDialect(),
+        schemas=_SCHEMAS,
+        json_variables=_JSON,
+    )
+    assert "forall(filter(" not in result.sql
+    assert result.sql.count("forall(") == 1
+    assert result.parameters == ["a", 0]
+
+
+# ---- Forms that keep their NULL guard (pinned) ----
+
+
+def test_postgres_nested_size_keeps_the_guard_in_both_copies() -> None:
+    concat = "CASE WHEN matrix IS NOT NULL THEN matrix || ARRAY[ARRAY['x', 'y']] END"
+    assert (
+        _sql('size(matrix + [["x","y"]]) == 2', PostgresDialect())
+        == f"COALESCE(ARRAY_LENGTH({concat}, 1), CARDINALITY({concat})) = 2"
+    )
+
+
+def test_postgres_split_receiver_keeps_the_guard_in_every_copy() -> None:
+    sql = _sql('(["x"] + string_list).join(",").split(" ", 2)[0] == "x"', PostgresDialect())
+    guard = "CASE WHEN string_list IS NOT NULL THEN ARRAY['x'] || string_list END"
+    assert sql.count("ARRAY['x'] || string_list") == 4
+    assert sql.count(guard) == 4
+
+
+@pytest.mark.parametrize(
+    ("dialect", "want"),
+    [
+        (PostgresDialect(), "CARDINALITY(product.sizes) = 0"),
+        (MySQLDialect(), "JSON_LENGTH(product.sizes) = 0"),
+        (SQLiteDialect(), "json_array_length(product.sizes) = 0"),
+        (DuckDBDialect(), "array_length(product.sizes) = 0"),
+    ],
+)
+def test_schema_field_with_empty_list_stays_null(dialect, want: str) -> None:
+    # Never COALESCE(..., 0): a NULL list has no size.
+    assert _sql("size(product.sizes + []) == 0", dialect) == want
+    assert _sql("size([] + product.sizes) == 0", dialect) == want
+
+
+_MY_FILTER = (
+    "SELECT JSON_ARRAYAGG(x.value) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT"
+    " PATH '$')) AS x WHERE NOT (x.value <=> 'unique')"
+)
+_DUCK_FILTER = "ARRAY(SELECT x FROM UNNEST(string_list) AS _t(x) WHERE x IS DISTINCT FROM 'unique')"
+
+
+@pytest.mark.parametrize(
+    ("dialect", "cel", "want"),
+    [
+        (
+            MySQLDialect(),
+            'size((string_list.filter(x, x != "unique") + []) + ["z"]) == 1',
+            f"JSON_LENGTH(JSON_MERGE_PRESERVE(CASE WHEN string_list IS NOT NULL THEN"
+            f" COALESCE((({_MY_FILTER})), JSON_ARRAY()) END, JSON_ARRAY('z'))) = 1",
+        ),
+        (
+            DuckDBDialect(),
+            'size((string_list.filter(x, x != "unique") + []) + ["z"]) == 1',
+            f"array_length(CASE WHEN string_list IS NOT NULL THEN ({_DUCK_FILTER}) END"
+            " || ['z']) = 1",
+        ),
+        (
+            MySQLDialect(),
+            'size(([] + string_list.filter(x, x != "unique")) + ["z"]) == 1',
+            f"JSON_LENGTH(JSON_MERGE_PRESERVE(CASE WHEN string_list IS NOT NULL THEN"
+            f" COALESCE((({_MY_FILTER})), JSON_ARRAY()) END, JSON_ARRAY('z'))) = 1",
+        ),
+        (
+            MySQLDialect(),
+            'size((true ? string_list.filter(x, x != "unique") + [] : []) + ["z"]) == 1',
+            f"JSON_LENGTH(JSON_MERGE_PRESERVE(CASE TRUE WHEN TRUE THEN CASE WHEN string_list"
+            f" IS NOT NULL THEN COALESCE(({_MY_FILTER}), JSON_ARRAY()) END WHEN FALSE THEN"
+            " JSON_ARRAY() END, JSON_ARRAY('z'))) = 1",
+        ),
+        (
+            DuckDBDialect(),
+            'size((true ? string_list.filter(x, x != "unique") + [] : []) + ["z"]) == 1',
+            f"array_length((CASE TRUE WHEN TRUE THEN CASE WHEN string_list IS NOT NULL THEN"
+            f" {_DUCK_FILTER} END WHEN FALSE THEN [] END) || ['z']) = 1",
+        ),
+    ],
+)
+def test_empty_concatenation_keeps_the_comprehension_guard(dialect, cel: str, want: str) -> None:
+    assert _sql(cel, dialect) == want

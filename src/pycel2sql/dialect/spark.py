@@ -541,6 +541,9 @@ class SparkDialect(Dialect):
         else:
             w.write(f"({quantity}) * INTERVAL 1 {unit}")
 
+    def duration_total_is_integer(self) -> bool:
+        return True
+
     def write_duration_total(
         self, w: StringIO, unit: str, write_duration: WriteFunc, *, compound: bool
     ) -> None:
