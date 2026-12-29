@@ -60,4 +60,9 @@
 # This file belongs to this repository. scripts/sync-conformance.sh never
 # touches it.
 
-[]
+- id: arrays/concatenation_nested_conditional_membership_negated
+  dialects: [bigquery]
+  reason: >-
+    v0.23.1: a BigQuery list column gets no NULL test, so the guard of a
+    membership in a concatenation tests only the conditions; the library
+    tests every list column.
