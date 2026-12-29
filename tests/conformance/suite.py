@@ -313,7 +313,8 @@ def build_options(suite: Suite, env_name: str) -> dict[str, Any]:
       ``map<K,V>`` entry is a JSON field.
     - ``json_variables``: every ``map<K,V>`` variable of the environment, mapped
       to ``V``, the CEL type of its values (so ``map<string,int>`` values are
-      numbers and ``map<string,list<string>>`` values are lists). SPEC.md
+      numbers and ``map<string,list<string>>`` values are lists), and every
+      ``dyn`` variable, mapped to ``dyn`` (one JSON column of any value). SPEC.md
       makes this part of building the environment, not a departure from the
       default options.
 
@@ -338,6 +339,11 @@ def build_options(suite: Suite, env_name: str) -> dict[str, Any]:
         for name, t in env.variables.items()
         if str(t).strip().startswith("map<")
     }
+    # A dyn variable is one JSON column too (SPEC.md, "Environments"), whose
+    # value says nothing of its type: a JSON list of it has no element type.
+    json_variables.update(
+        {name: "dyn" for name, t in env.variables.items() if str(t).strip() == "dyn"}
+    )
     if json_variables:
         options["json_variables"] = json_variables
     if env.schemas:
@@ -365,7 +371,7 @@ def build_options(suite: Suite, env_name: str) -> dict[str, Any]:
         extra = [
             _field(name, t)
             for name, t in env.variables.items()
-            if not str(t).strip().startswith(("object<", "map<"))
+            if not str(t).strip().startswith(("object<", "map<")) and str(t).strip() != "dyn"
         ]
         if extra:
             options["schemas"][env_name] = Schema(extra)
@@ -392,6 +398,9 @@ def _field(name: str, neutral_type: str) -> FieldSchema:
         return FieldSchema(name=name, type=t, repeated=True, element_type=t[5:-1].strip())
     if t.startswith("map<") and t.endswith(">"):
         return FieldSchema(name=name, type=t, is_json=True)
+    if t in ("json", "jsonb"):
+        # The column of a dyn variable: one JSON value.
+        return FieldSchema(name=name, type=t, is_json=True, is_jsonb=t == "jsonb")
     return FieldSchema(name=name, type=t)
 
 

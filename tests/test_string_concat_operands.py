@@ -41,7 +41,7 @@ _CASES: dict[str, dict[str, str]] = {
         "postgresql": "TRUNC(EXTRACT(EPOCH FROM INTERVAL '90 MINUTE') / 60) + 1 = 91",
         "mysql": _DURATION_REFUSED,
         "sqlite": _DURATION_REFUSED,
-        "duckdb": "TRUNC(EXTRACT(EPOCH FROM INTERVAL 90 MINUTE) / 60) + 1 = 91",
+        "duckdb": "(epoch_us(INTERVAL 90 MINUTE) // 60000000) + 1 = 91",
         "bigquery": "DIV(UNIX_MICROS(TIMESTAMP_MICROS(0) + INTERVAL 90 MINUTE), 60000000) + 1 = 91",
         "spark": "(unix_micros(timestamp_micros(0) + INTERVAL 90 MINUTE) div 60000000) + 1 = 91",
         "opensearch": _DURATION_REFUSED,
@@ -50,7 +50,7 @@ _CASES: dict[str, dict[str, str]] = {
         "postgresql": "TRUNC(EXTRACT(EPOCH FROM INTERVAL '10 SECOND')) + 2 = 12",
         "mysql": _DURATION_REFUSED,
         "sqlite": _DURATION_REFUSED,
-        "duckdb": "TRUNC(EXTRACT(EPOCH FROM INTERVAL 10 SECOND)) + 2 = 12",
+        "duckdb": "(epoch_us(INTERVAL 10 SECOND) // 1000000) + 2 = 12",
         "bigquery": "DIV(UNIX_MICROS(TIMESTAMP_MICROS(0) + INTERVAL 10 SECOND), 1000000) + 2 = 12",
         "spark": "(unix_micros(timestamp_micros(0) + INTERVAL 10 SECOND) div 1000000) + 2 = 12",
         "opensearch": _DURATION_REFUSED,
@@ -253,7 +253,7 @@ _INDEX_CASES: dict[str, dict[str, str]] = {
     },
     'string_list.map(x, x + "a")[0] + name == "x"': {
         'postgresql': "(ARRAY(SELECT x || 'a' FROM UNNEST(string_list) AS x))[1] || name = 'x'",
-        'mysql': "CONCAT(JSON_EXTRACT((SELECT JSON_ARRAYAGG(CONCAT(x.value, 'a')) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x), '$[0]'), name) = 'x'",
+        'mysql': "CONCAT(JSON_UNQUOTE(JSON_EXTRACT((SELECT JSON_ARRAYAGG(CONCAT(x.value, 'a')) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x), '$[0]')), name) = 'x'",
         'sqlite': "json_extract((SELECT json_group_array(x.value || 'a') FROM json_each(string_list) AS x), '$[0]') || name = 'x'",
         'duckdb': "ARRAY(SELECT x || 'a' FROM UNNEST(string_list) AS _t(x))[1] || name = 'x'",
         'bigquery': "ARRAY(SELECT x || 'a' FROM UNNEST(string_list) AS x)[OFFSET(0)] || name = 'x'",
@@ -262,7 +262,7 @@ _INDEX_CASES: dict[str, dict[str, str]] = {
     },
     'string_list.map(x, x)[0] + name == "x"': {
         'postgresql': "(ARRAY(SELECT x FROM UNNEST(string_list) AS x))[1] || name = 'x'",
-        'mysql': "CONCAT(JSON_EXTRACT((SELECT JSON_ARRAYAGG(x.value) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x), '$[0]'), name) = 'x'",
+        'mysql': "CONCAT(JSON_UNQUOTE(JSON_EXTRACT((SELECT JSON_ARRAYAGG(x.value) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x), '$[0]')), name) = 'x'",
         'sqlite': "json_extract((SELECT json_group_array(x.value) FROM json_each(string_list) AS x), '$[0]') || name = 'x'",
         'duckdb': "ARRAY(SELECT x FROM UNNEST(string_list) AS _t(x))[1] || name = 'x'",
         'bigquery': "ARRAY(SELECT x FROM UNNEST(string_list) AS x)[OFFSET(0)] || name = 'x'",
@@ -271,7 +271,7 @@ _INDEX_CASES: dict[str, dict[str, str]] = {
     },
     'string_list.filter(x, x != "")[0] + name == "x"': {
         'postgresql': "(ARRAY(SELECT x FROM UNNEST(string_list) AS x WHERE x IS DISTINCT FROM ''))[1] || name = 'x'",
-        'mysql': "CONCAT(JSON_EXTRACT((SELECT JSON_ARRAYAGG(x.value) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE NOT (x.value <=> '')), '$[0]'), name) = 'x'",
+        'mysql': "CONCAT(JSON_UNQUOTE(JSON_EXTRACT((SELECT JSON_ARRAYAGG(x.value) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE NOT (x.value <=> '')), '$[0]')), name) = 'x'",
         'sqlite': "json_extract((SELECT json_group_array(x.value) FROM json_each(string_list) AS x WHERE x.value IS NOT ''), '$[0]') || name = 'x'",
         'duckdb': "ARRAY(SELECT x FROM UNNEST(string_list) AS _t(x) WHERE x IS DISTINCT FROM '')[1] || name = 'x'",
         'bigquery': "ARRAY(SELECT x FROM UNNEST(string_list) AS x WHERE x IS DISTINCT FROM '')[OFFSET(0)] || name = 'x'",
@@ -280,7 +280,7 @@ _INDEX_CASES: dict[str, dict[str, str]] = {
     },
     'string_list[0] + name == "x"': {
         'postgresql': "string_list[1] || name = 'x'",
-        'mysql': "CONCAT(JSON_EXTRACT(string_list, '$[0]'), name) = 'x'",
+        'mysql': "CONCAT(string_list->>'$[0]', name) = 'x'",
         'sqlite': "json_extract(string_list, '$[0]') || name = 'x'",
         'duckdb': "string_list[1] || name = 'x'",
         'bigquery': "string_list[OFFSET(0)] || name = 'x'",

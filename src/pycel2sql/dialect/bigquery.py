@@ -210,10 +210,12 @@ class BigQueryDialect(Dialect):
     def write_json_list_index(
         self, w: StringIO, write_base: WriteFunc, keys: list[str], index: int
     ) -> None:
-        path = ".".join(key.replace("\\", "\\\\").replace("'", "\\'") for key in keys)
+        path = "".join(
+            "." + key.replace("\\", "\\\\").replace("'", "\\'") for key in keys
+        )
         w.write("JSON_VALUE(")
         write_base()
-        w.write(f", '$.{path}[{index}]')")
+        w.write(f", '${path}[{index}]')")
 
     def supports_lists_of_lists(self) -> bool:
         # GoogleSQL has no ARRAY<ARRAY<...>>.
@@ -251,12 +253,27 @@ class BigQueryDialect(Dialect):
     def json_list_concat_makes_text_elements(self) -> bool:
         return True
 
+    def json_list_native_element_types(self) -> frozenset[str]:
+        return frozenset({"int", "double"})
+
     def write_json_list_concat_operand(
-        self, w: StringIO, write_array: WriteFunc, *, is_jsonb: bool
+        self,
+        w: StringIO,
+        write_array: WriteFunc,
+        *,
+        is_jsonb: bool,
+        element_type: str = "string",
     ) -> None:
+        # JSON_VALUE_ARRAY gives an ARRAY<STRING>; each element cast for a
+        # list of numbers.
+        number_type = {"int": "INT64", "double": "FLOAT64"}.get(element_type)
+        if number_type is not None:
+            w.write(f"ARRAY(SELECT CAST(e AS {number_type}) FROM UNNEST(")
         w.write("JSON_VALUE_ARRAY(")
         write_array()
         w.write(")")
+        if number_type is not None:
+            w.write(") AS e)")
 
     def write_json_array_elements(
         self, w: StringIO, is_jsonb: bool, as_text: bool, write_expr: WriteFunc
@@ -298,6 +315,11 @@ class BigQueryDialect(Dialect):
 
     # --- Timestamps ---
     # write_duration / write_interval: inherit the base `INTERVAL <n> <unit>` defaults.
+
+    def concat_membership_needs_guard(self) -> bool:
+        # x IN UNNEST(l || ['z']) is false for a NULL l: the concatenation of
+        # a NULL array is NULL.
+        return True
 
     def duration_total_is_integer(self) -> bool:
         return True

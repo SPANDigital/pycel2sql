@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Callable, Mapping, Sequence
+import sys
+import threading
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from fractions import Fraction
 from functools import partial
 from io import StringIO
@@ -358,6 +361,142 @@ def _no_lists_of_lists(dialect: Dialect) -> UnsupportedDialectFeatureError:
         f"{type(dialect).__name__} has no array of arrays",
     )
 
+# Iteration variables in scope while a comprehension body's type is read,
+# each with "string" where it ranges over strings (see _is_string_operand).
+_Scope = frozenset[tuple[str, str | None]]
+
+# Precedence levels of the grammar. With one child such a node is a step
+# of the parse tree, not a node of the CEL expression, and so is an operator
+# node (``addition_add``) whose parent is the binary node.
+# An iteration variable's binding: bound, jsonb of its JSON elements (None
+# for none), the fields of its row elements (None for none).
+_Binding = tuple[bool, "bool | None", "list[FieldSchema] | None"]
+
+_PRECEDENCE_RULES = frozenset(
+    {"expr", "conditionalor", "conditionaland", "relation", "addition",
+     "multiplication", "unary", "member", "primary"}
+)
+_LIST_RULES = frozenset({"exprlist", "fieldinits", "mapinits"})
+
+
+def _is_cel_node(node: Tree[Token]) -> bool:
+    """Whether the parse-tree node ``node`` is a node of the CEL expression
+    (an operator, a call, a selection, an index, a literal, an identifier,
+    a list or map, or a pair of parentheses), counted against ``max_depth``."""
+    data = node.data
+    if data in _LIST_RULES:
+        return False
+    if data in _PRECEDENCE_RULES:
+        return len(node.children) != 1
+    head, _, _ = data.partition("_")
+    return not (head in _PRECEDENCE_RULES and data != head and head != "member")
+
+
+def expression_depths(tree: Branch) -> tuple[int, int]:
+    """The nesting depth of the CEL expression ``tree``, counted in nodes of
+    the expression (``_is_cel_node``), and the depth of its parse tree.
+    Iterative, so a tree of any depth costs no recursion."""
+    if not isinstance(tree, Tree):
+        return 1, 1
+    deepest = raw_deepest = 0
+    pending: list[tuple[Tree[Token], int, int]] = [(tree, 0, 1)]
+    while pending:
+        node, depth, raw = pending.pop()
+        if _is_cel_node(node):
+            depth += 1
+        if depth > deepest:
+            deepest = depth
+        if raw > raw_deepest:
+            raw_deepest = raw
+        for child in node.children:
+            if isinstance(child, Tree):
+                pending.append((child, depth, raw + 1))
+    return deepest, raw_deepest
+
+
+def bracket_depth(cel_expr: str) -> int:
+    """The deepest nesting of ``(``, ``[`` and ``{`` in the CEL source,
+    outside string and bytes literals. Each pair is a node of the expression
+    (a group, a call, an index, a list or a map), so the expression is at
+    least this deep: a source nested deeper than ``max_depth`` is refused
+    before it is parsed, as a parser may recurse on it."""
+    depth = deepest = 0
+    i, n = 0, len(cel_expr)
+    while i < n:
+        ch = cel_expr[i]
+        if ch in "\"'":
+            j = i - 1
+            raw = False
+            while j >= 0 and cel_expr[j] in "rRbB":
+                raw = raw or cel_expr[j] in "rR"
+                j -= 1
+            quote = cel_expr[i : i + 3] if cel_expr[i : i + 3] == ch * 3 else ch
+            i += len(quote)
+            while i < n and not cel_expr.startswith(quote, i):
+                if cel_expr[i] == "\\" and not raw:
+                    i += 1
+                i += 1
+            i += len(quote)
+            continue
+        if ch in "([{":
+            depth += 1
+            if depth > deepest:
+                deepest = depth
+        elif ch in ")]}":
+            depth -= 1
+        i += 1
+    return deepest
+
+
+def dismantle(tree: Branch) -> None:
+    """Take the parse tree ``tree`` apart from the leaves up, iteratively, so
+    that freeing it does not recurse once for each level of a deep tree,
+    which can exhaust a small thread stack."""
+    pending: list[Branch] = [tree]
+    order: list[Tree[Token]] = []
+    while pending:
+        node = pending.pop()
+        if isinstance(node, Tree):
+            order.append(node)
+            pending.extend(node.children)
+    for node in reversed(order):
+        node.children = []
+
+
+# Python frames a conversion may use for each level of the parse tree: the
+# visit of a node, the visitor method, the callbacks a dialect calls back
+# through, and the type inference that reads a subtree from inside a visit.
+_FRAMES_PER_LEVEL = 12
+# Visit steps (Converter._depth) allowed for each level of max_depth.
+_VISIT_STEPS_PER_LEVEL = 10
+_recursion_lock = threading.Lock()
+_recursion_users = 0
+_recursion_saved = 0
+
+
+@contextmanager
+def recursion_room(tree_depth: int) -> Iterator[None]:
+    """Raise Python's recursion limit, while a conversion runs, to what a
+    parse tree ``tree_depth`` deep needs. The tree is first checked against
+    ``max_depth`` (``Converter.check_nesting``), so the room is bounded. The
+    limit is restored when the last conversion that raised it ends."""
+    global _recursion_users, _recursion_saved
+    needed = tree_depth * _FRAMES_PER_LEVEL + 1000
+    with _recursion_lock:
+        if _recursion_users == 0:
+            _recursion_saved = sys.getrecursionlimit()
+        _recursion_users += 1
+        if sys.getrecursionlimit() < needed:
+            sys.setrecursionlimit(needed)
+    try:
+        yield
+    finally:
+        with _recursion_lock:
+            _recursion_users -= 1
+            if _recursion_users == 0:
+                sys.setrecursionlimit(_recursion_saved)
+
+
 class Converter(Interpreter[Token, None]):
     """Converts a CEL Lark parse tree into a SQL WHERE clause string."""
 
@@ -391,6 +530,10 @@ class Converter(Interpreter[Token, None]):
         # FieldSchema.schema describes one element (an OpenSearch nested
         # field), and those fields.
         self._iter_var_fields: dict[str, list[FieldSchema]] = {}
+        # For each bound iteration variable, the binding of its name around
+        # the comprehension, one per nesting: a comprehension's list is read
+        # in that scope, and it is restored when the comprehension ends.
+        self._outer_bindings: dict[str, list[_Binding]] = {}
         self._validate_schema = validate_schema
         self._json_variables: frozenset[str] = frozenset(json_variables or ())
         # The CEL type of each JSON variable's values, where the caller gave it.
@@ -457,6 +600,9 @@ class Converter(Interpreter[Token, None]):
         # _is_int_expression by (node id, comprehension variables), so that
         # the type inference stays linear in the size of the tree.
         self._int_memo: dict[tuple[int, frozenset[str]], bool] = {}
+        # _is_string_operand (levels 0) and _has_string_elements by (node id,
+        # levels, scope and comprehension variables), likewise.
+        self._string_memo: dict[tuple[int, int, tuple[_Scope, frozenset[str]]], bool] = {}
         self._started = False
         if self._validate_schema and not self._schemas:
             raise InvalidSchemaError(
@@ -473,7 +619,12 @@ class Converter(Interpreter[Token, None]):
         return self._parameters
 
     def _check_limits(self) -> None:
-        if self._depth > self._max_depth:
+        # The expression's own depth is checked against max_depth before the
+        # visit (check_nesting). A visit takes more than one step for some
+        # nodes of the expression (a conditional's branches, a comprehension's
+        # parts), so the steps are held to a multiple of it, a guard against
+        # recursion the expression's depth does not show.
+        if self._depth > self._max_depth * _VISIT_STEPS_PER_LEVEL:
             raise MaxDepthExceededError(
                 "maximum recursion depth exceeded",
                 f"depth {self._depth} exceeds limit {self._max_depth}",
@@ -483,6 +634,37 @@ class Converter(Interpreter[Token, None]):
                 "maximum SQL output length exceeded",
                 f"output length exceeds limit {self._max_output_length}",
             )
+
+    def check_nesting(self, tree: Branch) -> int:
+        """Fail with ``MaxDepthExceededError`` where the expression ``tree``
+        nests deeper than ``max_depth`` (conformance SPEC.md, "Limits"),
+        before anything recurses into it. Returns the parse tree's depth."""
+        depth, tree_depth = expression_depths(tree)
+        if depth > self._max_depth:
+            raise MaxDepthExceededError(
+                "maximum recursion depth exceeded",
+                f"expression depth {depth} exceeds limit {self._max_depth}",
+            )
+        return tree_depth
+
+    def convert(self, tree: Branch) -> str:
+        """Convert the parse tree ``tree``: its depth is checked first, and
+        the length of the SQL last, on the SQL as written, its last term too
+        (conformance SPEC.md, "Limits"). Parameterized, the text and bytes
+        bound to it count as they would written inline."""
+        tree_depth = self.check_nesting(tree)
+        with recursion_room(tree_depth):
+            self.visit(tree)
+        result = self.result
+        length = len(result) + sum(
+            len(value) for value in self._parameters if isinstance(value, (str, bytes))
+        )
+        if length > self._max_output_length:
+            raise MaxOutputLengthExceededError(
+                "maximum SQL output length exceeded",
+                f"output length {length} exceeds limit {self._max_output_length}",
+            )
+        return result
 
     def _add_param(self, value: Any) -> int:
         """Add a parameter and return its 1-based index."""
@@ -577,7 +759,18 @@ class Converter(Interpreter[Token, None]):
         if _int_literal(branch) is not None and _int_literal(other) is None:
             self._dialect.write_conditional_int_literal(self._w, lambda: self._visit_child(branch))
             return
-        self._visit_child(branch)
+        if (
+            _is_empty_list_literal(branch)
+            and not _is_empty_list_literal(other)
+            and self._dialect.write_empty_list_branch(self._w)
+        ):
+            # PostgreSQL cannot type ARRAY[]: '{}' takes the type of the
+            # other branches (conformance SPEC.md, "Empty lists").
+            return
+        # A branch that is a conditional is written as it stands, without
+        # its parentheses: CASE c WHEN TRUE THEN CASE ... END WHEN FALSE ...
+        # (conformance SPEC.md, "Conditionals").
+        self._visit_child(self._conditional_in_parens(branch) or branch)
 
     # ---- Logical operators ----
 
@@ -1268,6 +1461,13 @@ class Converter(Interpreter[Token, None]):
                 f"{type(self._dialect).__name__} has no interval value to test "
                 "membership by length",
             )
+        if not self._dialect.supports_membership_in_conditional_list():
+            target = self._unwrap(rhs)
+            if isinstance(target, Tree) and target.data == "expr" and len(target.children) == 3:
+                raise UnsupportedDialectFeatureError(
+                    "membership in a conditional list is not supported",
+                    f"{type(self._dialect).__name__} reads one value of a list in a CASE",
+                )
         if _is_empty_list_literal(rhs):
             if not top and self._is_json_value(lhs):
                 self._w.write("CASE WHEN ")
@@ -1322,7 +1522,7 @@ class Converter(Interpreter[Token, None]):
         concat_test = (
             self._list_null_test(rhs)
             if not top
-            and self._dialect.list_column_membership_needs_guard()
+            and self._dialect.concat_membership_needs_guard()
             and self._is_list_concatenation(self._unwrap(rhs))
             else None
         )
@@ -1373,14 +1573,17 @@ class Converter(Interpreter[Token, None]):
         dialect's form is NULL for a NULL list or value already
         (``Dialect.json_array_membership_is_null_safe``).
         """
+        dyn_variable = self._is_dyn_json_variable(rhs)
         member = self._unwrap_to_member_dot(rhs)
-        if member is None:
+        if member is None and not dyn_variable:
             return False
-        obj = member.children[0]
-        field_name = str(member.children[1])
-        table_name = self._get_root_ident(obj)
-        if not table_name:
-            return False
+        table_name: str | None = None
+        if member is not None:
+            obj = member.children[0]
+            field_name = str(member.children[1])
+            table_name = self._get_root_ident(obj)
+            if not table_name:
+                return False
 
         def write_elem() -> None:
             # The dialect's predicate compares the element with a value of
@@ -1393,6 +1596,10 @@ class Converter(Interpreter[Token, None]):
         def write_nested_array() -> None:
             # A list held inside a JSON value is extracted as JSON, not as
             # text: a function that reads the array needs JSON.
+            if member is None:
+                # A dyn JSON variable: the column itself.
+                self._visit_child(rhs)
+                return
             self._depth += 1
             try:
                 self._check_limits()
@@ -1445,8 +1652,33 @@ class Converter(Interpreter[Token, None]):
                 write_form()
             self._w.write(" END")
 
-        # Flat JSON variable accessed by path (e.g. `x in context.tags`).
-        if self._is_json_variable_root(table_name):
+        # Flat JSON variable accessed by path (e.g. `x in context.tags`), or
+        # a dyn JSON variable that is the list.
+        if dyn_variable or self._is_json_variable_root(table_name):
+            typed = self._concat_json_list(self._unwrap(rhs))
+            if (
+                not json_elem
+                and typed is not None
+                and typed[2] in self._dialect.json_list_native_element_types()
+            ):
+                # A JSON list of numbers is read as a native array of its
+                # type (conformance SPEC.md, "JSON lists", JSON lists of
+                # numbers): 1 = ANY(CAST(... AS BIGINT[])).
+                element_type = typed[2]
+                is_jsonb = typed[1]
+                guarded(
+                    lambda: self._dialect.write_array_membership(
+                        self._w,
+                        write_elem,
+                        lambda: self._dialect.write_json_list_concat_operand(
+                            self._w,
+                            write_nested_array,
+                            is_jsonb=is_jsonb,
+                            element_type=element_type,
+                        ),
+                    )
+                )
+                return True
             if json_elem:
                 guarded(
                     lambda: self._dialect.write_json_value_in_json_array(
@@ -1461,7 +1693,7 @@ class Converter(Interpreter[Token, None]):
                 )
             return True
 
-        if self._is_comprehension_var(table_name):
+        if member is None or table_name is None or self._is_comprehension_var(table_name):
             return False
 
         first_field = self._get_first_field(obj, field_name)
@@ -1572,7 +1804,7 @@ class Converter(Interpreter[Token, None]):
                     lambda: self._write_concat_right_operand(rhs),
                 )
                 return
-            self._visit_arithmetic_operand(lhs, other=rhs)
+            self._visit_arithmetic_operand(self._left_sum(lhs), other=rhs)
             self._w.write(" + ")
             self._visit_arithmetic_operand(rhs, other=lhs)
         elif op_name == "addition_sub":
@@ -1593,7 +1825,7 @@ class Converter(Interpreter[Token, None]):
             if self._is_timestamp_or_duration_context(lhs, rhs):
                 self._write_temporal_arithmetic("-", lhs, rhs)
                 return
-            self._visit_arithmetic_operand(lhs, other=rhs)
+            self._visit_arithmetic_operand(self._left_sum(lhs), other=rhs)
             self._w.write(" - ")
             self._visit_arithmetic_operand(rhs, other=lhs)
         else:
@@ -1601,6 +1833,30 @@ class Converter(Interpreter[Token, None]):
                 "unsupported addition operator",
                 f"unknown addition operator: {op_name}",
             )
+
+    def _conditional_in_parens(self, tree: Branch) -> Branch | None:
+        """The conditional ``c ? a : b`` that ``tree`` holds in parentheses,
+        or None."""
+        node = self._unwrap_precedence(tree)
+        if not (isinstance(node, Tree) and node.data == "paren_expr" and len(node.children) == 1):
+            return None
+        inner = self._unwrap(node)
+        if isinstance(inner, Tree) and inner.data == "expr" and len(inner.children) == 3:
+            return inner
+        return None
+
+    def _left_sum(self, lhs: Branch) -> Branch:
+        """The left operand of a numeric ``+`` or ``-``, without the
+        parentheses of a sum or difference in it: ``(age + 1) + 1`` is ``age
+        + 1 + 1``, as ``+`` and ``-`` group to the left (conformance SPEC.md,
+        "Limits"). Any other operand is returned as it is."""
+        node = self._unwrap_precedence(lhs)
+        if not (isinstance(node, Tree) and node.data == "paren_expr" and len(node.children) == 1):
+            return lhs
+        inner = self._unwrap_precedence(node.children[0])
+        if isinstance(inner, Tree) and inner.data == "addition" and len(inner.children) == 2:
+            return inner
+        return lhs
 
     # Calls whose result is a string, and calls whose result is not, whatever
     # their arguments: ``duration("90m").getMinutes()`` is an int although a
@@ -1621,132 +1877,239 @@ class Converter(Interpreter[Token, None]):
          "lastIndexOf", "split", "all", "exists", "exists_one", "map", "filter"}
     )
 
-    def _is_string_operand(self, tree: Branch) -> bool:
+    def _is_string_operand(self, tree: Branch, scope: _Scope = frozenset()) -> bool:
         """True if the operand ``tree`` of ``+`` is a string, so the ``+`` is
-        string concatenation: a string literal, ``string(...)``, a call that
-        gives a string, a value of a JSON variable declared as string (``page:
-        map<string,string>``, ``doc: map<string,list<string>>``), or a
-        concatenation, a conditional or an index of a list holding one. A
-        call whose result is not a string, a comparison, a logical operator
-        and an arithmetic operator other than ``+`` are never one, whatever
-        their operands hold. Iterative: a long chain costs no recursion."""
+        string concatenation (conformance SPEC.md, "Addition and
+        concatenation"): a string literal, ``string(...)``, a call that gives
+        a string, a column declared as a string, a value of a JSON variable
+        declared as string (``page: map<string,string>``, ``doc:
+        map<string,list<string>>``), or a concatenation, a conditional or an
+        index of a list holding one. A call whose result is not a string, a
+        comparison, a logical operator and an arithmetic operator other than
+        ``+`` are never one, whatever their operands hold.
+
+        ``scope`` holds the iteration variables of the comprehensions whose
+        body is being read, each with ``"string"`` where it ranges over
+        strings: such a variable shadows a JSON variable or a column of its
+        name. Iterative, and memoized with every node a walk found not to be
+        a string, so that the inference stays linear in the tree."""
+        key_scope = (scope, frozenset(self._comprehension_vars))
+        root_key = (id(tree), 0, key_scope)
+        cached = self._string_memo.get(root_key)
+        if cached is not None:
+            return cached
+        seen: list[Branch] = []
         pending: list[Branch] = [tree]
         while pending:
             node = pending.pop()
-            if isinstance(node, Token):
-                if _is_string_token(node):
-                    return True
-                continue
-            data = node.data
-            children = node.children
-            if data == "literal":
-                tok = children[0] if children else None
-                if isinstance(tok, Token) and _is_string_token(tok):
-                    return True
-                continue
-            if data in ("relation", "conditionalor", "conditionaland", "unary",
-                        "multiplication") and len(children) == 2:
-                # A comparison, a logical operator, ! or unary -, or * / %.
-                continue
-            if data == "expr" and len(children) == 3:
-                # c ? a : b is a string where a branch is one.
-                pending.extend(children[1:])
-                continue
-            if data == "addition" and len(children) == 2:
-                op = children[0]
-                if isinstance(op, Tree) and op.data == "addition_add":
-                    pending.extend((op.children[0], children[1]))
-                continue
-            if data == "ident_arg":
-                name = str(children[0])
-                if name in self._STRING_RESULT_FUNCTIONS:
-                    return True
-                if name in self._NON_STRING_RESULT_FUNCTIONS:
+            if isinstance(node, Tree):
+                cached = self._string_memo.get((id(node), 0, key_scope))
+                if cached is False:
                     continue
-                pending.extend(children[1:])
-                continue
-            if data == "member_dot_arg":
-                method = str(children[1])
-                if method in self._STRING_RESULT_METHODS:
+                if cached is True:
+                    self._string_memo[root_key] = True
                     return True
-                if method in self._NON_STRING_RESULT_METHODS or method in self._ACCESSOR_PARTS:
-                    continue
-                pending.extend(children)
-                continue
-            if data in ("member_dot", "member_index"):
-                if self._is_json_string_access(node):
-                    return True
-                if data == "member_index":
-                    # l[0] or m["k"]: a string where the container's elements
-                    # (or a map literal's values) are strings. The type of the
-                    # container itself (a list) and the index do not count.
-                    if self._has_string_elements(children[0]):
-                        return True
-                    continue
-            pending.extend(children)
+            seen.append(node)
+            if self._is_string_node(node, scope, pending):
+                self._string_memo[root_key] = True
+                return True
+        for node in seen:
+            if isinstance(node, Tree):
+                self._string_memo[(id(node), 0, key_scope)] = False
         return False
 
-    def _has_string_elements(self, tree: Branch) -> bool:
-        """True if ``tree`` is a list whose elements are strings, or a map
-        literal whose values are: ``split()``, a list literal holding a string,
-        a list column (or a repeated JSON column) declared with a text element
-        type, ``filter()`` of one, ``map()`` whose result is a string (or the
-        iteration variable over one), a concatenation or a conditional branch
-        holding one. Iterative over chains of ``filter()`` and ``map()``."""
-        pending: list[Branch] = [tree]
-        while pending:
-            node = self._unwrap(pending.pop())
+    def _is_string_node(self, node: Branch, scope: _Scope, pending: list[Branch]) -> bool:
+        """One step of ``_is_string_operand``: True if ``node`` is a string by
+        itself; otherwise the nodes that decide are pushed on ``pending``."""
+        if isinstance(node, Token):
+            return _is_string_token(node)
+        data = node.data
+        children = node.children
+        if data == "literal":
+            tok = children[0] if children else None
+            return isinstance(tok, Token) and _is_string_token(tok)
+        if data in ("relation", "conditionalor", "conditionaland", "unary",
+                    "multiplication") and len(children) == 2:
+            # A comparison, a logical operator, ! or unary -, or * / %.
+            return False
+        if data in ("list_lit", "map_lit"):
+            # A list or a map, whatever it holds.
+            return False
+        if data == "expr" and len(children) == 3:
+            # c ? a : b is a string where a branch is one.
+            pending.extend(children[1:])
+            return False
+        if data == "addition" and len(children) == 2:
+            op = children[0]
+            if isinstance(op, Tree) and op.data == "addition_add":
+                pending.extend((op.children[0], children[1]))
+            return False
+        if data == "ident":
+            name = str(children[0])
+            bound = dict(scope)
+            if name in bound:
+                return bound[name] == "string"
+            return self._is_string_column(node)
+        if data == "ident_arg":
+            name = str(children[0])
+            if name in self._STRING_RESULT_FUNCTIONS:
+                return True
+            if name in self._NON_STRING_RESULT_FUNCTIONS:
+                return False
+            pending.extend(children[1:])
+            return False
+        if data == "member_dot_arg":
+            method = str(children[1])
+            if method in self._STRING_RESULT_METHODS:
+                return True
+            if method in self._NON_STRING_RESULT_METHODS or method in self._ACCESSOR_PARTS:
+                return False
+            pending.extend(children)
+            return False
+        if data in ("member_dot", "member_index"):
+            root = self._get_root_ident(node)
+            shadowed = root is not None and root in dict(scope)
+            if not shadowed and self._is_json_string_access(node):
+                return True
+            if data == "member_index":
+                # l[0] or m["k"]: a string where the container's elements
+                # (or a map literal's values) are strings. The type of the
+                # container itself (a list) and the index do not count.
+                return self._has_string_elements(children[0], scope)
+            if not shadowed and self._is_string_column(node):
+                return True
+            if shadowed:
+                return False
+        pending.extend(children)
+        return False
+
+    def _is_string_column(self, node: TreeT) -> bool:
+        """Whether ``node``, ``name`` or ``table.field``, is a column declared
+        as a string (not a list, not JSON)."""
+        if node.data == "ident" and str(node.children[0]) in self._json_variables:
+            return False
+        declared = self._declared_type(node)
+        if declared not in self._STRING_COLUMN_TYPES:
+            return False
+        found = self._list_field(node)
+        return found is None or not (found.repeated or found.is_json or found.is_jsonb)
+
+    def _has_string_elements(
+        self, tree: Branch, scope: _Scope = frozenset(), levels: int = 1
+    ) -> bool:
+        """True if ``tree`` is a list whose elements, ``levels`` lists deep,
+        are strings, or a map literal whose values are: ``split()``, a list
+        literal holding a string (``[["a"]]`` two deep), a list column (or a
+        repeated JSON column, or a JSON variable's list) declared with a text
+        element type, ``filter()`` of one, ``map()`` whose result is a string
+        (its iteration variable shadowing, and typed by its list's elements),
+        an index of a list of lists holding one, a concatenation or a
+        conditional branch holding one. ``scope`` is as for
+        ``_is_string_operand``. Iterative over chains of ``filter()``,
+        ``map()`` and indexes."""
+        key_scope = (scope, frozenset(self._comprehension_vars))
+        root_key = (id(tree), levels, key_scope)
+        cached = self._string_memo.get(root_key)
+        if cached is not None:
+            return cached
+        result = False
+        pending: list[tuple[Branch, int]] = [(tree, levels)]
+        while pending and not result:
+            raw, depth = pending.pop()
+            node = self._unwrap(raw)
             if not isinstance(node, Tree):
                 continue
             data = node.data
             children = node.children
             if data == "list_lit":
                 elements = _children(children[0] if children else None)
-                if any(self._is_string_operand(e) for e in elements):
-                    return True
-                continue
-            if data == "map_lit":
-                inits = _children(children[0] if children else None)
-                if any(self._is_string_operand(v) for v in inits[1::2]):
-                    return True
-                continue
-            if data == "member_dot_arg" and len(children) > 1:
+                if depth == 1:
+                    result = any(self._is_string_operand(e, scope) for e in elements)
+                else:
+                    pending.extend((e, depth - 1) for e in elements)
+            elif data == "map_lit":
+                values = _children(children[0] if children else None)[1::2]
+                if depth == 1:
+                    result = any(self._is_string_operand(v, scope) for v in values)
+                else:
+                    pending.extend((v, depth - 1) for v in values)
+            elif data == "member_index":
+                pending.append((children[0], depth + 1))
+            elif data == "member_dot_arg" and len(children) > 1:
                 method = str(children[1])
                 args = _children(children[2] if len(children) > 2 else None)
                 if method == "split":
-                    return True
-                if method == "filter" and len(args) == 2:
-                    pending.append(children[0])
+                    result = depth == 1
+                elif method == "filter" and len(args) == 2:
+                    pending.append((children[0], depth))
                 elif method == "map" and len(args) in (2, 3):
+                    iter_var = self._get_ident_name(args[0])
                     body = self._unwrap(args[-1])
-                    if self._is_string_operand(body):
-                        return True
                     if (
                         isinstance(body, Tree)
                         and body.data == "ident"
-                        and isinstance(args[0], Tree)
-                        and self._get_ident_name(args[0]) == str(body.children[0])
+                        and str(body.children[0]) == iter_var
                     ):
-                        pending.append(children[0])
-                continue
-            if data in ("ident", "member_dot"):
-                found = self._list_field(node)
-                if (
-                    found is not None
-                    and found.repeated
-                    and self._column_element_type(found) == "string"
-                ):
-                    return True
-                continue
-            if data == "expr" and len(children) == 3:
-                pending.extend(children[1:])
-                continue
-            if data == "addition" and len(children) == 2:
+                        # map(x, x) keeps its list's elements.
+                        pending.append((children[0], depth))
+                        continue
+                    element = (
+                        "string" if self._has_string_elements(children[0], scope) else None
+                    )
+                    inner = frozenset(
+                        {**{k: v for k, v in scope if k != iter_var}, iter_var: element}.items()
+                    )
+                    if depth == 1:
+                        result = self._is_string_operand(body, inner)
+                    else:
+                        result = self._has_string_elements(body, inner, depth - 1)
+            elif data in ("ident", "member_dot"):
+                root = self._get_root_ident(node)
+                if root is not None and root in dict(scope):
+                    continue
+                result = self._list_type_has_strings(self._declared_list_type(node), depth)
+            elif data == "expr" and len(children) == 3:
+                pending.extend((c, depth) for c in children[1:])
+            elif data == "addition" and len(children) == 2:
                 op = children[0]
                 if isinstance(op, Tree) and op.data == "addition_add":
-                    pending.extend((op.children[0], children[1]))
-                continue
-        return False
+                    pending.extend(((op.children[0], depth), (children[1], depth)))
+        self._string_memo[root_key] = result
+        return result
+
+    def _declared_list_type(self, node: TreeT) -> str | None:
+        """The declared CEL type of the list ``node`` names (``list<string>``,
+        ``list<list<string>>``): a list column, or a JSON variable's list
+        value (``doc.labels`` for ``doc: map<string,list<string>>``)."""
+        found = self._list_field(node)
+        if found is not None and found.repeated:
+            element = found.element_type.strip().lower()
+            if element:
+                element = "string" if element in self._STRING_COLUMN_TYPES else element
+                return f"list<{element}>"
+            declared = found.type.strip().lower()
+            if declared.startswith("list<"):
+                return declared
+            if declared in self._STRING_COLUMN_TYPES:
+                return "list<string>"
+            return None
+        if node.data == "member_dot":
+            root_node, parts = self._collect_json_chain(node)
+            root = self._get_root_ident(root_node)
+            if root is not None and self._is_json_variable_root(root):
+                return self._json_value_type(root, parts)
+        return None
+
+    @staticmethod
+    def _list_type_has_strings(list_type: str | None, levels: int) -> bool:
+        """Whether ``levels`` lists deep in the type ``list_type`` are
+        strings: ``list<list<string>>`` two deep."""
+        t = (list_type or "").replace(" ", "")
+        for _ in range(levels):
+            if not (t.startswith("list<") and t.endswith(">")):
+                return False
+            t = t[len("list<") : -1]
+        return t in ("string", "text")
 
     def _list_field(self, node: TreeT) -> FieldSchema | None:
         """The schema field an identifier or ``table.field`` names, or None
@@ -1857,7 +2220,10 @@ class Converter(Interpreter[Token, None]):
             assert isinstance(op_node, Tree)
             tests = [
                 t
-                for t in (self._list_null_test(op_node.children[0]), self._list_null_test(rhs))
+                for t in (
+                    self._list_null_test(op_node.children[0]),
+                    self._list_null_test(rhs),
+                )
                 if t is not None
             ]
             if not tests:
@@ -1931,10 +2297,19 @@ class Converter(Interpreter[Token, None]):
         json_list = self._concat_json_list(node)
         if json_list is not None:
             write_json, is_jsonb, element_type = json_list
-            if (
-                self._dialect.json_list_concat_makes_text_elements()
-                and element_type not in ("string", "dyn")
-            ):
+            makes_text = self._dialect.json_list_concat_makes_text_elements()
+            if makes_text and self._is_dyn_json_variable(node):
+                # A dyn variable's list has no type for a native array
+                # (conformance SPEC.md, "JSON lists", JSON lists of numbers).
+                raise UnsupportedDialectFeatureError(
+                    "a JSON list whose element type is not declared cannot be"
+                    " concatenated",
+                    f"{type(self._dialect).__name__} reads a JSON list in a"
+                    " concatenation as a native array, and a dyn variable's"
+                    " elements have no declared type",
+                )
+            native = element_type in self._dialect.json_list_native_element_types()
+            if makes_text and not native and element_type not in ("string", "dyn"):
                 # The elements come out as text, which joins no list of
                 # numbers (text[] || integer[] on PostgreSQL).
                 raise UnsupportedDialectFeatureError(
@@ -1943,9 +2318,22 @@ class Converter(Interpreter[Token, None]):
                     f"{type(self._dialect).__name__} reads the elements of a JSON list"
                     f" as text; its elements are {element_type}",
                 )
-            self._dialect.write_json_list_concat_operand(
-                self._w, write_json, is_jsonb=is_jsonb
+            # On DuckDB a list read from a JSON key is parenthesized as an
+            # operand of ||: (CAST(doc->'labels' AS VARCHAR[])) || ['z'].
+            parens = (
+                self._dialect.json_key_list_concat_operand_needs_parentheses()
+                and self._json_key_list(node) is not None
             )
+            if parens:
+                self._w.write("(")
+            self._dialect.write_json_list_concat_operand(
+                self._w,
+                write_json,
+                is_jsonb=is_jsonb,
+                element_type=element_type if native else "string",
+            )
+            if parens:
+                self._w.write(")")
             return
         in_place = self._dialect.guards_list_concat_operands_in_place()
         if in_place and isinstance(node, Tree) and node.data == "expr" and len(node.children) == 3:
@@ -2002,6 +2390,11 @@ class Converter(Interpreter[Token, None]):
         on PostgreSQL, and the CEL type of its elements (``string``, ``dyn``,
         ``int`` ...). A repeated JSON column named by itself (``notes``) is
         one, as ``table.notes`` is. None for anything else."""
+        if self._is_dyn_json_variable(node):
+            source = self._json_array_source(node)
+            assert source is not None
+            write_variable, variable_jsonb = source
+            return lambda: write_variable(True), variable_jsonb, "dyn"
         if isinstance(node, Tree) and node.data == "ident":
             name = str(node.children[0])
             if self._is_comprehension_var(name) or name in self._json_variables:
@@ -2132,7 +2525,7 @@ class Converter(Interpreter[Token, None]):
             )
         if modulo:
             operator = self._dialect.modulo_operator()
-        elif self._is_json_uint_access(lhs) or self._is_json_uint_access(rhs):
+        elif self._holds_json_uint(lhs) or self._holds_json_uint(rhs):
             operator = self._dialect.uint_division_operator()
         else:
             operator = self._dialect.int_division_operator()
@@ -2166,6 +2559,25 @@ class Converter(Interpreter[Token, None]):
             self._json_int_cast = saved
             self._accessor_int_cast = saved_accessor
             self._duration_int_cast = saved_duration
+
+    def _holds_json_uint(self, tree: Branch) -> bool:
+        """Whether ``tree`` is a JSON uint (``_is_json_uint_access``) or
+        arithmetic that keeps one's exact type, ``+``, ``-``, ``*``, ``/``
+        or ``%`` with one in an operand (conformance SPEC.md, "JSON uints",
+        through arithmetic). Iterative."""
+        pending: list[Branch] = [tree]
+        while pending:
+            node = self._unwrap(pending.pop())
+            if self._is_json_uint_access(node):
+                return True
+            if (
+                isinstance(node, Tree)
+                and node.data in ("addition", "multiplication")
+                and len(node.children) == 2
+                and isinstance(node.children[0], Tree)
+            ):
+                pending.extend((node.children[0].children[0], node.children[1]))
+        return False
 
     def _is_json_uint_access(self, tree: Branch) -> bool:
         """Whether ``tree`` (parentheses ignored) is a value of a
@@ -2581,6 +2993,16 @@ class Converter(Interpreter[Token, None]):
                     "array index overflow",
                     f"array index {idx} is too large",
                 )
+            if self._json_list_column(obj) is not None:
+                # A list that is the JSON column itself, a dyn variable or a
+                # repeated JSON column: the index is the path, read as text
+                # (conformance SPEC.md, "JSON lists", an element compared
+                # with a value).
+                column = obj
+                self._dialect.write_json_list_index(
+                    self._w, lambda: self._visit_child(column), [], idx
+                )
+                return
             if self._json_access_steps(obj) > 0:
                 # An index into a list held in JSON is a step of the path,
                 # read as text: doc->'labels'->>0 (SPEC.md, "JSON lists").
@@ -2601,6 +3023,19 @@ class Converter(Interpreter[Token, None]):
                 else:
                     write_element()
                 return
+            if self._has_string_elements(obj) or self._keeps_dyn_json_elements(obj):
+                # An element of a list of strings is text (conformance
+                # SPEC.md, "Indexes into lists of strings on MySQL").
+                node = self._unwrap_precedence(obj)
+                self._dialect.write_text_list_index_const(
+                    self._w,
+                    lambda: self._visit_subscript_operand(obj),
+                    idx,
+                    column=isinstance(node, Tree)
+                    and node.data in ("ident", "member_dot")
+                    and self._is_column_reference(obj),
+                )
+                return
             self._dialect.write_list_index_const(
                 self._w,
                 lambda: self._visit_subscript_operand(obj),
@@ -2609,7 +3044,12 @@ class Converter(Interpreter[Token, None]):
             return
 
         # Dynamic index
-        self._dialect.write_list_index(
+        write = (
+            self._dialect.write_text_list_index
+            if self._has_string_elements(obj) or self._keeps_dyn_json_elements(obj)
+            else self._dialect.write_list_index
+        )
+        write(
             self._w,
             lambda: self._visit_subscript_operand(obj),
             lambda: self._visit_child(index_expr),
@@ -2619,6 +3059,14 @@ class Converter(Interpreter[Token, None]):
         """Write the list being subscripted, parenthesized where the dialect
         subscripts only a column reference without parentheses (PostgreSQL),
         and where it is a split with a limit written as ``CASE ... END``."""
+        node = self._unwrap_precedence(obj)
+        if isinstance(node, Tree) and node.data == "member_index" and not self._is_json_list_index(node):
+            # l[i][j]: the list l is parenthesized where it needs it, and the
+            # two subscripts follow each other, (ARRAY[ARRAY['a']])[1][1] on
+            # PostgreSQL, where ((...)[1])[1] is NULL for a 2-D array
+            # (conformance SPEC.md, "Addition and concatenation").
+            self._visit_child(obj)
+            return
         if (
             self._dialect.subscript_needs_parentheses() and not self._is_column_reference(obj)
         ) or (self._split_with_case_limit(obj) and not self._dialect.subscript_is_call()):
@@ -2751,8 +3199,48 @@ class Converter(Interpreter[Token, None]):
         name = str(tree.children[0])
         self._w.write(f".{name}")
 
+    # Nodes of the expression whose SQL is one term wherever it stands, so
+    # that parentheses around one in CEL add nothing.
+    _ONE_TERM_NODES = frozenset(
+        {"ident", "literal", "member_dot", "member_index", "member_dot_arg",
+         "ident_arg", "list_lit", "map_lit"}
+    )
+
     def paren_expr(self, tree: TreeT) -> None:
-        """Parenthesized expression."""
+        """Parenthesized expression. Parentheses that group nothing are left
+        out, as the expression without them is written (conformance SPEC.md,
+        "Limits"): around an operand of a comparison that is one term
+        (``((age)) > 0``) or a sum or product (``(age + 1) > 0``), and all
+        but one pair of nested ones."""
+        inner = self._unwrap(tree)
+        if (
+            isinstance(inner, Tree)
+            and id(tree) in self._relation_operands
+            and (
+                (inner.data in self._ONE_TERM_NODES and inner.data != "list_lit")
+                or (
+                    inner.data in ("addition", "multiplication")
+                    and len(inner.children) == 2
+                )
+            )
+        ):
+            if id(tree) in self._top_nodes:
+                self._mark_top(inner)
+            self._visit_child(inner)
+            return
+        nested = self._unwrap_precedence(tree.children[0])
+        if (
+            isinstance(nested, Tree)
+            and nested.data == "paren_expr"
+            and len(nested.children) == 1
+        ):
+            # ((e)) is (e).
+            if id(tree) in self._top_nodes:
+                self._mark_top(nested)
+            if id(tree) in self._relation_operands:
+                self._relation_operands.add(id(nested))
+            self._visit_child(nested)
+            return
         self._mark_whole(tree.children[0])
         if id(tree) in self._top_nodes:
             self._mark_top(tree.children[0])
@@ -4811,48 +5299,109 @@ class Converter(Interpreter[Token, None]):
         write_predicate: Callable[[], None],
     ) -> None:
         """``filter(L, x -> p)``; where ``p`` has a failure test, or reads a
-        field of an element of a list of objects, ``CASE WHEN forall(L, x ->
-        (p) IS NOT NULL) THEN filter(L, x -> p) END``: ``filter()`` drops an
-        element on which ``p`` is NULL, where CEL fails (conformance SPEC.md,
+        field of an element of a list of objects, the single-pass
+        ``aggregate(L, CAST(array() AS ARRAY<T>), (__result__, x) -> CASE p
+        WHEN TRUE THEN concat(__result__, array(x)) WHEN FALSE THEN __result__
+        END)``: ``filter()`` drops an element on which ``p`` is NULL, where
+        CEL fails, and the aggregate is NULL there (conformance SPEC.md,
         "Comprehensions on Spark"). Whether ``p`` has a test is known once it
-        is written, so the filter is written first and, if it has one, written
-        again inside the guard, its parameters bound again in order."""
+        is written, so the filter is written first and, if it has one, its
+        list and predicate are moved into the aggregate as written, each
+        once, so that nested filters grow linearly."""
         iter_var = self._get_ident_name(args[0])
         objects = (
             self._reads_field_of(iter_var, [args[1]])
             and self._json_array_source(source) is not None
         )
         start = self._w.tell()
-        param_count = self._param_count
-        params = len(self._parameters)
         # Only the failure tests of the predicate count: those written in the
         # list it filters (an inner filter(), already guarded) do not.
         predicate_tests = 0
+        spans: dict[str, int] = {}
+
+        def marked_list() -> None:
+            spans["list_start"] = self._w.tell()
+            write_list()
+            spans["list_end"] = self._w.tell()
 
         def counted_predicate() -> None:
             nonlocal predicate_tests
             before = self._failure_tests_written
+            spans["pred_start"] = self._w.tell()
             write_predicate()
+            spans["pred_end"] = self._w.tell()
             predicate_tests += self._failure_tests_written - before
 
-        call("filter", write_list, counted_predicate)
+        call("filter", marked_list, counted_predicate)
         if not objects and predicate_tests == 0:
             return
+        text = self._w.getvalue()
+        list_sql = text[spans["list_start"] : spans["list_end"]]
+        predicate_sql = text[spans["pred_start"] : spans["pred_end"]]
         self._w.seek(start)
         self._w.truncate()
-        self._param_count = param_count
-        del self._parameters[params:]
+        self._w.write(f"aggregate({list_sql}, ")
+        element_type = self._lambda_element_type(source)
+        if element_type is not None:
+            self._dialect.write_empty_typed_array(self._w, element_type)
+        else:
+            # An empty array of the list's own type, where its element type
+            # cannot be named (a list of rows).
+            self._w.write(f"slice({list_sql}, 1, 0)")
+        self._w.write(
+            f", (__result__, {iter_var}) -> CASE {predicate_sql}"
+            f" WHEN TRUE THEN concat(__result__, array({iter_var}))"
+            " WHEN FALSE THEN __result__ END)"
+        )
+        self._check_limits()
 
-        def all_decided() -> None:
-            self._w.write("(")
-            self._visit_predicate(args[1])
-            self._w.write(") IS NOT NULL")
-
-        self._w.write("CASE WHEN ")
-        call("forall", write_list, all_decided)
-        self._w.write(" THEN ")
-        call("filter", write_list, write_predicate)
-        self._w.write(" END")
+    def _lambda_element_type(self, source: Branch) -> str | None:
+        """The CEL type of an element of the list ``source`` of a Spark
+        ``filter()``, for its empty typed array, or None where it cannot be
+        named: a list held in JSON is read as ``ARRAY<STRING>``, a list
+        column has its declared element type, a literal list the type of its
+        first element, ``split()`` strings, and ``filter()`` keeps its list's
+        elements. Iterative over chains of ``filter()``."""
+        node = self._unwrap(source)
+        while isinstance(node, Tree):
+            if self._json_array_source(node) is not None:
+                # from_json(L, 'ARRAY<STRING>').
+                return "string"
+            if node.data == "member_dot_arg" and len(node.children) > 1:
+                method = str(node.children[1])
+                if method == "split":
+                    return "string"
+                if method == "filter":
+                    node = self._unwrap(node.children[0])
+                    continue
+                return None
+            if node.data == "list_lit":
+                elements = _children(node.children[0] if node.children else None)
+                token = _get_literal_token(elements[0]) if elements else None
+                if token is None:
+                    return None
+                if _is_string_token(token):
+                    return "string"
+                if _is_int_token(token):
+                    return "int"
+                if _is_float_token(token):
+                    return "double"
+                if _is_bool_token(token):
+                    return "bool"
+                return None
+            if node.data in ("ident", "member_dot"):
+                found = self._list_field(node)
+                if found is not None and found.repeated:
+                    element = self._column_element_type(found)
+                    if not found.element_type.strip() and not (found.is_json or found.is_jsonb):
+                        # A repeated column's type is its element's.
+                        declared = found.type.strip().lower()
+                        if declared in self._STRING_COLUMN_TYPES:
+                            return "string"
+                        element = "" if declared.startswith("list<") else declared
+                    return element if element and element != "dyn" else None
+            return None
+        return None
 
     def _is_lambda_comprehension_result(self, tree: Branch) -> bool:
         """Whether ``tree`` is ``map()`` or ``filter()`` written as a
@@ -5099,7 +5648,15 @@ class Converter(Interpreter[Token, None]):
         )
 
     def _write_unnest_source(self, source: Branch, iter_var: str) -> None:
-        """Write the comprehension source clause, binding iter_var."""
+        """Write the comprehension source clause, binding iter_var. The list
+        is read in the scope around the comprehension (``_outer_scope``)."""
+        elements_as_json = iter_var in self._json_element_vars
+        with self._outer_scope(iter_var):
+            self._write_unnest_source_outer(source, iter_var, elements_as_json)
+
+    def _write_unnest_source_outer(
+        self, source: Branch, iter_var: str, elements_as_json: bool
+    ) -> None:
         node = self._unwrap_precedence(source)
         if (
             self._dialect.comprehension_result_as_derived_table()
@@ -5113,13 +5670,19 @@ class Converter(Interpreter[Token, None]):
         json_source = self._json_array_source(source)
         if json_source is not None:
             write_array, is_jsonb = json_source
-            if iter_var in self._json_element_vars:
+            # On PostgreSQL an alias that hides a variable names the column
+            # too: AS page(page).
+            alias = self._dialect.json_comprehension_alias(
+                iter_var,
+                shadows_variable=iter_var in self._json_variables or iter_var in self._schemas,
+            )
+            if elements_as_json:
                 self._dialect.write_json_array_comprehension_source(
-                    self._w, write_array, iter_var, is_jsonb, elements_as_json=True
+                    self._w, write_array, alias, is_jsonb, elements_as_json=True
                 )
             else:
                 self._dialect.write_json_array_comprehension_source(
-                    self._w, write_array, iter_var, is_jsonb
+                    self._w, write_array, alias, is_jsonb
                 )
             return
         # The list is a function argument (UNNEST(...), json_each(...)): a
@@ -5182,6 +5745,47 @@ class Converter(Interpreter[Token, None]):
             self._mark_top(pred)
         self._visit_predicate(pred)
 
+    def _binding(self, name: str) -> _Binding:
+        """The binding of ``name`` as an iteration variable, as it stands."""
+        return (
+            name in self._comprehension_vars,
+            self._json_element_vars.get(name),
+            self._iter_var_fields.get(name),
+        )
+
+    def _set_binding(self, name: str, binding: _Binding) -> None:
+        bound, is_jsonb, fields = binding
+        if bound:
+            self._comprehension_vars.add(name)
+        else:
+            self._comprehension_vars.discard(name)
+        if is_jsonb is None:
+            self._json_element_vars.pop(name, None)
+        else:
+            self._json_element_vars[name] = is_jsonb
+        if fields is None:
+            self._iter_var_fields.pop(name, None)
+        else:
+            self._iter_var_fields[name] = fields
+
+    @contextmanager
+    def _outer_scope(self, iter_var: str) -> Iterator[None]:
+        """Read with ``iter_var`` bound as it is around its comprehension:
+        the comprehension's list is read in the scope around it, where a
+        name the iteration variable hides is the variable it names
+        (conformance SPEC.md, "JSON lists", an iteration variable with the
+        name of a variable)."""
+        stack = self._outer_bindings.get(iter_var)
+        if not stack:
+            yield
+            return
+        inner = self._binding(iter_var)
+        self._set_binding(iter_var, stack[-1])
+        try:
+            yield
+        finally:
+            self._set_binding(iter_var, inner)
+
     def _bind_iter_var(self, iter_var: str, source: Branch, body: Sequence[Branch]) -> None:
         """Bind a comprehension's iteration variable over ``source``.
 
@@ -5201,6 +5805,7 @@ class Converter(Interpreter[Token, None]):
         # Resolved before iter_var is bound: the source may name an outer
         # variable of the same name.
         element_fields = self._row_list_element_fields(source)
+        self._outer_bindings.setdefault(iter_var, []).append(self._binding(iter_var))
         self._comprehension_vars.add(iter_var)
         if element_fields is not None:
             self._iter_var_fields[iter_var] = element_fields
@@ -5230,6 +5835,10 @@ class Converter(Interpreter[Token, None]):
         return False
 
     def _unbind_iter_var(self, iter_var: str) -> None:
+        stack = self._outer_bindings.get(iter_var)
+        if stack:
+            self._set_binding(iter_var, stack.pop())
+            return
         self._comprehension_vars.discard(iter_var)
         self._json_element_vars.pop(iter_var, None)
         self._iter_var_fields.pop(iter_var, None)
@@ -5637,6 +6246,8 @@ class Converter(Interpreter[Token, None]):
         comprehension over a JSON list of objects. Not a value of a JSON
         variable: that is a number only where its declared value type says so
         (``_is_json_number_access``)."""
+        if self._is_untyped_json_element(tree):
+            return True
         if self._json_access_steps(tree) == 0:
             return False
         node = self._unwrap_precedence(tree)
@@ -5691,6 +6302,17 @@ class Converter(Interpreter[Token, None]):
         lists", ``size()``).
         """
         node = self._unwrap_precedence(tree)
+        if self._is_dyn_json_variable(node):
+            # A dyn variable holding a list is read as a list under a key is,
+            # with the column in place of the path (conformance SPEC.md,
+            # "JSON lists", a JSON list that is a variable).
+            assert isinstance(node, Tree)
+            variable = node
+
+            def write_variable(as_json: bool) -> None:
+                self._visit_child(variable)
+
+            return write_variable, self._json_root_is_jsonb(str(node.children[0]))
         if not isinstance(node, Tree) or node.data not in ("member_dot", "member_index"):
             return None
         if node.data == "member_index":
@@ -5727,6 +6349,81 @@ class Converter(Interpreter[Token, None]):
 
         return write_array, is_jsonb
 
+    def _json_list_column(self, tree: Branch) -> str | None:
+        """For a list that is a JSON column itself, the CEL type of its
+        elements: ``dyn`` for a ``dyn`` JSON variable (``labels``) or a
+        repeated JSON column with no ``element_type`` (``product.keywords``),
+        ``string`` for one of text. None for anything else, a column of
+        objects too."""
+        if self._is_dyn_json_variable(tree):
+            return "dyn"
+        if not self._is_repeated_json_column(tree):
+            return None
+        node = self._unwrap(tree)
+        assert isinstance(node, Tree)
+        found = self._list_field(node)
+        if found is None:
+            return None
+        element = self._column_element_type(found)
+        return element if element in ("dyn", "string") and not found.schema else None
+
+    def _is_untyped_json_element(self, tree: Branch) -> bool:
+        """Whether ``tree`` is ``l[i]``, ``i`` an int literal, of a JSON list
+        whose type says nothing of its elements (``_json_list_column`` gives
+        ``dyn``): it is taken as the value it is compared with says."""
+        node = self._unwrap_precedence(tree)
+        if not (isinstance(node, Tree) and node.data == "member_index"):
+            return False
+        index = _get_literal_token(node.children[1])
+        return (
+            index is not None
+            and _is_int_token(index)
+            and self._json_list_column(node.children[0]) == "dyn"
+        )
+
+    def _keeps_dyn_json_elements(self, tree: Branch) -> bool:
+        """Whether ``tree`` is ``filter()``, or ``map(x, x)``, of a JSON list
+        whose elements have no declared type (``_json_list_column`` gives
+        ``dyn``), at any depth of such a chain: its elements are the JSON
+        list's, read as text (``json/json_dyn_variable_filter_index_concat_column``).
+        Iterative."""
+        node = self._unwrap(tree)
+        while (
+            isinstance(node, Tree)
+            and node.data == "member_dot_arg"
+            and len(node.children) > 2
+        ):
+            method = str(node.children[1])
+            args = _children(node.children[2])
+            if method == "map" and len(args) == 2:
+                body = self._unwrap(args[1])
+                if not (
+                    isinstance(body, Tree)
+                    and body.data == "ident"
+                    and str(body.children[0]) == self._get_ident_name(args[0])
+                ):
+                    return False
+            elif method != "filter" or len(args) != 2:
+                return False
+            node = self._unwrap(node.children[0])
+            if self._json_list_column(node) == "dyn":
+                return True
+        return False
+
+    def _is_dyn_json_variable(self, tree: Branch) -> bool:
+        """Whether ``tree`` (parentheses ignored) is a bare JSON variable of
+        type ``dyn``, one JSON column of any value (``json_variables``
+        ``{"labels": "dyn"}``), not hidden by an iteration variable."""
+        node = self._unwrap(tree)
+        if not (isinstance(node, Tree) and node.data == "ident"):
+            return False
+        name = str(node.children[0])
+        return (
+            not self._is_comprehension_var(name)
+            and name in self._json_variables
+            and self._json_value_types.get(name) == "dyn"
+        )
+
     def _json_key_list(self, tree: Branch) -> tuple[Callable[[], None], int] | None:
         """A list read from a JSON key (``doc.labels``, ``product.metadata.labels``,
         a field of a JSON element), which is NULL where the key is missing; not
@@ -5737,6 +6434,10 @@ class Converter(Interpreter[Token, None]):
             return None
         node = self._unwrap_precedence(tree)
         assert isinstance(node, Tree)
+        if self._is_dyn_json_variable(node):
+            # The JSON column itself, NULL where it holds no list.
+            write_variable = source[0]
+            return (lambda: write_variable(True)), 0
         root_node, parts = self._collect_json_chain(node)
         root = self._get_root_ident(root_node)
         steps = len(parts) if self._is_json_variable_root(root) else len(parts) - 1
@@ -5925,7 +6626,8 @@ class Converter(Interpreter[Token, None]):
         if key_list is not None:
             return lambda: self._write_json_key_list_guard(key_list)
         if (
-            self._is_native_list_column(source) and self._dialect.list_columns_can_be_null()
+            self._is_native_list_column(source)
+            and self._dialect.list_columns_can_be_null()
         ) or self._is_repeated_json_column(source) or (
             for_size and self._is_split_call(source)
         ):

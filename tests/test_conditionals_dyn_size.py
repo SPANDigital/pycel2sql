@@ -51,8 +51,8 @@ class TestConditionals:
             # conditional is a CASE in a CASE.
             (
                 't.adult ? (t.age > 30 ? "a" : "b") : "c"',
-                "CASE t.adult WHEN TRUE THEN (CASE t.age > 30 WHEN TRUE THEN 'a'"
-                " WHEN FALSE THEN 'b' END) WHEN FALSE THEN 'c' END",
+                "CASE t.adult WHEN TRUE THEN CASE t.age > 30 WHEN TRUE THEN 'a'"
+                " WHEN FALSE THEN 'b' END WHEN FALSE THEN 'c' END",
             ),
             (
                 '!t.adult || t.name == "x" ? 1 : 2',

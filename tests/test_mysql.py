@@ -84,8 +84,10 @@ class TestMySQLArrays:
     def test_array_index_const(self, d):
         schemas = {"t": Schema([FieldSchema("arr", repeated=True)])}
         result = convert("t.arr[0]", dialect=d, schemas=schemas)
-        assert "JSON_EXTRACT(" in result
-        assert "$[0]" in result
+        # A text list's element is read as text (conformance v0.23.0).
+        assert result == "t.arr->>'$[0]'"
+        ints = {"t": Schema([FieldSchema("arr", type="int", repeated=True)])}
+        assert convert("t.arr[0]", dialect=d, schemas=ints) == "JSON_EXTRACT(t.arr, '$[0]')"
 
     def test_array_length(self, d):
         schemas = {"t": Schema([FieldSchema("arr", repeated=True)])}

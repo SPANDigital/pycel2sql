@@ -30,6 +30,10 @@ _TYPE_MAP: dict[str, str] = {
 }
 
 
+
+_NUMBER_ELEMENT_TYPES = frozenset({"int", "double"})
+_NUMBER_ARRAY_TYPES = {"int": "BIGINT[]", "double": "DOUBLE PRECISION[]"}
+
 class PostgresDialect(Dialect):
     """PostgreSQL dialect for CEL-to-SQL conversion."""
 
@@ -125,14 +129,28 @@ class PostgresDialect(Dialect):
     def json_list_concat_makes_text_elements(self) -> bool:
         return True
 
+    def json_list_native_element_types(self) -> frozenset[str]:
+        return _NUMBER_ELEMENT_TYPES
+
     def write_json_list_concat_operand(
-        self, w: StringIO, write_array: WriteFunc, *, is_jsonb: bool
+        self,
+        w: StringIO,
+        write_array: WriteFunc,
+        *,
+        is_jsonb: bool,
+        element_type: str = "string",
     ) -> None:
-        # No jsonb || text[]: the elements as a text[]. Over a NULL array it
-        # is the empty array, so the concatenation's NULL guard covers it.
+        # No jsonb || text[]: the elements as a text[], cast to a number
+        # array for a list of numbers. Over a NULL array it is the empty
+        # array, so the concatenation's NULL guard covers it.
+        array_type = _NUMBER_ARRAY_TYPES.get(element_type)
+        if array_type is not None:
+            w.write("CAST(")
         w.write("ARRAY(SELECT ")
         self.write_json_array_elements(w, is_jsonb, True, write_array)
         w.write(")")
+        if array_type is not None:
+            w.write(f" AS {array_type})")
 
     def write_array_literal_open(self, w: StringIO) -> None:
         w.write("ARRAY[")
@@ -184,6 +202,12 @@ class PostgresDialect(Dialect):
 
     def subscript_needs_parentheses(self) -> bool:
         # ARRAY[1, 2][1] and f(x)[1] are syntax errors; (ARRAY[1, 2])[1] is not.
+        return True
+
+    def write_empty_list_branch(self, w: StringIO) -> bool:
+        # ARRAY[] has no type ("cannot determine type of empty array"); the
+        # untyped literal '{}' takes the array type of the other branches.
+        w.write("'{}'")
         return True
 
     def write_empty_typed_array(self, w: StringIO, type_name: str) -> None:
@@ -417,6 +441,9 @@ class PostgresDialect(Dialect):
         w.write("UNNEST(")
         write_source()
         w.write(")")
+
+    def json_comprehension_alias(self, iter_var: str, *, shadows_variable: bool) -> str:
+        return f"{iter_var}({iter_var})" if shadows_variable else iter_var
 
     def write_json_array_comprehension_source(
         self,

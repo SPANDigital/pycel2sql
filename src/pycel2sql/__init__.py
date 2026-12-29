@@ -13,8 +13,20 @@ from typing import Any
 
 from celpy.celparser import CELParser
 
-from pycel2sql._converter import Converter
-from pycel2sql._errors import ConversionError, IntrospectionError, InvalidSchemaError
+from pycel2sql._converter import (
+    Converter,
+    bracket_depth,
+    dismantle,
+    expression_depths,
+    recursion_room,
+)
+from pycel2sql._constants import DEFAULT_MAX_RECURSION_DEPTH
+from pycel2sql._errors import (
+    ConversionError,
+    IntrospectionError,
+    InvalidSchemaError,
+    MaxDepthExceededError,
+)
 from pycel2sql.dialect._base import Dialect
 from pycel2sql.dialect.bigquery import BigQueryDialect
 from pycel2sql.dialect.duckdb import DuckDBDialect
@@ -47,6 +59,19 @@ __all__ = [
 ]
 
 _parser = CELParser()
+
+
+def _parse(cel_expr: str, max_depth: int | None) -> Any:
+    """Parse ``cel_expr``, first refusing a source whose brackets nest deeper
+    than ``max_depth`` (conformance SPEC.md, "Limits")."""
+    limit = DEFAULT_MAX_RECURSION_DEPTH if max_depth is None else max_depth
+    depth = bracket_depth(cel_expr)
+    if depth > limit:
+        raise MaxDepthExceededError(
+            "maximum recursion depth exceeded",
+            f"bracket nesting {depth} exceeds limit {limit}",
+        )
+    return _parser.parse(cel_expr)
 
 JsonVariables = set[str] | frozenset[str] | list[str] | Mapping[str, str]
 """The ``json_variables`` option: the names of CEL variables held in JSON
@@ -105,7 +130,7 @@ def convert(
     if dialect is None:
         dialect = PostgresDialect()
 
-    tree = _parser.parse(cel_expr)
+    tree = _parse(cel_expr, max_depth)
 
     kwargs: dict[str, Any] = _build_kwargs(
         schemas=schemas,
@@ -117,8 +142,10 @@ def convert(
     )
 
     converter = Converter(dialect, **kwargs)
-    converter.visit(tree)
-    return converter.result
+    try:
+        return converter.convert(tree)
+    finally:
+        dismantle(tree)
 
 
 def _build_kwargs(
@@ -199,7 +226,7 @@ def convert_parameterized(
     if dialect is None:
         dialect = PostgresDialect()
 
-    tree = _parser.parse(cel_expr)
+    tree = _parse(cel_expr, max_depth)
 
     kwargs: dict[str, Any] = _build_kwargs(
         schemas=schemas,
@@ -213,8 +240,11 @@ def convert_parameterized(
     kwargs["parameterize"] = True
 
     converter = Converter(dialect, **kwargs)
-    converter.visit(tree)
-    return Result(sql=converter.result, parameters=converter.parameters)
+    try:
+        sql = converter.convert(tree)
+    finally:
+        dismantle(tree)
+    return Result(sql=sql, parameters=converter.parameters)
 
 
 @dataclass(frozen=True)
@@ -262,7 +292,7 @@ def analyze(
     if dialect is None:
         dialect = PostgresDialect()
 
-    tree = _parser.parse(cel_expr)
+    tree = _parse(cel_expr, max_depth)
 
     # Pass 1: Generate SQL
     kwargs: dict[str, Any] = _build_kwargs(
@@ -275,14 +305,21 @@ def analyze(
     )
 
     converter = Converter(dialect, **kwargs)
-    converter.visit(tree)
-    sql = converter.result
+    try:
+        sql = converter.convert(tree)
+    finally:
+        dismantle(tree)
 
     # Pass 2: Analyze for index recommendations
     advisor = get_index_advisor(dialect)
     recommendations = []
     if advisor is not None:
         tree2 = _parser.parse(cel_expr)
-        recommendations = analyze_patterns(tree2, advisor, schemas)
+        # The tree passed the depth check of the conversion above.
+        try:
+            with recursion_room(expression_depths(tree2)[1]):
+                recommendations = analyze_patterns(tree2, advisor, schemas)
+        finally:
+            dismantle(tree2)
 
     return AnalysisResult(sql=sql, recommendations=recommendations)

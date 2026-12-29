@@ -472,7 +472,7 @@ def test_constant_conditions(cel: str, want: str) -> None:
         ("string_list.exists(x, (x >= 'b'))", "string_list >= 'b'"),
         ('["a", "b"].exists(x, name.startsWith(x) || name == x)',
          "(LOCATE('a', name) = 1 OR name = 'a' OR LOCATE('b', name) = 1 OR name = 'b')"),
-        ("[age, 1].exists(x, x > 2)", "((age) > 2 OR 1 > 2)"),
+        ("[age, 1].exists(x, x > 2)", "(age > 2 OR 1 > 2)"),
         ("[-1, 2.5].exists(x, x < age)", "(-1 < age OR 2.5 < age)"),
     ],
 )

@@ -228,6 +228,12 @@ class Dialect(ABC):
         ``JSON_OVERLAPS(JSON_ARRAY(x), ...)``. Default: False."""
         return False
 
+    def supports_membership_in_conditional_list(self) -> bool:
+        """Whether ``x in (c ? l1 : l2)`` has a form. False for OpenSearch,
+        where a ``CASE`` runs as a script that reads only the first value of
+        a list field (conformance SPEC.md, "Limits"). Default: True."""
+        return True
+
     def write_constant_condition(self, w: StringIO, value: bool) -> None:
         """A condition that is constant: a boolean literal that is the whole
         condition or an operand of ``AND``/``OR``/``NOT`` (or a ``CASE WHEN``
@@ -526,6 +532,28 @@ class Dialect(ABC):
         self, w: StringIO, write_array: WriteFunc, index: int
     ) -> None: ...
 
+    def write_text_list_index_const(
+        self, w: StringIO, write_array: WriteFunc, index: int, *, column: bool
+    ) -> None:
+        """An element of a list of strings at an integer literal ``index``,
+        read as text. ``column`` says the list is a column. Default: as any
+        element (``write_list_index_const``)."""
+        self.write_list_index_const(w, write_array, index)
+
+    def write_text_list_index(
+        self, w: StringIO, write_array: WriteFunc, write_index: WriteFunc
+    ) -> None:
+        """An element of a list of strings at a computed index, read as text.
+        Default: as any element (``write_list_index``)."""
+        self.write_list_index(w, write_array, write_index)
+
+    def write_empty_list_branch(self, w: StringIO) -> bool:
+        """Write an empty list literal that is a branch of a conditional whose
+        other branch is a list, and return True; or return False to write it
+        as any list literal (the default, typed by the other branches on
+        MySQL, DuckDB, BigQuery and Spark)."""
+        return False
+
     def subscript_is_call(self) -> bool:
         """Whether a list index is a function call whose list is an argument
         (Spark's ``get(L, i)``), so that the list needs no parentheses of its
@@ -575,8 +603,8 @@ class Dialect(ABC):
     def write_json_list_index(
         self, w: StringIO, write_base: WriteFunc, keys: list[str], index: int
     ) -> None:
-        """Element ``index`` of the list at ``keys`` (at least one) inside the
-        JSON value ``write_base``, as text: the index is a step of the path
+        """Element ``index`` of the list at ``keys`` (none where the JSON
+        value is the list itself) inside the JSON value ``write_base``, as text: the index is a step of the path
         (conformance SPEC.md, "JSON lists"). Default: ``->`` for each key and
         ``->>`` for the index, ``doc->'labels'->>0`` (PostgreSQL)."""
         write_base()
@@ -694,6 +722,13 @@ class Dialect(ABC):
         false, not NULL, for a NULL list (SQLite's ``json_each(NULL)``,
         DuckDB's ``= ANY(NULL)``). Default: False."""
         return False
+
+    def concat_membership_needs_guard(self) -> bool:
+        """Whether membership in a concatenation of lists away from the top is
+        guarded with the NULL test of its lists, because the form is false,
+        not NULL, for a NULL list (conformance SPEC.md, "NULL lists in a
+        concatenation"). Default: as for a list column."""
+        return self.list_column_membership_needs_guard()
 
     def write_list_column_length(self, w: StringIO, write_list: WriteFunc) -> None:
         """``size()`` of a native list column, NULL for a NULL list, with no
@@ -897,7 +932,7 @@ class Dialect(ABC):
         toward zero (conformance SPEC.md, "Duration accessors"). ``compound``
         says the duration is an operator expression (``updated_at -
         created_at``), to be parenthesized where it is an operand. Default
-        (PostgreSQL, DuckDB): ``TRUNC(EXTRACT(EPOCH FROM d) / 60)``. Where
+        (PostgreSQL): ``TRUNC(EXTRACT(EPOCH FROM d) / 60)``. Where
         a duration is no value (``supports_duration_values()`` is False) it
         fails."""
         if not self.supports_duration_values():
@@ -912,10 +947,9 @@ class Dialect(ABC):
 
     def duration_total_is_integer(self) -> bool:
         """True if ``write_duration_total`` has an integer type. False for the
-        default ``TRUNC(EXTRACT(EPOCH FROM d))``, a ``numeric`` on PostgreSQL
-        and a ``DOUBLE`` on DuckDB, whose ``//`` divides a ``DOUBLE``
-        exactly (``30.0 // 4`` is 7.5): as an operand of integer ``/`` or
-        ``%`` the total is cast to the integer type."""
+        default ``TRUNC(EXTRACT(EPOCH FROM d))``, a ``numeric`` on
+        PostgreSQL: as an operand of integer ``/`` or ``%`` the total is cast
+        to the integer type."""
         return False
 
     def supports_duration_values(self) -> bool:
@@ -1151,6 +1185,15 @@ class Dialect(ABC):
         self.write_unnest(w, write_source)
         w.write(f" AS {iter_var}")
 
+    def json_comprehension_alias(self, iter_var: str, *, shadows_variable: bool) -> str:
+        """The alias of the elements of a JSON array a comprehension ranges
+        over, given to ``write_json_array_comprehension_source``. Default:
+        the iteration variable. PostgreSQL names the column too where the
+        variable hides a variable of the environment (``AS page(page)``):
+        its ``jsonb_array_elements_text`` names its column ``value``, and
+        ``page`` found the outer row's column."""
+        return iter_var
+
     def write_json_array_comprehension_source(
         self,
         w: StringIO,
@@ -1293,13 +1336,36 @@ class Dialect(ABC):
         JSON arrays; True for PostgreSQL, DuckDB, BigQuery and Spark."""
         return False
 
+    def json_key_list_concat_operand_needs_parentheses(self) -> bool:
+        """Whether a list read from a JSON key, as an operand of list
+        concatenation, is parenthesized around
+        ``write_json_list_concat_operand``. True for DuckDB
+        (``(CAST(doc->'labels' AS VARCHAR[])) || ['z']``, conformance
+        ``json/json_list_concatenation_membership``)."""
+        return False
+
+    def json_list_native_element_types(self) -> frozenset[str]:
+        """The CEL element types, besides ``string``, of a JSON list that
+        ``write_json_list_concat_operand`` reads as a native array of that
+        type, for membership and for a concatenation (conformance SPEC.md,
+        "JSON lists", JSON lists of numbers). Default: none, the lists stay
+        JSON (MySQL) or the dialect has no native array."""
+        return frozenset()
+
     def write_json_list_concat_operand(
-        self, w: StringIO, write_array: WriteFunc, *, is_jsonb: bool
+        self,
+        w: StringIO,
+        write_array: WriteFunc,
+        *,
+        is_jsonb: bool,
+        element_type: str = "string",
     ) -> None:
         """A list held in JSON (``write_array`` writes it as JSON) as an
         operand of list concatenation, converted to the dialect's native list
-        so that it joins a native one. NULL for a NULL array. Default
-        (MySQL, whose lists are JSON arrays): the JSON array itself."""
+        so that it joins a native one: of text, or of ``element_type`` where
+        it is one of ``json_list_native_element_types``. NULL for a NULL
+        array. Default (MySQL, whose lists are JSON arrays): the JSON array
+        itself."""
         write_array()
 
     def write_json_array_as_list(self, w: StringIO, write_array: WriteFunc) -> None:

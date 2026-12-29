@@ -110,12 +110,16 @@ def test_bare_list_variable_is_typed_by_the_schema() -> None:
 def test_bare_map_variable_needs_json_variables() -> None:
     """is_json on a column does nothing for a bare variable; SPEC.md has the
     runner name every map<K,V> variable to ``json_variables`` instead, with the
-    CEL type of its values."""
+    CEL type of its values, and every dyn variable, with ``dyn``."""
     options = cs.build_options(SUITE, "default")
     assert options["json_variables"] == {
         "page": "string",
         "string_int_map": "int",
         "doc": "list<string>",
+        "labels": "dyn",
+        "ranks": "dyn",
+        "nums_doc": "list<int>",
+        "reals_doc": "list<double>",
     }
     assert convert('page.title == "x"', **options) == "page->>'title' = 'x'"
     schema_only = {"schemas": options["schemas"]}

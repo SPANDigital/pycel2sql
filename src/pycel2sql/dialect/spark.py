@@ -425,10 +425,10 @@ class SparkDialect(Dialect):
     def write_json_list_index(
         self, w: StringIO, write_base: WriteFunc, keys: list[str], index: int
     ) -> None:
-        path = ".".join(key.replace("'", "''") for key in keys)
+        path = "".join("." + key.replace("'", "''") for key in keys)
         w.write("get_json_object(")
         write_base()
-        w.write(f", '$.{path}[{index}]')")
+        w.write(f", '${path}[{index}]')")
 
     def json_column_membership_needs_guard(self) -> bool:
         # array_contains(from_json(NULL, ...), x) is NULL.
@@ -471,10 +471,24 @@ class SparkDialect(Dialect):
     def json_list_concat_makes_text_elements(self) -> bool:
         return True
 
+    def json_list_native_element_types(self) -> frozenset[str]:
+        return frozenset({"int", "double"})
+
     def write_json_list_concat_operand(
-        self, w: StringIO, write_array: WriteFunc, *, is_jsonb: bool
+        self,
+        w: StringIO,
+        write_array: WriteFunc,
+        *,
+        is_jsonb: bool,
+        element_type: str = "string",
     ) -> None:
-        self.write_json_array_as_list(w, write_array)
+        number_type = {"int": "BIGINT", "double": "DOUBLE"}.get(element_type)
+        if number_type is None:
+            self.write_json_array_as_list(w, write_array)
+            return
+        w.write("from_json(")
+        write_array()
+        w.write(f", 'ARRAY<{number_type}>')")
 
     def write_json_array_elements(
         self, w: StringIO, is_jsonb: bool, as_text: bool, write_expr: WriteFunc
