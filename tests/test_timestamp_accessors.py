@@ -226,6 +226,12 @@ def test_accessor_in_arithmetic(name: str, accessor: str, cel: str, sql: str) ->
         if name == "bigquery" and "{div}" in sql:
             # BigQuery's integer division is DIV(a, b), without parentheses.
             want = f"DIV({operand.removeprefix('(').removesuffix(')') if accessor in COMPOUND[name] else operand}, 2) = 1"
+        elif name == "postgresql" and "{div}" in sql:
+            # PostgreSQL's EXTRACT is numeric: the accessor is cast to BIGINT,
+            # one term, so that the division truncates.
+            form = DIALECTS[name][2][accessor]
+            assert form is not None
+            want = f"CAST({form.format(column)} AS BIGINT) / 2 = 1"
         else:
             want = sql.format(s=operand, div=_INT_DIVISION[name])
         assert convert(expr, dialect=dialect) == want, expr

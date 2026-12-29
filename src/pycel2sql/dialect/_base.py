@@ -332,16 +332,21 @@ class Dialect(ABC):
 
         self.write_cast_to_numeric(w, write_parenthesized)
 
-    def write_json_int(self, w: StringIO, write_access: WriteFunc) -> None:
-        """A JSON value whose CEL type is int, as an operand of integer ``/``
-        or ``%`` or in the argument of ``timestamp()``: cast to the dialect's
-        integer type (``CAST(x->>'k' AS BIGINT)``) so that the division
-        truncates (conformance SPEC.md, "JSON numbers"). OpenSearch keeps
-        ``write_json_number``, a ``long`` already."""
+    def write_json_int(
+        self, w: StringIO, write_access: WriteFunc, cel_type_name: str = "int"
+    ) -> None:
+        """A JSON value whose CEL type is ``cel_type_name`` (``int`` or
+        ``uint``), as an operand of integer ``/`` or ``%`` or in the argument
+        of ``timestamp()``: cast to the dialect's type for it
+        (``CAST(x->>'k' AS BIGINT)``) so that the division truncates
+        (conformance SPEC.md, "JSON numbers"). A uint takes the unsigned type
+        where there is one (MySQL ``UNSIGNED``, DuckDB ``UBIGINT``), so that
+        a value above the largest signed integer keeps its sign. OpenSearch
+        keeps ``write_json_number``, a ``long`` already."""
         w.write("CAST(")
         write_access()
         w.write(" AS ")
-        self.write_type_name(w, "int")
+        self.write_type_name(w, cel_type_name)
         w.write(")")
 
     def json_int_is_one_term(self) -> bool:
@@ -351,6 +356,14 @@ class Dialect(ABC):
         return True
 
     # --- Integer division ---
+
+    def accessor_is_integer(self) -> bool:
+        """True if the SQL of every timestamp and duration accessor
+        (``x.getFullYear()``) has an integer type. False on PostgreSQL, whose
+        ``EXTRACT`` returns ``numeric``: there an accessor in an operand of
+        integer ``/`` is cast to the integer type, so that the division
+        truncates (``EXTRACT(YEAR FROM x) / 100`` would be 20.24)."""
+        return True
 
     def int_division_operator(self) -> str | None:
         """The infix operator of CEL's ``/`` between two ints, which truncates

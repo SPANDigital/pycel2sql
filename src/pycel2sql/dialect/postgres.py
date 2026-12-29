@@ -101,6 +101,10 @@ class PostgresDialect(Dialect):
         write_expr()
         w.write("::numeric")
 
+    def accessor_is_integer(self) -> bool:
+        # EXTRACT returns numeric.
+        return False
+
     def write_epoch_extract(self, w: StringIO, write_expr: WriteFunc) -> None:
         w.write("EXTRACT(EPOCH FROM ")
         write_expr()

@@ -412,6 +412,11 @@ class Converter(Interpreter[Token, None]):
         # timestamp() of an int: a JSON int there is cast to the dialect's
         # integer type (conformance SPEC.md, "JSON numbers").
         self._json_int_cast = False
+        # True while writing an operand of integer /: a timestamp or duration
+        # accessor there is cast to the dialect's integer type where its SQL
+        # is not an integer (Dialect.accessor_is_integer), so that the
+        # division truncates.
+        self._accessor_int_cast = False
         # _is_int_expression by (node id, comprehension variables), so that
         # the type inference stays linear in the size of the tree.
         self._int_memo: dict[tuple[int, frozenset[str]], bool] = {}
@@ -1510,7 +1515,10 @@ class Converter(Interpreter[Token, None]):
         A literal 0 divisor fails, as CEL does on every row. Any divisor but
         an int literal is ``NULLIF(d, 0)``, NULL where CEL fails. A JSON int
         in either operand, at any depth of its arithmetic, is cast to the
-        dialect's integer type (``_json_int_cast``).
+        dialect's integer type (``_json_int_cast``), and so is an accessor in
+        an operand of ``/`` where its SQL is not an integer
+        (``_accessor_int_cast``): ``/`` truncates whatever SQL type its int
+        operands have.
         """
         divisor = self._int_literal_value(rhs)
         if divisor == 0:
@@ -1522,7 +1530,10 @@ class Converter(Interpreter[Token, None]):
             self._dialect.modulo_operator() if modulo else self._dialect.int_division_operator()
         )
         saved = self._json_int_cast
+        saved_accessor = self._accessor_int_cast
         self._json_int_cast = True
+        if not modulo and not self._dialect.accessor_is_integer():
+            self._accessor_int_cast = True
         try:
             if operator is None:
                 self._w.write("MOD(" if modulo else "DIV(")
@@ -1544,6 +1555,7 @@ class Converter(Interpreter[Token, None]):
                 self._w.write(")")
         finally:
             self._json_int_cast = saved
+            self._accessor_int_cast = saved_accessor
 
     def _write_division_argument(self, tree: Branch) -> None:
         """An operand of ``/`` or ``%`` written as a function argument
@@ -3634,16 +3646,36 @@ class Converter(Interpreter[Token, None]):
             def write_tz() -> None:
                 self._visit_child(args[0])
 
-        wrap = arithmetic_operand and self._accessor_is_compound(method_name, bool(args))
-        if wrap:
+        # In an operand of integer / where the accessor's SQL is not an
+        # integer (PostgreSQL's EXTRACT is numeric), it is cast to the integer
+        # type, one term: CAST(EXTRACT(MONTH FROM x) - 1 AS BIGINT) / 2.
+        cast = self._accessor_int_cast
+        wrap = (
+            not cast
+            and arithmetic_operand
+            and self._accessor_is_compound(method_name, bool(args))
+        )
+        if cast:
+            self._w.write("CAST(")
+        elif wrap:
             self._w.write("(")
         # The value is a function argument (EXTRACT(MONTH FROM x),
         # strftime('%m', x)), where nothing outside binds to it, so CEL's
         # parentheses around it are dropped. With a time zone it is followed
         # by AT TIME ZONE, which binds more tightly than + and -, so they stay.
         value = obj if write_tz is not None else self._unwrap(obj)
-        self._write_accessor(self._w, method_name, lambda: self._visit_child(value), write_tz)
-        if wrap:
+        self._accessor_int_cast = False
+        try:
+            self._write_accessor(
+                self._w, method_name, lambda: self._visit_child(value), write_tz
+            )
+        finally:
+            self._accessor_int_cast = cast
+        if cast:
+            self._w.write(" AS ")
+            self._dialect.write_type_name(self._w, "int")
+            self._w.write(")")
+        elif wrap:
             self._w.write(")")
 
     @staticmethod
@@ -4678,10 +4710,12 @@ class Converter(Interpreter[Token, None]):
         root = self._get_root_ident(root_node)
         root_is_json_column = self._is_json_variable_root(root)
         if root_is_json_column and root is not None and self._is_json_number(root, parts):
-            if self._json_int_cast and self._json_value_type(root, parts) in ("int", "uint"):
+            value_type = self._json_value_type(root, parts)
+            if self._json_int_cast and value_type in ("int", "uint"):
                 self._dialect.write_json_int(
                     self._w,
                     lambda: self._emit_json_path(root_node, parts, root_is_column=True),
+                    value_type,
                 )
                 return
             self._dialect.write_json_number(
