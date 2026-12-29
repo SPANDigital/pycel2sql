@@ -99,6 +99,9 @@ class DuckDBDialect(Dialect):
 
     # --- Type Casting ---
 
+    def int_division_operator(self) -> str | None:
+        return "//"
+
     def write_cast_to_numeric(self, w: StringIO, write_expr: WriteFunc) -> None:
         write_expr()
         w.write("::DOUBLE")

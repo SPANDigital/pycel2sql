@@ -221,6 +221,9 @@ class MySQLDialect(Dialect):
         write_expr()
         w.write(")")
 
+    def int_division_operator(self) -> str | None:
+        return "DIV"
+
     def write_cast_to_numeric(self, w: StringIO, write_expr: WriteFunc) -> None:
         write_expr()
         w.write(" + 0")
@@ -231,9 +234,13 @@ class MySQLDialect(Dialect):
         w.write(")")
 
     def write_timestamp_from_unix_seconds(self, w: StringIO, write_expr: WriteFunc) -> None:
-        w.write("FROM_UNIXTIME(")
+        # FROM_UNIXTIME writes the instant in the session's time_zone and is
+        # NULL for a negative n; the epoch moved by n seconds is the UTC
+        # DATETIME in any session (conformance SPEC.md, "Timestamps from
+        # numbers"). n is the INTERVAL quantity, which MySQL reads whole.
+        w.write("TIMESTAMP '1970-01-01 00:00:00' + INTERVAL ")
         write_expr()
-        w.write(")")
+        w.write(" SECOND")
 
     def write_timestamp_cast(self, w: StringIO, write_expr: WriteFunc) -> None:
         # CAST(x AS DATETIME) is DATETIME(0), which rounds a fraction in x

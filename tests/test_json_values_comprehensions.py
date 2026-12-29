@@ -92,7 +92,7 @@ class TestJsonNumbers:
     def test_division(self):
         assert (
             convert("m.k / 2 == 1", dialect=MY, json_variables={"m": "int"})
-            == "((m->>'$.k') + 0) / 2 = 1"
+            == "CAST(m->>'$.k' AS SIGNED) DIV 2 = 1"
         )
 
 

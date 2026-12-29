@@ -31,7 +31,11 @@ _SCHEMAS = {
     ("dialect", "outside", "compared"),
     [
         (PostgresDialect(), "to_timestamp(age * 60)", "created_at > to_timestamp(1704067200)"),
-        (MySQLDialect(), "FROM_UNIXTIME(age * 60)", "created_at > FROM_UNIXTIME(1704067200)"),
+        (
+            MySQLDialect(),
+            "TIMESTAMP '1970-01-01 00:00:00' + INTERVAL age * 60 SECOND",
+            "created_at > TIMESTAMP '1970-01-01 00:00:00' + INTERVAL 1704067200 SECOND",
+        ),
         (
             SQLiteDialect(),
             "datetime(age * 60, 'unixepoch')",
@@ -83,7 +87,11 @@ def test_string_keeps_cast(cel: str) -> None:
     ("dialect", "want"),
     [
         (PostgresDialect(), "to_timestamp(CARDINALITY(string_list)) > created_at"),
-        (MySQLDialect(), "FROM_UNIXTIME(JSON_LENGTH(string_list)) > created_at"),
+        (
+            MySQLDialect(),
+            "TIMESTAMP '1970-01-01 00:00:00' + INTERVAL JSON_LENGTH(string_list) SECOND"
+            " > created_at",
+        ),
         (
             SQLiteDialect(),
             "julianday(json_array_length(string_list), 'unixepoch') > julianday(created_at)",

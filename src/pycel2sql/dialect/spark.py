@@ -335,6 +335,9 @@ class SparkDialect(Dialect):
 
     # --- Type Casting ---
 
+    def int_division_operator(self) -> str | None:
+        return "div"
+
     def write_cast_to_numeric(self, w: StringIO, write_expr: WriteFunc) -> None:
         # Spark has no postfix `::TYPE` cast; arithmetic coercion `+ 0` works
         # (same trick MySQL/SQLite use), forcing string→number coercion.

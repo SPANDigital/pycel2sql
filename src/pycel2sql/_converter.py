@@ -408,6 +408,13 @@ class Converter(Interpreter[Token, None]):
         self._value_depth = 0
         # Conditions (by id, below parentheses) of a conditional's CASE.
         self._case_conditions: set[int] = set()
+        # True while writing an operand of integer / or %, or the argument of
+        # timestamp() of an int: a JSON int there is cast to the dialect's
+        # integer type (conformance SPEC.md, "JSON numbers").
+        self._json_int_cast = False
+        # _is_int_expression by (node id, comprehension variables), so that
+        # the type inference stays linear in the size of the tree.
+        self._int_memo: dict[tuple[int, frozenset[str]], bool] = {}
         self._started = False
         if self._validate_schema and not self._schemas:
             raise InvalidSchemaError(
@@ -1345,21 +1352,93 @@ class Converter(Interpreter[Token, None]):
             self._visit_arithmetic_operand(lhs, tight=True)
             self._w.write(" * ")
             self._visit_arithmetic_operand(rhs, tight=True)
-        elif op_name == "multiplication_div":
+        elif op_name == "multiplication_div" and not (
+            self._is_int_expression(lhs) or self._is_int_expression(rhs)
+        ):
+            # Division of doubles: CEL has no arithmetic between an int and a
+            # double, so one int operand makes it integer division.
             self._visit_arithmetic_operand(lhs, tight=True)
             self._w.write(" / ")
             self._visit_arithmetic_operand(rhs, tight=True)
-        elif op_name == "multiplication_mod":
-            self._w.write("MOD(")
-            self._visit_child(lhs)
-            self._w.write(", ")
-            self._visit_child(rhs)
-            self._w.write(")")
+        elif op_name in ("multiplication_div", "multiplication_mod"):
+            self._write_int_division(lhs, rhs, modulo=op_name == "multiplication_mod")
         else:
             raise UnsupportedExpressionError(
                 "unsupported multiplication operator",
                 f"unknown multiplication operator: {op_name}",
             )
+
+    def _write_int_division(self, lhs: Branch, rhs: Branch, *, modulo: bool) -> None:
+        """CEL's ``/`` between two ints, or ``%``, in the dialect's form that
+        truncates toward zero (``int_division_operator``, ``modulo_operator``;
+        conformance SPEC.md, "Integer division").
+
+        A literal 0 divisor fails, as CEL does on every row. Any divisor but
+        an int literal is ``NULLIF(d, 0)``, NULL where CEL fails. A JSON int
+        in either operand, at any depth of its arithmetic, is cast to the
+        dialect's integer type (``_json_int_cast``).
+        """
+        divisor = self._int_literal_value(rhs)
+        if divisor == 0:
+            raise InvalidArgumentsError(
+                "division by zero",
+                "the divisor of / or % is the literal 0",
+            )
+        operator = (
+            self._dialect.modulo_operator() if modulo else self._dialect.int_division_operator()
+        )
+        saved = self._json_int_cast
+        self._json_int_cast = True
+        try:
+            if operator is None:
+                self._w.write("MOD(" if modulo else "DIV(")
+                self._write_division_argument(lhs)
+                self._w.write(", ")
+            else:
+                self._visit_arithmetic_operand(lhs, tight=True)
+                self._w.write(f" {operator} ")
+            if divisor is not None:
+                if operator is None:
+                    self._write_division_argument(rhs)
+                else:
+                    self._visit_arithmetic_operand(rhs, tight=True)
+            else:
+                self._w.write("NULLIF(")
+                self._write_division_argument(rhs)
+                self._w.write(", 0)")
+            if operator is None:
+                self._w.write(")")
+        finally:
+            self._json_int_cast = saved
+
+    def _write_division_argument(self, tree: Branch) -> None:
+        """An operand of ``/`` or ``%`` written as a function argument
+        (``DIV(a, b)``, ``MOD(a, b)``, ``NULLIF(d, 0)``): without parentheses
+        of its own, a JSON value read as text made a number."""
+        node = self._unwrap(tree)
+        if self._is_json_text_access(node):
+            self._write_as_json_number(node)
+        else:
+            self._visit_child(node)
+
+    @classmethod
+    def _int_literal_value(cls, tree: Branch) -> int | None:
+        """The value of ``tree`` if it is an int or uint literal, or the
+        negation of one; otherwise None."""
+        node = cls._unwrap(tree)
+        sign = 1
+        if cls._is_unary_minus(node):
+            assert isinstance(node, Tree)
+            sign = -1
+            node = cls._unwrap(node.children[1])
+        token = _get_literal_token(node)
+        if token is None or not (_is_int_token(token) or _is_uint_token(token)):
+            return None
+        text = str(token).rstrip("uU")
+        try:
+            return sign * int(text, 0)
+        except ValueError:
+            return None
 
     def multiplication_mul(self, tree: TreeT) -> None:
         self._visit_child(tree.children[0])
@@ -3144,10 +3223,19 @@ class Converter(Interpreter[Token, None]):
         literal, ``int(x)``, ``size(x)`` or ``x.size()``, a timestamp
         accessor (``x.getSeconds()``), a column declared with an integer
         type, a negation of one, or ``*``, ``/``, ``%``, ``+`` or ``-`` of
-        two."""
+        two, or a value of a JSON variable whose values are ints. Memoized,
+        so that asking at every level of nested arithmetic stays linear."""
         node = self._unwrap(tree)
         if not isinstance(node, Tree):
             return False
+        key = (id(node), frozenset(self._comprehension_vars))
+        found = self._int_memo.get(key)
+        if found is None:
+            found = self._int_memo[key] = self._infer_int(node)
+        return found
+
+    def _infer_int(self, node: TreeT) -> bool:
+        """``_is_int_expression`` of an unwrapped node, uncached."""
         data, children = node.data, node.children
         if data == "literal":
             token = children[0] if children else None
@@ -3175,7 +3263,23 @@ class Converter(Interpreter[Token, None]):
                 and self._is_int_expression(op_node.children[0])
                 and self._is_int_expression(rhs)
             )
+        if data in ("member_dot", "member_index") and self._is_json_int_access(node):
+            return True
         return self._declared_type(node) in self._INT_TYPE_NAMES
+
+    def _is_json_int_access(self, tree: Branch) -> bool:
+        """True if ``tree`` is a value of a JSON variable whose values are
+        ints (``map<string,int>``)."""
+        node = self._unwrap_precedence(tree)
+        if not isinstance(node, Tree) or node.data not in ("member_dot", "member_index"):
+            return False
+        root_node, parts = self._collect_json_chain(node)
+        root = self._get_root_ident(root_node)
+        return (
+            root is not None
+            and self._is_json_variable_root(root)
+            and self._json_value_type(root, parts) in ("int", "uint")
+        )
 
     # ---- Timestamp functions ----
 
@@ -3207,7 +3311,7 @@ class Converter(Interpreter[Token, None]):
                 # timestamp(n) of an int is n seconds after the Unix epoch
                 # (conformance SPEC.md, "Timestamps from numbers").
                 self._dialect.write_timestamp_from_unix_seconds(
-                    self._w, lambda: self._visit_child(args[0])
+                    self._w, lambda: self._write_with_json_int_cast(args[0])
                 )
             else:
                 self._dialect.write_timestamp_cast(
@@ -3220,6 +3324,16 @@ class Converter(Interpreter[Token, None]):
             self._visit_child(args[1])
         else:
             raise InvalidArgumentsError("timestamp() requires 1 or 2 arguments")
+
+    def _write_with_json_int_cast(self, tree: Branch) -> None:
+        """Visit ``tree`` with a JSON int anywhere in its arithmetic cast to
+        the dialect's integer type (``_json_int_cast``)."""
+        saved = self._json_int_cast
+        self._json_int_cast = True
+        try:
+            self._visit_child(tree)
+        finally:
+            self._json_int_cast = saved
 
     def _timestamp_literal_fraction_digits(self, arg: Branch) -> int | None:
         """The number of digits of the fraction of a second (``_fraction_digits``)
@@ -3425,6 +3539,14 @@ class Converter(Interpreter[Token, None]):
         as_number = self._is_json_text_access(node) and (
             tight or (other is not None and self._says_number(other))
         )
+        if (
+            self._json_int_cast
+            and self._dialect.json_int_is_one_term()
+            and self._is_json_int_access(node)
+        ):
+            # A cast is one term: CAST(x->>'k' AS BIGINT) / 2.
+            self._visit_child(tree)
+            return
         if as_number or self._is_json_number_access(node):
             if tight:
                 self._w.write("(")
@@ -4397,6 +4519,12 @@ class Converter(Interpreter[Token, None]):
         root = self._get_root_ident(root_node)
         root_is_json_column = self._is_json_variable_root(root)
         if root_is_json_column and root is not None and self._is_json_number(root, parts):
+            if self._json_int_cast and self._json_value_type(root, parts) in ("int", "uint"):
+                self._dialect.write_json_int(
+                    self._w,
+                    lambda: self._emit_json_path(root_node, parts, root_is_column=True),
+                )
+                return
             self._dialect.write_json_number(
                 self._w,
                 lambda: self._emit_json_path(root_node, parts, root_is_column=True),
@@ -5134,7 +5262,10 @@ class Converter(Interpreter[Token, None]):
                     break
 
             def write_value() -> None:
-                self._visit_child(value)
+                if unix_seconds:
+                    self._write_with_json_int_cast(value)
+                else:
+                    self._visit_child(value)
 
             def shift_writer(duration: Branch) -> Callable[[], None]:
                 return lambda: self._visit_child(duration)
