@@ -241,3 +241,86 @@ def test_all_over_map_of_a_null_list_is_guarded() -> None:
         " jsonb_array_elements_text(labels) AS x)) AS y WHERE NOT (y IS NOT DISTINCT FROM 'x'))"
         " END"
     )
+
+
+# ---- Review follow-ups (PR #75) ----
+
+
+def test_parentheses_around_a_whole_condition_under_a_low_limit() -> None:
+    assert convert("(" * 60 + "age > 1" + ")" * 60, max_depth=5) == "(age > 1)"
+    assert convert("age > 1 && " + "(" * 150 + 'name == "a"' + ")" * 150, max_depth=3) == (
+        "age > 1 AND (name = 'a')"
+    )
+
+
+def test_redundant_parentheses_take_no_recursion() -> None:
+    import threading
+
+    results: list[str] = []
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            results.append(convert("(" * 120 + "age > 1" + ")" * 120))
+            results.append(convert("(" * 120 + "age" + ")" * 120 + " > 1"))
+        except BaseException as exc:  # noqa: BLE001 - reported below
+            errors.append(exc)
+
+    old = threading.stack_size(256 * 1024)
+    try:
+        thread = threading.Thread(target=run)
+        thread.start()
+        thread.join()
+    finally:
+        threading.stack_size(old)
+    assert not errors, errors
+    assert results == ["(age > 1)", "age > 1"]
+
+
+def test_json_null_test_of_a_bare_json_column_keeps_json() -> None:
+    schemas = {
+        "product": Schema(
+            [
+                FieldSchema(name="aliases", type="json", is_json=True, repeated=True),
+                FieldSchema(
+                    name="keywords", type="jsonb", is_json=True, is_jsonb=True, repeated=True
+                ),
+            ]
+        )
+    }
+    assert convert('aliases[0] != "x"', dialect=PostgresDialect(), schemas=schemas) == (
+        "CASE WHEN json_typeof(aliases->0) = 'null' THEN TRUE ELSE aliases->>0 != 'x' END"
+    )
+    assert convert('keywords[0] != "x"', dialect=PostgresDialect(), schemas=schemas) == (
+        "CASE WHEN jsonb_typeof(keywords->0) = 'null' THEN TRUE ELSE keywords->>0 != 'x' END"
+    )
+
+
+@pytest.mark.parametrize(
+    ("cel", "want"),
+    [
+        (
+            'size(labels.filter(x, x != "b").filter(y, y != page.title)) == 1',
+            ["b", "b", 1],
+        ),
+        (
+            'size(labels.filter(x, x != "b").filter(y, y != "c" && y != page.title)) == 1',
+            ["b", "b", "c", 1],
+        ),
+    ],
+)
+def test_spark_slice_start_binds_its_parameters_again(cel: str, want: list) -> None:
+    result = convert_parameterized(
+        cel, dialect=SparkDialect(), json_variables={"labels": "dyn", "page": "string"}
+    )
+    assert result.sql.count("?") == len(result.parameters)
+    assert result.parameters == want
+
+
+def test_numbered_placeholders_are_not_bound_again() -> None:
+    # Only Spark writes the aggregate; a numbered dialect never repeats.
+    result = convert_parameterized(
+        'size(labels.filter(x, x != "b")) == 1',
+        dialect=PostgresDialect(), json_variables={"labels": "dyn"},
+    )
+    assert result.parameters == ["b", 1]

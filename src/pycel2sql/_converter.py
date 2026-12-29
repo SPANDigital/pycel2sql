@@ -1432,7 +1432,14 @@ class Converter(Interpreter[Token, None]):
             idx = int(str(index))
             if self._json_list_column(obj) is not None:
                 source = self._json_array_source(obj)
-                list_jsonb = source[1] if source is not None else True
+                if source is not None:
+                    list_jsonb = source[1]
+                else:
+                    # A repeated JSON column named without its table: the
+                    # schema says whether it is jsonb.
+                    column = self._unwrap(obj)
+                    found = self._list_field(column) if isinstance(column, Tree) else None
+                    list_jsonb = found.is_jsonb if found is not None else True
                 self._dialect.write_json_list_index_null_test(
                     self._w, lambda: self._visit_child(obj), [], idx, list_jsonb
                 )
@@ -3364,7 +3371,23 @@ class Converter(Interpreter[Token, None]):
         out, as the expression without them is written (conformance SPEC.md,
         "Limits"): around an operand of a comparison that is one term
         (``((age)) > 0``) or a sum or product (``(age + 1) > 0``), and all
-        but one pair of nested ones."""
+        but one pair of nested ones. Nested pairs are stepped through in a
+        loop, not a visit each, so redundant parentheses take no recursion
+        and no visit-depth budget (they are no node of CEL's syntax tree)."""
+        while True:
+            nested = self._unwrap_precedence(tree.children[0])
+            if not (
+                isinstance(nested, Tree)
+                and nested.data == "paren_expr"
+                and len(nested.children) == 1
+            ):
+                break
+            # ((e)) is (e).
+            if id(tree) in self._top_nodes:
+                self._mark_top(nested)
+            if id(tree) in self._relation_operands:
+                self._relation_operands.add(id(nested))
+            tree = nested
         inner = self._unwrap(tree)
         if (
             isinstance(inner, Tree)
@@ -3380,19 +3403,6 @@ class Converter(Interpreter[Token, None]):
             if id(tree) in self._top_nodes:
                 self._mark_top(inner)
             self._visit_child(inner)
-            return
-        nested = self._unwrap_precedence(tree.children[0])
-        if (
-            isinstance(nested, Tree)
-            and nested.data == "paren_expr"
-            and len(nested.children) == 1
-        ):
-            # ((e)) is (e).
-            if id(tree) in self._top_nodes:
-                self._mark_top(nested)
-            if id(tree) in self._relation_operands:
-                self._relation_operands.add(id(nested))
-            self._visit_child(nested)
             return
         self._mark_whole(tree.children[0])
         if id(tree) in self._top_nodes:
@@ -5474,8 +5484,10 @@ class Converter(Interpreter[Token, None]):
 
         def marked_list() -> None:
             spans["list_start"] = self._w.tell()
+            spans["list_params_start"] = len(self._parameters)
             write_list()
             spans["list_end"] = self._w.tell()
+            spans["list_params_end"] = len(self._parameters)
 
         def counted_predicate() -> None:
             nonlocal predicate_tests
@@ -5501,6 +5513,7 @@ class Converter(Interpreter[Token, None]):
             # An empty array of the list's own type, where its element type
             # cannot be named (a list of rows).
             self._w.write(f"slice({list_sql}, 1, 0)")
+            self._repeat_parameters(spans["list_params_start"], spans["list_params_end"])
         acc = self._accumulator_name(iter_var, (source, args[1]))
         self._w.write(
             f", ({acc}, {iter_var}) -> CASE {predicate_sql}"
@@ -5508,6 +5521,26 @@ class Converter(Interpreter[Token, None]):
             f" WHEN FALSE THEN {acc} END)"
         )
         self._check_limits()
+
+    def _repeat_parameters(self, start: int, end: int) -> None:
+        """SQL already written, whose parameters are ``parameters[start:end]``,
+        has just been written again as text, right after the parameters'
+        own SQL: with positional placeholders (``?``) its values are bound
+        again, after the first ones; numbered placeholders already name
+        them."""
+        if end <= start or not self._positional_placeholders():
+            return
+        repeated = self._parameters[start:end]
+        self._parameters[end:end] = repeated
+        self._param_count += len(repeated)
+
+    def _positional_placeholders(self) -> bool:
+        """Whether the dialect's placeholders are positional, the same text
+        for every index."""
+        first, second = StringIO(), StringIO()
+        self._dialect.write_param_placeholder(first, 1)
+        self._dialect.write_param_placeholder(second, 2)
+        return first.getvalue() == second.getvalue()
 
     def _accumulator_name(self, iter_var: str, parts: Sequence[Branch]) -> str:
         """The name of a Spark ``filter()`` accumulator: ``__result__``, or
