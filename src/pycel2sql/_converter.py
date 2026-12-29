@@ -1781,9 +1781,9 @@ class Converter(Interpreter[Token, None]):
         """The right operand of string concatenation. A JSON access there is
         parenthesized where the dialect reads ``a || j->>'k'`` as
         ``(a || j)->>'k'`` (PostgreSQL)."""
-        if (
-            self._dialect.json_concat_right_operand_needs_parentheses()
-            and self._json_access_steps(rhs) > 0
+        if self._dialect.json_concat_right_operand_needs_parentheses() and (
+            self._json_access_steps(rhs) > 0
+            or (self._is_json_list_index(rhs) and not self._is_json_number_access(rhs))
         ):
             self._w.write("(")
             self._visit_child(rhs)
@@ -1898,6 +1898,9 @@ class Converter(Interpreter[Token, None]):
         """Whether ``tree`` (parentheses ignored) is a value of a
         ``map<string,uint>`` variable, written by ``write_json_uint``."""
         node = self._unwrap(tree)
+        element_type = self._json_element_number_type(node)
+        if element_type is not None:
+            return element_type == "uint"
         if not self._is_json_number_access(node):
             return False
         assert isinstance(node, Tree)
@@ -2309,7 +2312,21 @@ class Converter(Interpreter[Token, None]):
                 # An index into a list held in JSON is a step of the path,
                 # read as text: doc->'labels'->>0 (SPEC.md, "JSON lists").
                 write_base, keys, _ = self._json_value_path(obj)
-                self._dialect.write_json_list_index(self._w, write_base, keys, idx)
+
+                def write_element() -> None:
+                    self._dialect.write_json_list_index(self._w, write_base, keys, idx)
+
+                # An element of a list<int|uint|double> value of a JSON
+                # variable is a number, as a value of a map<string,int> one is.
+                element_type = self._json_list_element_type(tree)
+                if element_type == "uint":
+                    self._dialect.write_json_uint(self._w, write_element)
+                elif element_type == "int" and self._json_int_cast:
+                    self._dialect.write_json_int(self._w, write_element, element_type)
+                elif element_type in ("int", "double"):
+                    self._dialect.write_json_number(self._w, write_element)
+                else:
+                    write_element()
                 return
             self._dialect.write_list_index_const(
                 self._w,
@@ -3850,7 +3867,10 @@ class Converter(Interpreter[Token, None]):
 
     def _is_json_int_access(self, tree: Branch) -> bool:
         """True if ``tree`` is a value of a JSON variable whose values are
-        ints (``map<string,int>``)."""
+        ints (``map<string,int>``), or an element of a list of ints in one
+        (``map<string,list<int>>``)."""
+        if self._json_element_number_type(tree) in ("int", "uint"):
+            return True
         node = self._unwrap_precedence(tree)
         if not isinstance(node, Tree) or node.data not in ("member_dot", "member_index"):
             return False
@@ -5277,8 +5297,53 @@ class Converter(Interpreter[Token, None]):
             return None
         return self._json_value_types.get(root)
 
+    def _json_list_element_type(self, tree: Branch) -> str | None:
+        """For ``v.k[i]`` (``tree``, parentheses ignored), ``i`` an int
+        literal and ``v`` a JSON variable whose values are lists
+        (``map<string,list<int>>``), the declared type of the elements:
+        ``int``, ``string`` and so on. Otherwise None."""
+        node = self._unwrap_precedence(tree)
+        if not (
+            isinstance(node, Tree)
+            and node.data == "member_index"
+            and self._is_json_list_index(node)
+        ):
+            return None
+        obj = self._unwrap_precedence(node.children[0])
+        if not isinstance(obj, Tree):
+            return None
+        root_node, parts = self._collect_json_chain(obj)
+        root = self._get_root_ident(root_node)
+        if root is None or not self._is_json_variable_root(root):
+            return None
+        value_type = self._json_value_type(root, parts)
+        if value_type is None or not (value_type.startswith("list<") and value_type.endswith(">")):
+            return None
+        return value_type[len("list<"):-1].strip()
+
+    def _is_json_list_index(self, tree: Branch) -> bool:
+        """True if ``tree`` is ``l[i]``, ``i`` an int literal, of a list held
+        in JSON: the index is a step of the JSON path (``member_index``)."""
+        node = self._unwrap_precedence(tree)
+        if not (isinstance(node, Tree) and node.data == "member_index"):
+            return False
+        index = _get_literal_token(node.children[1])
+        return (
+            index is not None
+            and _is_int_token(index)
+            and self._json_access_steps(node.children[0]) > 0
+        )
+
+    def _json_element_number_type(self, tree: Branch) -> str | None:
+        """The type of a JSON list element written as a number (``int``,
+        ``uint`` or ``double``), else None."""
+        element_type = self._json_list_element_type(tree)
+        return element_type if element_type in ("int", "uint", "double") else None
+
     def _is_json_number_access(self, tree: Branch) -> bool:
         """True if ``tree`` is written by ``write_json_number``."""
+        if self._json_element_number_type(tree) is not None:
+            return True
         node = self._unwrap_precedence(tree)
         if not isinstance(node, Tree) or node.data not in ("member_dot", "member_index"):
             return False

@@ -1,9 +1,11 @@
 """Review follow-ups to conformance suite v0.22.1: duration totals in integer
-division on DuckDB and PostgreSQL, and the Spark filter() guard of a filter()
-chain. Also pins three forms the review of other ports found wrong and this
+division on DuckDB and PostgreSQL, the Spark filter() guard of a filter()
+chain, and an element of a typed list in a JSON variable (a number where the
+list holds numbers; parenthesized right of || on PostgreSQL). Also pins forms the review of other ports found wrong and this
 library already writes right: a concatenation written more than once keeps
 its NULL guard, a schema field joined with an empty list stays NULL, and an
-empty concatenation does not hide a map()/filter() operand."""
+empty concatenation does not hide a map()/filter() operand or the NULL guard
+of a membership test."""
 
 import pytest
 
@@ -251,3 +253,94 @@ _DUCK_FILTER = "ARRAY(SELECT x FROM UNNEST(string_list) AS _t(x) WHERE x IS DIST
 )
 def test_empty_concatenation_keeps_the_comprehension_guard(dialect, cel: str, want: str) -> None:
     assert _sql(cel, dialect) == want
+
+
+# ---- An element of a typed list in a JSON variable ----
+
+_TYPED = {"nums_doc": "list<int>", "doc": "list<string>", "ratios": "list<double>"}
+
+
+def _typed(cel: str, dialect) -> str:
+    return convert(cel, dialect=dialect, schemas=_SCHEMAS, json_variables=_TYPED)
+
+
+@pytest.mark.parametrize(
+    ("dialect", "cel", "want"),
+    [
+        # Was nums_doc->'nums'->>0 = 1: text compared with an integer.
+        (PostgresDialect(), "nums_doc.nums[0] == 1", "(nums_doc->'nums'->>0)::numeric = 1"),
+        (PostgresDialect(), "nums_doc.nums[0] + 1 == 2", "(nums_doc->'nums'->>0)::numeric + 1 = 2"),
+        (
+            PostgresDialect(),
+            "nums_doc.nums[0] / 2 == 0",
+            "CAST(nums_doc->'nums'->>0 AS BIGINT) / 2 = 0",
+        ),
+        (PostgresDialect(), "ratios.r[0] > 0.5", "(ratios->'r'->>0)::numeric > 0.5"),
+        (DuckDBDialect(), "nums_doc.nums[0] == 1", "((nums_doc->'nums'->>0))::DOUBLE = 1"),
+        (MySQLDialect(), "nums_doc.nums[0] == 1", "(nums_doc->>'$.nums[0]') + 0 = 1"),
+        (
+            SQLiteDialect(),
+            "nums_doc.nums[0] == 1",
+            "(json_extract(nums_doc, '$.nums[0]')) + 0 = 1",
+        ),
+        # A string element stays text.
+        (PostgresDialect(), 'doc.labels[0] == "a"', "doc->'labels'->>0 = 'a'"),
+    ],
+)
+def test_typed_json_list_element_is_a_number(dialect, cel: str, want: str) -> None:
+    assert _typed(cel, dialect) == want
+
+
+@pytest.mark.parametrize(
+    ("dialect", "cel", "want"),
+    [
+        # Was 'prefix' || doc->'labels'->>0, read as ('prefix' || doc)->...
+        (
+            PostgresDialect(),
+            '"prefix" + doc.labels[0] == "prefixa"',
+            "'prefix' || (doc->'labels'->>0) = 'prefixa'",
+        ),
+        (
+            PostgresDialect(),
+            'doc.labels[0] + "x" == "ax"',
+            "doc->'labels'->>0 || 'x' = 'ax'",
+        ),
+        (
+            DuckDBDialect(),
+            '"prefix" + doc.labels[0] == "prefixa"',
+            "'prefix' || (doc->'labels'->>0) = 'prefixa'",
+        ),
+    ],
+)
+def test_json_list_element_right_of_concatenation(dialect, cel: str, want: str) -> None:
+    assert _typed(cel, dialect) == want
+
+
+# ---- Membership in a list joined with [] keeps the NULL guard (pinned) ----
+
+
+@pytest.mark.parametrize(
+    ("dialect", "want"),
+    [
+        (
+            SQLiteDialect(),
+            "NOT (CASE WHEN string_list IS NOT NULL THEN 'a' IN (SELECT value FROM"
+            " json_each(string_list)) END)",
+        ),
+        (
+            DuckDBDialect(),
+            "NOT (CASE WHEN string_list IS NOT NULL THEN 'a' = ANY(string_list) END)",
+        ),
+    ],
+)
+def test_membership_in_empty_concatenation_keeps_the_guard(dialect, want: str) -> None:
+    assert _sql('!("a" in string_list + [])', dialect) == want
+    assert _sql('!("a" in [] + string_list)', dialect) == want
+    assert _sql('!("a" in string_list)', dialect) == want
+
+
+def test_comprehension_over_empty_concatenation_keeps_the_guard() -> None:
+    assert _sql('!(string_list + []).exists(x, x == "a")', SQLiteDialect()) == (
+        "NOT (CASE WHEN (string_list) IS NOT NULL THEN EXISTS (SELECT 1 FROM"
+        " json_each(string_list) AS x WHERE x.value = 'a') END)"
+    )
