@@ -1520,7 +1520,7 @@ class Converter(Interpreter[Token, None]):
         # So is membership in a concatenation there, with the NULL test of
         # its lists: DuckDB's = ANY(l || ['z']) is false for a NULL l.
         concat_test = (
-            self._list_null_test(rhs, all_columns=True)
+            self._list_null_test(rhs)
             if not top
             and self._dialect.concat_membership_needs_guard()
             and self._is_list_concatenation(self._unwrap(rhs))
@@ -2197,9 +2197,7 @@ class Converter(Interpreter[Token, None]):
             source = node = Converter._unwrap(node.children[0])
         return source
 
-    def _list_null_test(
-        self, tree: Branch, *, all_columns: bool = False
-    ) -> Callable[[], None] | None:
+    def _list_null_test(self, tree: Branch) -> Callable[[], None] | None:
         """The NULL test ``T(l)`` of a list (conformance SPEC.md, "NULL
         lists in a concatenation"): a writer of a condition TRUE where ``l``
         is not NULL in CEL and NULL or FALSE where it is, or None where ``l``
@@ -2209,14 +2207,13 @@ class Converter(Interpreter[Token, None]):
         WHEN TRUE THEN T(a) WHEN FALSE THEN T(b) END``; ``<l> IS NOT NULL``
         for a list that may be NULL (``_null_list_guard``), none for a list
         column where the dialect stores no NULL list (BigQuery). Each node is
-        read once per level. With ``all_columns`` a list column is tested on
-        BigQuery too, as membership in a concatenation is guarded there."""
+        read once per level."""
         node = self._unwrap(tree)
         if _tree_is_list_literal(node):
             return None
         source = self._list_macro_source(node)
         if source is not None:
-            return self._list_null_test(source, all_columns=all_columns)
+            return self._list_null_test(source)
         if self._is_list_concatenation(node):
             assert isinstance(node, Tree)
             op_node, rhs = node.children
@@ -2224,8 +2221,8 @@ class Converter(Interpreter[Token, None]):
             tests = [
                 t
                 for t in (
-                    self._list_null_test(op_node.children[0], all_columns=all_columns),
-                    self._list_null_test(rhs, all_columns=all_columns),
+                    self._list_null_test(op_node.children[0]),
+                    self._list_null_test(rhs),
                 )
                 if t is not None
             ]
@@ -2243,8 +2240,8 @@ class Converter(Interpreter[Token, None]):
             return write_both
         if isinstance(node, Tree) and node.data == "expr" and len(node.children) == 3:
             cond, when_true, when_false = node.children
-            test_a = self._list_null_test(when_true, all_columns=all_columns)
-            test_b = self._list_null_test(when_false, all_columns=all_columns)
+            test_a = self._list_null_test(when_true)
+            test_b = self._list_null_test(when_false)
 
             def write_condition() -> None:
                 self._value_depth += 1
@@ -2276,7 +2273,7 @@ class Converter(Interpreter[Token, None]):
                 self._w.write(" END")
 
             return write_case
-        return self._null_list_guard(node, for_size=True, all_columns=all_columns)
+        return self._null_list_guard(node, for_size=True)
 
     def _write_concat_list_operand(self, tree: Branch) -> None:
         """An operand of list concatenation.
@@ -6615,7 +6612,7 @@ class Converter(Interpreter[Token, None]):
         )
 
     def _null_list_guard(
-        self, source: Branch, *, for_size: bool = False, all_columns: bool = False
+        self, source: Branch, *, for_size: bool = False
     ) -> Callable[[], None] | None:
         """A function that writes ``<list> IS NOT NULL`` for a list that is
         NULL where CEL fails: a list read from a JSON key (SPEC.md, "Missing
@@ -6630,7 +6627,7 @@ class Converter(Interpreter[Token, None]):
             return lambda: self._write_json_key_list_guard(key_list)
         if (
             self._is_native_list_column(source)
-            and (all_columns or self._dialect.list_columns_can_be_null())
+            and self._dialect.list_columns_can_be_null()
         ) or self._is_repeated_json_column(source) or (
             for_size and self._is_split_call(source)
         ):

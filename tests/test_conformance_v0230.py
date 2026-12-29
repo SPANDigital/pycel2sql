@@ -162,15 +162,22 @@ def test_postgresql_empty_branch_is_untyped_literal() -> None:
 
 
 def test_bigquery_guards_membership_in_a_concatenation() -> None:
+    # Guarded below a NOT by the conditions only: a BigQuery list column is
+    # never NULL, and gets no NULL test (v0.23.1).
     assert convert(
         '!("dev" in (adult ? string_list : tags) + ["x"])',
         dialect=BigQueryDialect(),
         schemas=_SCHEMAS,
     ) == (
-        "NOT (CASE WHEN CASE adult WHEN TRUE THEN string_list IS NOT NULL WHEN FALSE THEN"
-        " tags IS NOT NULL END THEN 'dev' IN UNNEST((CASE adult WHEN TRUE THEN string_list"
-        " WHEN FALSE THEN tags END) || ['x']) END)"
+        "NOT (CASE WHEN adult IS NOT NULL THEN 'dev' IN UNNEST((CASE adult WHEN TRUE"
+        " THEN string_list WHEN FALSE THEN tags END) || ['x']) END)"
     )
+    # A list read from a JSON key is tested.
+    assert convert(
+        '!("y" in doc.labels + ["z"])',
+        dialect=BigQueryDialect(),
+        json_variables={"doc": "list<string>"},
+    ).startswith("NOT (CASE WHEN JSON_QUERY(doc, '$.labels') IS NOT NULL THEN")
 
 
 # ---- MySQL: an element of a list of strings is text ----
