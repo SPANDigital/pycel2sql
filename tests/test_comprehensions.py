@@ -111,7 +111,13 @@ class TestSplitInComprehensions:
 
     def test_split_in_filter(self):
         result = convert("person.csv.split(',').filter(x, x.startsWith('a')).size() > 0")
-        assert result == "COALESCE(ARRAY_LENGTH(ARRAY(SELECT x FROM UNNEST(regexp_split_to_array(person.csv, '***=' || ',')) AS x WHERE x LIKE 'a%' ESCAPE E'\\\\'), 1), 0) > 0"
+        # Guarded: the split of a NULL string is NULL (SPEC.md, "NULL list
+        # columns").
+        split = "regexp_split_to_array(person.csv, '***=' || ',')"
+        assert result == (
+            f"CASE WHEN {split} IS NOT NULL THEN COALESCE(ARRAY_LENGTH(ARRAY(SELECT x FROM "
+            f"UNNEST({split}) AS x WHERE x LIKE 'a%' ESCAPE E'\\\\'), 1), 0) END > 0"
+        )
 
     def test_split_in_map(self):
         result = convert("person.csv.split(',').map(x, x.upperAscii())")

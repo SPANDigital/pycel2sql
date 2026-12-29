@@ -273,10 +273,12 @@ class TestSparkComprehensions:
                 "NOT (array_size(filter(t.tags, x -> x = 'a')) = 1)",
             ),
             # Away from the top an element compared with any expression is
-            # null-safe (conformance SPEC.md, "Comprehensions on Spark").
+            # null-safe, NULL where the expression fails (conformance SPEC.md,
+            # "Comprehensions on Spark").
             (
                 '!t.tags.exists(x, x == t.name + "!")',
-                "NOT exists(t.tags, x -> x <=> concat(t.name, '!'))",
+                "NOT exists(t.tags, x -> CASE WHEN concat(t.name, '!') IS NOT NULL"
+                " THEN x <=> concat(t.name, '!') END)",
             ),
             ('t.tags.exists(x, x == t.name + "!")', "exists(t.tags, x -> x = concat(t.name, '!'))"),
             # Away from the top a NULL predicate makes exists() NULL.
@@ -308,10 +310,15 @@ class TestSparkStructs:
         assert "struct(" in result.lower()
 
 
+_TESTED = "CASE WHEN concat(name, '!') IS NOT NULL THEN x <=> concat(name, '!') END"
+
+
 class TestSparkExistsVariableScope:
     """The <=> rule for the variable of an exists() away from the top covers
-    its own body only: not the receiver list written before the lambda, and
-    not an inner lambda that binds the same name."""
+    its own body and every lambda inside it, an inner variable of the same
+    name included, but not the receiver list written before the lambda.
+    Beside an operand CEL may reject it is tested with F(e) (conformance
+    SPEC.md, "Comprehensions on Spark")."""
 
     def test_receiver_lambda_with_the_same_name(self, d):
         assert convert('![null].map(x, x == name + "!").exists(x, !x)', dialect=d) == (
@@ -322,14 +329,49 @@ class TestSparkExistsVariableScope:
         assert convert(
             '!tags.exists(x, [name].map(x, x == name + "!").exists(y, y))', dialect=d
         ) == (
-            "NOT exists(tags, x -> exists(transform(array(name), x -> x = concat(name, '!')),"
-            " y -> y))"
+            "NOT exists(tags, x -> exists(transform(array(name), x -> "
+            f"{_TESTED}), y -> y))"
         )
 
     def test_own_body_keeps_null_safe_equality(self, d):
         assert convert('!tags.exists(x, x == name + "!")', dialect=d) == (
-            "NOT exists(tags, x -> x <=> concat(name, '!'))"
+            f"NOT exists(tags, x -> {_TESTED})"
         )
         assert convert(
             '!tags.exists(x, [name].exists(x, x == name + "!"))', dialect=d
-        ) == "NOT exists(tags, x -> exists(array(name), x -> x <=> concat(name, '!')))"
+        ) == f"NOT exists(tags, x -> exists(array(name), x -> {_TESTED}))"
+
+
+class TestSparkFailureTest:
+    """F(e) for an element compared inside a Spark comprehension (conformance
+    SPEC.md, "Comprehensions on Spark")."""
+
+    def test_column_operand_has_no_test(self, d):
+        assert convert("!tags.exists(x, x == name)", dialect=d) == (
+            "NOT exists(tags, x -> x <=> name)"
+        )
+
+    def test_conditional_with_untested_branches_tests_its_condition(self, d):
+        assert convert('!tags.exists(x, x == (adult ? name : "x"))', dialect=d) == (
+            "NOT exists(tags, x -> CASE WHEN adult IS NOT NULL THEN x <=> "
+            "(CASE adult WHEN TRUE THEN name WHEN FALSE THEN 'x' END) END)"
+        )
+
+    def test_conditional_with_a_tested_branch(self, d):
+        assert convert('!tags.exists(x, x == (adult ? name + "!" : "x"))', dialect=d) == (
+            "NOT exists(tags, x -> CASE WHEN CASE adult WHEN TRUE THEN concat(name, '!') "
+            "IS NOT NULL WHEN FALSE THEN TRUE END THEN x <=> (CASE adult WHEN TRUE THEN "
+            "concat(name, '!') WHEN FALSE THEN 'x' END) END)"
+        )
+
+    def test_not_equals_at_the_top_is_tested(self, d):
+        assert convert('tags.exists(x, x != name + "!")', dialect=d) == (
+            "exists(tags, x -> CASE WHEN concat(name, '!') IS NOT NULL THEN "
+            "NOT (x <=> concat(name, '!')) END)"
+        )
+
+    def test_forall_equality_is_null_safe(self, d):
+        assert convert('tags.all(x, x == name + "!")', dialect=d) == (
+            "forall(tags, x -> CASE WHEN concat(name, '!') IS NOT NULL THEN "
+            "x <=> concat(name, '!') END)"
+        )

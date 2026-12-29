@@ -43,7 +43,11 @@
 # v0.20.0 sync (timestamp(n) of an int, Spark array_size() and exists_one()
 # without a guard, the NULL-list guard on size() of map()/filter(), Spark <=>
 # beside any expression inside exists(), durations outside timestamp
-# arithmetic, BigQuery timestamp - timestamp and timestamp +/- interval()).
+# arithmetic, BigQuery timestamp - timestamp and timestamp +/- interval()),
+# and of the v0.21.0 sync (integer division and modulo, JSON ints in division
+# and timestamp(), MySQL timestamp(n) from the epoch, Spark's failure test
+# F(e), NULL-list guards for repeated JSON columns and splits, size(a + b),
+# timestamps moved by duration sums and conditionals, durations in in).
 # "Rows match" means the SQL this library generates selected
 # the ids the case lists on each of those versions, and "values match" that
 # SELECT id, (<generated SQL>) and SELECT id, (<suite SQL>) gave the same value

@@ -310,6 +310,17 @@ class OpenSearchDialect(Dialect):
 
     # --- Type Casting ---
 
+    def modulo_operator(self) -> str | None:
+        # MOD() has the sign of the divisor here; % that of the dividend.
+        return "%"
+
+    def write_json_int(self, w: StringIO, write_access: WriteFunc) -> None:
+        # An object sub-field is a long already.
+        self.write_json_number(w, write_access)
+
+    def json_int_is_one_term(self) -> bool:
+        return False
+
     def write_cast_to_numeric(self, w: StringIO, write_expr: WriteFunc) -> None:
         # Object sub-fields are typed by the index mapping, so a JSON number
         # needs no coercion: write_json_number gives (x.k).

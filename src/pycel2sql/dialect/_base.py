@@ -332,6 +332,40 @@ class Dialect(ABC):
 
         self.write_cast_to_numeric(w, write_parenthesized)
 
+    def write_json_int(self, w: StringIO, write_access: WriteFunc) -> None:
+        """A JSON value whose CEL type is int, as an operand of integer ``/``
+        or ``%`` or in the argument of ``timestamp()``: cast to the dialect's
+        integer type (``CAST(x->>'k' AS BIGINT)``) so that the division
+        truncates (conformance SPEC.md, "JSON numbers"). OpenSearch keeps
+        ``write_json_number``, a ``long`` already."""
+        w.write("CAST(")
+        write_access()
+        w.write(" AS ")
+        self.write_type_name(w, "int")
+        w.write(")")
+
+    def json_int_is_one_term(self) -> bool:
+        """True if ``write_json_int`` is one term, which takes no parentheses
+        of its own as an operand of ``*`` or ``/`` (a cast). False where it is
+        ``write_json_number``'s form, which keeps them (OpenSearch)."""
+        return True
+
+    # --- Integer division ---
+
+    def int_division_operator(self) -> str | None:
+        """The infix operator of CEL's ``/`` between two ints, which truncates
+        toward zero (conformance SPEC.md, "Integer division"); its operands
+        are parenthesized as for ``*``. None where it is ``DIV(a, b)``
+        (BigQuery). Default ``/``, which truncates two integers on
+        PostgreSQL, SQLite and OpenSearch."""
+        return "/"
+
+    def modulo_operator(self) -> str | None:
+        """The infix operator of CEL's ``%``, with the sign of the dividend.
+        None for ``MOD(a, b)`` (the default); ``%`` on OpenSearch, whose
+        ``MOD()`` has the sign of the divisor."""
+        return None
+
     def write_type_name(self, w: StringIO, cel_type_name: str) -> None:
         """Default: look up ``TYPE_MAP``, falling back to the upper-cased CEL name."""
         w.write(self.TYPE_MAP.get(cel_type_name, cel_type_name.upper()))
@@ -746,6 +780,17 @@ class Dialect(ABC):
         write_lhs()
         w.write(" - ")
         write_rhs()
+
+    def write_timestamp_conditional_move(
+        self, w: StringIO, op: str, write_value: WriteFunc, write_case: WriteFunc
+    ) -> None:
+        """A timestamp moved by a conditional of durations, ``write_case``
+        writing the parenthesized ``CASE`` whose branches are durations
+        (conformance SPEC.md, "A timestamp moved by a computed duration").
+        Default: as a move by one duration (``write_temporal_arithmetic``).
+        BigQuery uses the ``TIMESTAMP + INTERVAL`` operator; MySQL, which has
+        no interval value, refuses it."""
+        self.write_temporal_arithmetic(w, op, "timestamp", write_value, write_case)
 
     def supports_duration_values(self) -> bool:
         """Whether a duration outside timestamp arithmetic (either side of

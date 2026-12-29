@@ -80,7 +80,15 @@ class TestArithmetic:
 
     @pytest.mark.parametrize("dialect", ALL_DIALECTS)
     def test_division(self, dialect):
-        assert convert("6 / 2 == 3", dialect=dialect) == "6 / 2 = 3"
+        # Integer division truncates toward zero (conformance SPEC.md,
+        # "Integer division").
+        want = {
+            DuckDBDialect: "6 // 2 = 3",
+            MySQLDialect: "6 DIV 2 = 3",
+            BigQueryDialect: "DIV(6, 2) = 3",
+            SparkDialect: "6 div 2 = 3",
+        }.get(type(dialect), "6 / 2 = 3")
+        assert convert("6 / 2 == 3", dialect=dialect) == want
 
 
 class TestTernary:

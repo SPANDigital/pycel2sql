@@ -178,11 +178,22 @@ COMPOUND = {
     "sqlite": _ZERO_BASED,
 }
 
+# An accessor is an int, so / is integer division (conformance SPEC.md,
+# "Integer division").
+_INT_DIVISION = {
+    "postgresql": "/",
+    "duckdb": "//",
+    "mysql": "DIV",
+    "bigquery": "DIV",
+    "spark": "div",
+    "sqlite": "/",
+}
+
 # CEL template, SQL template; {a} is the accessor call, {s} its SQL.
 ARITHMETIC = [
     ("{a} * 2 == 4", "{s} * 2 = 4"),
     ("2 * {a} == 4", "2 * {s} = 4"),
-    ("{a} / 2 == 1", "{s} / 2 = 1"),
+    ("{a} / 2 == 1", "{s} {div} 2 = 1"),
     ("{a} + 1 == 3", "{s} + 1 = 3"),
     ("1 - {a} == 3", "1 - {s} = 3"),
     ("-{a} == -2", "-{s} = -2"),
@@ -211,7 +222,12 @@ def test_accessor_in_arithmetic(name: str, accessor: str, cel: str, sql: str) ->
     # timestamp arithmetic; an accessor of it is still an int.
     for column in ("ts", "created_at"):
         expr = cel.format(a=f"{column}.{accessor}()")
-        want = sql.format(s=_operand(name, accessor, column))
+        operand = _operand(name, accessor, column)
+        if name == "bigquery" and "{div}" in sql:
+            # BigQuery's integer division is DIV(a, b), without parentheses.
+            want = f"DIV({operand.removeprefix('(').removesuffix(')') if accessor in COMPOUND[name] else operand}, 2) = 1"
+        else:
+            want = sql.format(s=operand, div=_INT_DIVISION[name])
         assert convert(expr, dialect=dialect) == want, expr
 
 

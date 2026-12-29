@@ -222,11 +222,13 @@ class TestListConcatenation:
 
     def test_three_lists(self):
         assert convert("size([1] + [2] + [3]) == 3", dialect=MySQLDialect()) == (
-            "COALESCE(JSON_LENGTH(JSON_MERGE_PRESERVE(JSON_MERGE_PRESERVE("
-            "JSON_ARRAY(1), JSON_ARRAY(2)), JSON_ARRAY(3))), 0) = 3"
+            # No COALESCE: two NULL lists concatenate to NULL (SPEC.md, "NULL
+            # list columns").
+            "JSON_LENGTH(JSON_MERGE_PRESERVE(JSON_MERGE_PRESERVE("
+            "JSON_ARRAY(1), JSON_ARRAY(2)), JSON_ARRAY(3))) = 3"
         )
         assert convert("size(tags + string_list) > 1", dialect=PostgresDialect(), schemas=LISTS) == (
-            "COALESCE(ARRAY_LENGTH(tags || string_list, 1), 0) > 1"
+            "CARDINALITY(tags || string_list) > 1"
         )
 
     def test_numbers_and_strings_are_unchanged(self):
