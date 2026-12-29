@@ -910,6 +910,14 @@ class Dialect(ABC):
         scale = self._DURATION_SECONDS[unit]
         w.write(f") {scale})" if scale else "))")
 
+    def duration_total_is_integer(self) -> bool:
+        """True if ``write_duration_total`` has an integer type. False for the
+        default ``TRUNC(EXTRACT(EPOCH FROM d))``, a ``numeric`` on PostgreSQL
+        and a ``DOUBLE`` on DuckDB, whose ``//`` divides a ``DOUBLE``
+        exactly (``30.0 // 4`` is 7.5): as an operand of integer ``/`` or
+        ``%`` the total is cast to the integer type."""
+        return False
+
     def supports_duration_values(self) -> bool:
         """Whether a duration outside timestamp arithmetic (either side of
         ``duration("10s") > duration("9s")``, or ``ts1 - ts2``) is a value
@@ -1276,6 +1284,23 @@ class Dialect(ABC):
         held in JSON is written with ``write_json_array_as_list``. Default:
         False."""
         return False
+
+    def json_list_concat_makes_text_elements(self) -> bool:
+        """Whether ``write_json_list_concat_operand`` gives a native list of
+        text: then a JSON list whose elements are not strings (or ``dyn``)
+        cannot be concatenated and fails with
+        ``unsupported-dialect-feature``. False for MySQL, whose lists stay
+        JSON arrays; True for PostgreSQL, DuckDB, BigQuery and Spark."""
+        return False
+
+    def write_json_list_concat_operand(
+        self, w: StringIO, write_array: WriteFunc, *, is_jsonb: bool
+    ) -> None:
+        """A list held in JSON (``write_array`` writes it as JSON) as an
+        operand of list concatenation, converted to the dialect's native list
+        so that it joins a native one. NULL for a NULL array. Default
+        (MySQL, whose lists are JSON arrays): the JSON array itself."""
+        write_array()
 
     def write_json_array_as_list(self, w: StringIO, write_array: WriteFunc) -> None:
         """A JSON array as a native list, the argument of a higher-order

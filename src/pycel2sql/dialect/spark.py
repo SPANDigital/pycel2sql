@@ -468,6 +468,14 @@ class SparkDialect(Dialect):
             write_base()
         w.write(f"), '{last}')")
 
+    def json_list_concat_makes_text_elements(self) -> bool:
+        return True
+
+    def write_json_list_concat_operand(
+        self, w: StringIO, write_array: WriteFunc, *, is_jsonb: bool
+    ) -> None:
+        self.write_json_array_as_list(w, write_array)
+
     def write_json_array_elements(
         self, w: StringIO, is_jsonb: bool, as_text: bool, write_expr: WriteFunc
     ) -> None:
@@ -540,6 +548,9 @@ class SparkDialect(Dialect):
             w.write(f"INTERVAL {quantity} {unit}")
         else:
             w.write(f"({quantity}) * INTERVAL 1 {unit}")
+
+    def duration_total_is_integer(self) -> bool:
+        return True
 
     def write_duration_total(
         self, w: StringIO, unit: str, write_duration: WriteFunc, *, compound: bool

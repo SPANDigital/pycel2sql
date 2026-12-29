@@ -248,6 +248,16 @@ class BigQueryDialect(Dialect):
         write_base()
         w.write(f", '$.{path}') IS NOT NULL")
 
+    def json_list_concat_makes_text_elements(self) -> bool:
+        return True
+
+    def write_json_list_concat_operand(
+        self, w: StringIO, write_array: WriteFunc, *, is_jsonb: bool
+    ) -> None:
+        w.write("JSON_VALUE_ARRAY(")
+        write_array()
+        w.write(")")
+
     def write_json_array_elements(
         self, w: StringIO, is_jsonb: bool, as_text: bool, write_expr: WriteFunc
     ) -> None:
@@ -288,6 +298,9 @@ class BigQueryDialect(Dialect):
 
     # --- Timestamps ---
     # write_duration / write_interval: inherit the base `INTERVAL <n> <unit>` defaults.
+
+    def duration_total_is_integer(self) -> bool:
+        return True
 
     def write_duration_total(
         self, w: StringIO, unit: str, write_duration: WriteFunc, *, compound: bool

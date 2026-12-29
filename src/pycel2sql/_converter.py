@@ -459,11 +459,15 @@ class Converter(Interpreter[Token, None]):
         # How many Spark failure tests F(e) have been written (see
         # _write_lambda_comprehension, which guards a filter() with one).
         self._failure_tests_written = 0
-        # True while writing an operand of integer /: a timestamp or duration
-        # accessor there is cast to the dialect's integer type where its SQL
+        # True while writing an operand of integer /: a timestamp accessor
+        # there is cast to the dialect's integer type where its SQL
         # is not an integer (Dialect.accessor_is_integer), so that the
         # division truncates.
         self._accessor_int_cast = False
+        # True while writing an operand of integer / or %: a duration
+        # accessor there is cast to the dialect's integer type where its SQL
+        # is not an integer (Dialect.duration_total_is_integer).
+        self._duration_int_cast = False
         # _is_int_expression by (node id, comprehension variables), so that
         # the type inference stays linear in the size of the tree.
         self._int_memo: dict[tuple[int, frozenset[str]], bool] = {}
@@ -1327,6 +1331,26 @@ class Converter(Interpreter[Token, None]):
             )
             self._w.write(" END")
             return
+        # So is membership in a concatenation there, with the NULL test of
+        # its lists: DuckDB's = ANY(l || ['z']) is false for a NULL l.
+        concat_test = (
+            self._list_null_test(rhs)
+            if not top
+            and self._dialect.list_column_membership_needs_guard()
+            and self._is_list_concatenation(self._unwrap(rhs))
+            else None
+        )
+        if concat_test is not None:
+            self._w.write("CASE WHEN ")
+            concat_test()
+            self._w.write(" THEN ")
+            self._dialect.write_array_membership(
+                self._w,
+                lambda: self._write_comparison_operand(lhs, rhs, bare_json=False),
+                lambda: self._visit_child(rhs),
+            )
+            self._w.write(" END")
+            return
         # x in [1, 2, 3] / x in arr -> x = ANY(ARRAY[...]) / x = ANY(arr).
         # The element is written first, as the left operand of a comparison.
         # It is the left operand of = ANY / IN, which a one-step JSON access
@@ -1729,8 +1753,31 @@ class Converter(Interpreter[Token, None]):
         conditional operand (conformance SPEC.md, "NULL lists in a
         concatenation"). Where the concatenation is a function call
         (``Dialect.list_concat_is_call``: MySQL), the operand is an argument
-        and takes no parentheses of its own."""
+        and takes no parentheses of its own.
+
+        A list held in JSON (a repeated JSON column, a list read from a JSON
+        key) is converted to the dialect's native list
+        (``Dialect.write_json_list_concat_operand``)."""
         node = self._unwrap(tree)
+        json_list = self._concat_json_list(node)
+        if json_list is not None:
+            write_json, is_jsonb, element_type = json_list
+            if (
+                self._dialect.json_list_concat_makes_text_elements()
+                and element_type not in ("string", "dyn")
+            ):
+                # The elements come out as text, which joins no list of
+                # numbers (text[] || integer[] on PostgreSQL).
+                raise UnsupportedDialectFeatureError(
+                    "a list held in JSON whose elements are not strings cannot be"
+                    " concatenated",
+                    f"{type(self._dialect).__name__} reads the elements of a JSON list"
+                    f" as text; its elements are {element_type}",
+                )
+            self._dialect.write_json_list_concat_operand(
+                self._w, write_json, is_jsonb=is_jsonb
+            )
+            return
         in_place = self._dialect.guards_list_concat_operands_in_place()
         if in_place and isinstance(node, Tree) and node.data == "expr" and len(node.children) == 3:
             cond, when_true, when_false = node.children
@@ -1773,13 +1820,74 @@ class Converter(Interpreter[Token, None]):
         if test is not None:
             self._w.write(" END")
 
+    _STRING_COLUMN_TYPES = frozenset(
+        {"text", "string", "varchar", "char", "character varying", "character"}
+    )
+    _JSON_COLUMN_TYPES = frozenset({"", "json", "jsonb", "dyn"})
+
+    def _concat_json_list(
+        self, node: Branch
+    ) -> tuple[Callable[[], None], bool, str] | None:
+        """For a list held in JSON (``node`` unwrapped) as an operand of list
+        concatenation: a function that writes it as JSON, whether it is jsonb
+        on PostgreSQL, and the CEL type of its elements (``string``, ``dyn``,
+        ``int`` ...). A repeated JSON column named by itself (``notes``) is
+        one, as ``table.notes`` is. None for anything else."""
+        if isinstance(node, Tree) and node.data == "ident":
+            name = str(node.children[0])
+            if self._is_comprehension_var(name) or name in self._json_variables:
+                return None
+            found: FieldSchema | None = None
+            for schema in self._schemas.values():
+                found = schema.find_field(name)
+                if found is not None:
+                    break
+            if found is None or not found.repeated or not (found.is_json or found.is_jsonb):
+                return None
+            field = found
+
+            def write_ident() -> None:
+                self._visit_child(node)
+
+            is_jsonb = field.is_jsonb
+            return write_ident, is_jsonb, self._column_element_type(field)
+        source = self._json_array_source(node, require_list=True)
+        if source is None:
+            return None
+        write_array, is_jsonb = source
+        assert isinstance(node, Tree)
+        root_node, parts = self._collect_json_chain(node)
+        root = self._get_root_ident(root_node)
+        element_type = "dyn"
+        if root is not None and self._is_json_variable_root(root):
+            value_type = (self._json_value_type(root, parts) or "dyn").replace(" ", "")
+            if value_type.startswith("list<") and value_type.endswith(">"):
+                element_type = value_type[len("list<"):-1]
+        elif root is not None and len(parts) == 1:
+            field_schema = self._schemas.get(root)
+            column = field_schema.find_field(parts[0]) if field_schema else None
+            if column is not None:
+                element_type = self._column_element_type(column)
+        return lambda: write_array(True), is_jsonb, element_type
+
+    def _column_element_type(self, field: FieldSchema) -> str:
+        """The CEL type of an element of a repeated JSON column, read from its
+        ``element_type``: ``string`` for a text type, ``dyn`` for none or a
+        JSON type, else the declared type."""
+        element = field.element_type.strip().lower()
+        if element in self._STRING_COLUMN_TYPES:
+            return "string"
+        if element in self._JSON_COLUMN_TYPES:
+            return "dyn"
+        return element
+
     def _write_concat_right_operand(self, rhs: Branch) -> None:
         """The right operand of string concatenation. A JSON access there is
         parenthesized where the dialect reads ``a || j->>'k'`` as
         ``(a || j)->>'k'`` (PostgreSQL)."""
-        if (
-            self._dialect.json_concat_right_operand_needs_parentheses()
-            and self._json_access_steps(rhs) > 0
+        if self._dialect.json_concat_right_operand_needs_parentheses() and (
+            self._json_access_steps(rhs) > 0
+            or (self._is_json_list_index(rhs) and not self._is_json_number_access(rhs))
         ):
             self._w.write("(")
             self._visit_child(rhs)
@@ -1861,7 +1969,9 @@ class Converter(Interpreter[Token, None]):
             operator = self._dialect.int_division_operator()
         saved = self._json_int_cast
         saved_accessor = self._accessor_int_cast
+        saved_duration = self._duration_int_cast
         self._json_int_cast = True
+        self._duration_int_cast = True
         if not modulo and not self._dialect.accessor_is_integer():
             self._accessor_int_cast = True
         try:
@@ -1886,11 +1996,15 @@ class Converter(Interpreter[Token, None]):
         finally:
             self._json_int_cast = saved
             self._accessor_int_cast = saved_accessor
+            self._duration_int_cast = saved_duration
 
     def _is_json_uint_access(self, tree: Branch) -> bool:
         """Whether ``tree`` (parentheses ignored) is a value of a
         ``map<string,uint>`` variable, written by ``write_json_uint``."""
         node = self._unwrap(tree)
+        element_type = self._json_element_number_type(node)
+        if element_type is not None:
+            return element_type == "uint"
         if not self._is_json_number_access(node):
             return False
         assert isinstance(node, Tree)
@@ -2302,7 +2416,21 @@ class Converter(Interpreter[Token, None]):
                 # An index into a list held in JSON is a step of the path,
                 # read as text: doc->'labels'->>0 (SPEC.md, "JSON lists").
                 write_base, keys, _ = self._json_value_path(obj)
-                self._dialect.write_json_list_index(self._w, write_base, keys, idx)
+
+                def write_element() -> None:
+                    self._dialect.write_json_list_index(self._w, write_base, keys, idx)
+
+                # An element of a list<int|uint|double> value of a JSON
+                # variable is a number, as a value of a map<string,int> one is.
+                element_type = self._json_list_element_type(tree)
+                if element_type == "uint":
+                    self._dialect.write_json_uint(self._w, write_element)
+                elif element_type == "int" and self._json_int_cast:
+                    self._dialect.write_json_int(self._w, write_element, element_type)
+                elif element_type in ("int", "double"):
+                    self._dialect.write_json_number(self._w, write_element)
+                else:
+                    write_element()
                 return
             self._dialect.write_list_index_const(
                 self._w,
@@ -3843,7 +3971,10 @@ class Converter(Interpreter[Token, None]):
 
     def _is_json_int_access(self, tree: Branch) -> bool:
         """True if ``tree`` is a value of a JSON variable whose values are
-        ints (``map<string,int>``)."""
+        ints (``map<string,int>``), or an element of a list of ints in one
+        (``map<string,list<int>>``)."""
+        if self._json_element_number_type(tree) in ("int", "uint"):
+            return True
         node = self._unwrap_precedence(tree)
         if not isinstance(node, Tree) or node.data not in ("member_dot", "member_index"):
             return False
@@ -4122,14 +4253,23 @@ class Converter(Interpreter[Token, None]):
         value = self._unwrap(obj)
         compound = isinstance(value, Tree) and value.data in ("addition", "expr")
         start = self._w.tell()
-        self._dialect.write_duration_total(
-            self._w,
-            self._DURATION_ACCESSORS[method_name],
-            lambda: self._visit_child(value),
-            compound=compound,
-        )
+        # The duration is not an operand of the division.
+        saved = (self._accessor_int_cast, self._duration_int_cast)
+        self._accessor_int_cast = self._duration_int_cast = False
+        try:
+            self._dialect.write_duration_total(
+                self._w,
+                self._DURATION_ACCESSORS[method_name],
+                lambda: self._visit_child(value),
+                compound=compound,
+            )
+        finally:
+            self._accessor_int_cast, self._duration_int_cast = saved
         text = self._w.getvalue()[start:]
-        cast = self._accessor_int_cast and not self._dialect.accessor_is_integer()
+        # In an operand of integer / or %, a total that is not an integer
+        # (PostgreSQL's numeric, DuckDB's DOUBLE) is cast, so that the
+        # division truncates.
+        cast = self._duration_int_cast and not self._dialect.duration_total_is_integer()
         if cast or (arithmetic_operand and _has_top_level_operator(text)):
             self._w.seek(start)
             self._w.truncate()
@@ -4516,9 +4656,18 @@ class Converter(Interpreter[Token, None]):
         start = self._w.tell()
         param_count = self._param_count
         params = len(self._parameters)
-        tests = self._failure_tests_written
-        call("filter", write_list, write_predicate)
-        if not objects and self._failure_tests_written == tests:
+        # Only the failure tests of the predicate count: those written in the
+        # list it filters (an inner filter(), already guarded) do not.
+        predicate_tests = 0
+
+        def counted_predicate() -> None:
+            nonlocal predicate_tests
+            before = self._failure_tests_written
+            write_predicate()
+            predicate_tests += self._failure_tests_written - before
+
+        call("filter", write_list, counted_predicate)
+        if not objects and predicate_tests == 0:
             return
         self._w.seek(start)
         self._w.truncate()
@@ -5252,8 +5401,53 @@ class Converter(Interpreter[Token, None]):
             return None
         return self._json_value_types.get(root)
 
+    def _json_list_element_type(self, tree: Branch) -> str | None:
+        """For ``v.k[i]`` (``tree``, parentheses ignored), ``i`` an int
+        literal and ``v`` a JSON variable whose values are lists
+        (``map<string,list<int>>``), the declared type of the elements:
+        ``int``, ``string`` and so on. Otherwise None."""
+        node = self._unwrap_precedence(tree)
+        if not (
+            isinstance(node, Tree)
+            and node.data == "member_index"
+            and self._is_json_list_index(node)
+        ):
+            return None
+        obj = self._unwrap_precedence(node.children[0])
+        if not isinstance(obj, Tree):
+            return None
+        root_node, parts = self._collect_json_chain(obj)
+        root = self._get_root_ident(root_node)
+        if root is None or not self._is_json_variable_root(root):
+            return None
+        value_type = self._json_value_type(root, parts)
+        if value_type is None or not (value_type.startswith("list<") and value_type.endswith(">")):
+            return None
+        return value_type[len("list<"):-1].strip()
+
+    def _is_json_list_index(self, tree: Branch) -> bool:
+        """True if ``tree`` is ``l[i]``, ``i`` an int literal, of a list held
+        in JSON: the index is a step of the JSON path (``member_index``)."""
+        node = self._unwrap_precedence(tree)
+        if not (isinstance(node, Tree) and node.data == "member_index"):
+            return False
+        index = _get_literal_token(node.children[1])
+        return (
+            index is not None
+            and _is_int_token(index)
+            and self._json_access_steps(node.children[0]) > 0
+        )
+
+    def _json_element_number_type(self, tree: Branch) -> str | None:
+        """The type of a JSON list element written as a number (``int``,
+        ``uint`` or ``double``), else None."""
+        element_type = self._json_list_element_type(tree)
+        return element_type if element_type in ("int", "uint", "double") else None
+
     def _is_json_number_access(self, tree: Branch) -> bool:
         """True if ``tree`` is written by ``write_json_number``."""
+        if self._json_element_number_type(tree) is not None:
+            return True
         node = self._unwrap_precedence(tree)
         if not isinstance(node, Tree) or node.data not in ("member_dot", "member_index"):
             return False
