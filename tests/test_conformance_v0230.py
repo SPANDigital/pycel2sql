@@ -399,8 +399,17 @@ def test_index_of_filter_of_dyn_list_is_text_on_mysql() -> None:
 
 
 def test_alias_names_column_where_it_hides_a_variable() -> None:
-    assert _json('doc.labels.exists(page, page == "x")', PostgresDialect()) == (
+    assert convert(
+        'doc.labels.exists(page, page == "x")', dialect=PostgresDialect(),
+        schemas=_SCHEMAS, json_variables=_JSON_VARS, variables=["doc", "page"],
+    ) == (
         "EXISTS (SELECT 1 FROM jsonb_array_elements_text(doc->'labels') AS page(page)"
+        " WHERE page = 'x')"
+    )
+    # Without the variables option only the expression's own names are
+    # taken (v0.25.0, SPEC.md "Variable names"): page is not one.
+    assert _json('doc.labels.exists(page, page == "x")', PostgresDialect()) == (
+        "EXISTS (SELECT 1 FROM jsonb_array_elements_text(doc->'labels') AS page"
         " WHERE page = 'x')"
     )
     # Not hiding a variable: unchanged.

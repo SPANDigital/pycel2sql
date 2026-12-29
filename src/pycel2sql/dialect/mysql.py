@@ -391,14 +391,27 @@ class MySQLDialect(Dialect):
         w.write(")")
 
     def write_json_null_test(
-        self, w: StringIO, write_base: WriteFunc, keys: list[str], is_jsonb: bool
+        self,
+        w: StringIO,
+        write_base: WriteFunc,
+        keys: list[str],
+        is_jsonb: bool,
+        *,
+        missing_is_null: bool = False,
     ) -> None:
         w.write("JSON_TYPE(")
         self.write_json_path_as_json(w, write_base, keys)
         w.write(") = 'NULL'")
 
     def write_json_list_index_null_test(
-        self, w: StringIO, write_base: WriteFunc, keys: list[str], index: int, is_jsonb: bool
+        self,
+        w: StringIO,
+        write_base: WriteFunc,
+        keys: list[str],
+        index: int,
+        is_jsonb: bool,
+        *,
+        missing_is_null: bool = False,
     ) -> None:
         # One path, as in write_json_list_index, with -> so it stays JSON.
         path = "".join("." + key.replace("'", "''") for key in keys)

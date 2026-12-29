@@ -6,7 +6,7 @@ import math
 import re
 import sys
 import threading
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Container, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from fractions import Fraction
 from functools import partial
@@ -209,6 +209,12 @@ def _normalize_type(declared: str) -> str:
             t = t[:paren]
         t = " ".join(t.split())
     return t
+
+
+def _declared_type_name(found: FieldSchema) -> str | None:
+    """The normalized declared type of ``found``, or None where its schema
+    does not declare one (``FieldSchema.type`` None)."""
+    return None if found.type is None else _normalize_type(found.type)
 
 
 def _cel_element_type(declared: str) -> str:
@@ -493,9 +499,13 @@ def bracket_depth(cel_expr: str) -> int:
 _BINDING_MACROS = frozenset({"all", "exists", "exists_one", "map", "filter"})
 
 
-def _free_identifiers(tree: Branch | None) -> frozenset[str]:
+def _free_identifiers(
+    tree: Branch | None, tables: Container[str] = ()
+) -> frozenset[str]:
     """The identifiers ``tree`` uses outside the scope of an iteration
-    variable of that name: the variables it reads. Iterative."""
+    variable of that name: the variables it reads; and the field ``f`` of
+    each ``t.f`` it reads where ``t`` is one of ``tables``, a column of the
+    dataset in the scope of the SQL. Iterative."""
     found: set[str] = set()
     pending: list[tuple[Branch, frozenset[str]]] = (
         [(tree, frozenset())] if isinstance(tree, Tree) else []
@@ -510,6 +520,10 @@ def _free_identifiers(tree: Branch | None) -> frozenset[str]:
             if name not in bound:
                 found.add(name)
             continue
+        if node.data == "member_dot" and len(children) == 2:
+            table = _unwrap_ident(children[0])
+            if table is not None and table not in bound and table in tables:
+                found.add(str(children[1]))
         if (
             node.data == "member_dot_arg"
             and len(children) > 2
@@ -525,6 +539,17 @@ def _free_identifiers(tree: Branch | None) -> frozenset[str]:
                 continue
         pending.extend((child, bound) for child in children if isinstance(child, Tree))
     return frozenset(found)
+
+
+_ASCII_LOWER = str.maketrans(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz"
+)
+
+
+def _fold_case(name: str) -> str:
+    """``name`` with ASCII letters in lower case, for comparing SQL names
+    as PostgreSQL and Spark resolve them; other characters are kept."""
+    return name.translate(_ASCII_LOWER)
 
 
 def _unwrap_ident(node: Branch) -> str | None:
@@ -639,9 +664,12 @@ class Converter(Interpreter[Token, None]):
         self._column_aliases: dict[str, str] = column_aliases or {}
         # The variables the environment declares (the ``variables`` option),
         # or None: then the names the expression uses freely stand for them
-        # (_free_names, read once).
+        # (_free_names, read once). Both kept with names case-folded
+        # (_fold_case); _folded_names adds the JSON variables, tables and
+        # columns to the declared names.
         self._declared_variables = variables
         self._free_names: frozenset[str] | None = None
+        self._folded_names: frozenset[str] | None = None
         # Nodes (by id) that nothing can precede in the SQL: the whole
         # condition, or the whole of a parenthesized group. See
         # _write_json_safe_operand.
@@ -1013,6 +1041,18 @@ class Converter(Interpreter[Token, None]):
         ):
             self._julian_operands.update((id(lhs), id(rhs)))
 
+        # Two values that can be null, one of them a dyn JSON value: the nulls
+        # are compared where either is null, wherever the comparison is
+        # (SPEC.md, "Two values that can be null").
+        if op_name in ("relation_eq", "relation_ne"):
+            pair = self._nullable_pair(lhs, rhs)
+            if pair is not None:
+                self._write_nullable_pair_comparison(
+                    lhs, rhs, pair, COMPARISON_OPERATORS[op_name],
+                    is_ne=op_name == "relation_ne",
+                )
+                return
+
         if op_name in NULL_AWARE_OPS:
             # NULL comparisons
             if rhs_literal and _is_null_token(rhs_literal):
@@ -1102,12 +1142,19 @@ class Converter(Interpreter[Token, None]):
         # == of a dyn JSON value away from the top, and its != everywhere, test
         # for JSON null first (SPEC.md, "Missing keys and JSON null"): CEL's
         # null == "x" is false and null != "x" true, where SQL gives NULL.
+        # Beside an operand that may fail but is never null (a value of a map
+        # variable, arithmetic, a call, an index), the JSON-null branch also
+        # requires that operand to be present (SPEC.md, "Beside an operand
+        # that may fail").
         dyn = self._json_null_operand(lhs, rhs)
         if dyn is not None and op_name in ("relation_eq", "relation_ne"):
             is_ne = op_name == "relation_ne"
             if is_ne or not top:
                 self._write_json_null_guarded(
-                    dyn, is_ne, lambda: self._write_comparison(lhs, rhs, sql_op, whole=False)
+                    dyn,
+                    is_ne,
+                    lambda: self._write_comparison(lhs, rhs, sql_op, whole=False),
+                    self._failure_test(rhs if dyn is lhs else lhs),
                 )
                 return
         self._write_comparison(lhs, rhs, sql_op, whole=whole)
@@ -1318,9 +1365,13 @@ class Converter(Interpreter[Token, None]):
         def write_not_null() -> None:
             if grouped:
                 self._w.write("(")
-            self._visit_child(tree)
-            if grouped:
+                self._visit_child(tree)
                 self._w.write(")")
+            else:
+                # DuckDB: (page->>'title') IS NOT NULL after AND.
+                self._write_json_safe_operand(
+                    tree, lambda: self._visit_child(tree), bare_json=False
+                )
             self._w.write(" IS NOT NULL")
 
         return write_not_null
@@ -1411,15 +1462,33 @@ class Converter(Interpreter[Token, None]):
         return self._is_bool_expression(node)
 
     def _write_json_null_guarded(
-        self, value: Branch, if_null: bool, write_comparison: Callable[[], None]
+        self,
+        value: Branch,
+        if_null: bool,
+        write_comparison: Callable[[], None],
+        present: Callable[[], None] | None = None,
     ) -> None:
         """``CASE WHEN <value is JSON null> THEN <if_null> ELSE <comparison>
         END`` (SPEC.md, "Missing keys and JSON null"). A missing key gives a
-        NULL type, so the ELSE, and NULL, as CEL fails there. The test is
+        NULL type, so the ELSE, and NULL, as CEL fails there. Beside an
+        operand ``e`` that may fail but is never null, ``present`` writes its
+        failure test, ``e IS NOT NULL``, and the test is ``<value is JSON
+        null> AND e IS NOT NULL`` (SPEC.md, "Beside an operand that may
+        fail")."""
+        self._w.write("CASE WHEN ")
+        self._write_json_null_test(value)
+        if present is not None:
+            self._w.write(" AND ")
+            present()
+        self._w.write(" THEN TRUE ELSE " if if_null else " THEN FALSE ELSE ")
+        write_comparison()
+        self._w.write(" END")
+
+    def _write_json_null_test(self, value: Branch, *, missing_is_null: bool = False) -> None:
+        """The test that the ``dyn`` JSON value ``value`` is JSON null:
         ``Dialect.write_json_null_test``, which raises where the dialect has
         none (OpenSearch). An index of a JSON list is a step of the path, as
-        a key is (``slots[0]``)."""
-        self._w.write("CASE WHEN ")
+        a key is (``slots[0]``). ``missing_is_null`` as in the hook."""
         node = self._unwrap_precedence(value)
         index = (
             _get_literal_token(node.children[1])
@@ -1441,18 +1510,73 @@ class Converter(Interpreter[Token, None]):
                     found = self._list_field(column) if isinstance(column, Tree) else None
                     list_jsonb = found.is_jsonb if found is not None else True
                 self._dialect.write_json_list_index_null_test(
-                    self._w, lambda: self._visit_child(obj), [], idx, list_jsonb
+                    self._w,
+                    lambda: self._visit_child(obj),
+                    [],
+                    idx,
+                    list_jsonb,
+                    missing_is_null=missing_is_null,
                 )
             else:
                 write_base, keys, is_jsonb = self._json_value_path(obj)
                 self._dialect.write_json_list_index_null_test(
-                    self._w, write_base, keys, idx, is_jsonb
+                    self._w, write_base, keys, idx, is_jsonb, missing_is_null=missing_is_null
                 )
         else:
             write_base, keys, is_jsonb = self._json_value_path(value)
-            self._dialect.write_json_null_test(self._w, write_base, keys, is_jsonb)
-        self._w.write(" THEN TRUE ELSE " if if_null else " THEN FALSE ELSE ")
-        write_comparison()
+            self._dialect.write_json_null_test(
+                self._w, write_base, keys, is_jsonb, missing_is_null=missing_is_null
+            )
+
+    def _nullable_pair(self, lhs: Branch, rhs: Branch) -> tuple[bool, bool] | None:
+        """For a comparison of two values that can be null, one of them a
+        ``dyn`` JSON value (``_is_json_text_access``, null or missing) and
+        the other another, or a column (``_is_null_column``, whose NULL is
+        CEL's null and which is never missing), whether each is a ``dyn``
+        value; None for any other pair (SPEC.md, "Two values that can be
+        null")."""
+        lhs_dyn = self._is_json_text_access(lhs)
+        rhs_dyn = self._is_json_text_access(rhs)
+        if not (lhs_dyn or rhs_dyn):
+            return None
+        if not (lhs_dyn or self._is_null_column(lhs)):
+            return None
+        if not (rhs_dyn or self._is_null_column(rhs)):
+            return None
+        return lhs_dyn, rhs_dyn
+
+    def _write_nullable_pair_comparison(
+        self, lhs: Branch, rhs: Branch, dyn: tuple[bool, bool], sql_op: str, *, is_ne: bool
+    ) -> None:
+        """``a == b`` of two values that can be null (``_nullable_pair``),
+        wherever it is: ``CASE WHEN Na OR Nb THEN Na AND Nb ELSE a = b END``,
+        and ``a != b`` with ``NOT (Na AND Nb)``, where ``N`` is the null test
+        of each, NULL for a missing key: CEL fails there, compares the nulls
+        where either is null, and the values otherwise. The ELSE uses the
+        plain operator (SPEC.md, "Two values that can be null")."""
+
+        def null_test(operand: Branch, is_dyn: bool) -> Callable[[], None]:
+            if is_dyn:
+                return lambda: self._write_json_null_test(operand, missing_is_null=True)
+
+            def write_is_null() -> None:
+                self._visit_child(operand)
+                self._w.write(" IS NULL")
+
+            return write_is_null
+
+        test_a = null_test(lhs, dyn[0])
+        test_b = null_test(rhs, dyn[1])
+        self._w.write("CASE WHEN ")
+        test_a()
+        self._w.write(" OR ")
+        test_b()
+        self._w.write(" THEN NOT (" if is_ne else " THEN ")
+        test_a()
+        self._w.write(" AND ")
+        test_b()
+        self._w.write(") ELSE " if is_ne else " ELSE ")
+        self._write_comparison(lhs, rhs, sql_op, whole=False)
         self._w.write(" END")
 
     def _write_comparison(self, lhs: Branch, rhs: Branch, sql_op: str, *, whole: bool) -> None:
@@ -2234,7 +2358,7 @@ class Converter(Interpreter[Token, None]):
             element = _cel_element_type(found.element_type)
             if element:
                 return f"list<{element}>"
-            declared = _normalize_type(found.type)
+            declared = _normalize_type(found.type or "")
             if declared.startswith("list<"):
                 return declared
             if declared in self._STRING_COLUMN_TYPES:
@@ -4557,7 +4681,9 @@ class Converter(Interpreter[Token, None]):
         return node
 
     def _declared_type(self, node: Branch) -> str | None:
-        """The schema-declared type of ``ident`` or ``table.field``, lower-cased."""
+        """The schema-declared type of ``ident`` or ``table.field``,
+        lower-cased; None where no schema declares one (no field, or a field
+        whose ``type`` is None)."""
         if not isinstance(node, Tree):
             return None
         if node.data == "ident":
@@ -4567,7 +4693,7 @@ class Converter(Interpreter[Token, None]):
             for schema in self._schemas.values():
                 found = schema.find_field(name)
                 if found is not None:
-                    return _normalize_type(found.type)
+                    return _declared_type_name(found)
             return None
         if node.data == "member_dot" and self._obj_is_bare_root(node.children[0]):
             table = self._get_root_ident(node.children[0])
@@ -4577,7 +4703,7 @@ class Converter(Interpreter[Token, None]):
                     table_schema.find_field(str(node.children[1])) if table_schema else None
                 )
                 if found is not None and not found.repeated:
-                    return _normalize_type(found.type)
+                    return _declared_type_name(found)
         return None
 
     @classmethod
@@ -4659,7 +4785,7 @@ class Converter(Interpreter[Token, None]):
         found = self._object_path_field(node)
         if found is None or found.repeated:
             return None
-        return _normalize_type(found.type)
+        return _declared_type_name(found)
 
     def _object_path_field(self, node: Branch) -> FieldSchema | None:
         """The field that ``table.a.b...`` names, through object fields
@@ -5548,13 +5674,15 @@ class Converter(Interpreter[Token, None]):
         taken. A name is taken by the iteration variable, by an identifier
         the list or the predicate (``parts``) references (a column, a field
         of a row), or by an enclosing iteration variable, a parameter of a
-        lambda around the ``aggregate()``. A lambda inside the parts binds
+        lambda around the ``aggregate()``. Names are compared without regard
+        to ASCII case, as Spark resolves lambda parameters and columns
+        (``_names_like_accumulator`` gives them case-folded). A lambda inside the parts binds
         its own accumulator, which does not count (conformance SPEC.md,
         "Comprehensions on Spark"). Names of that form are rare, so the
         parts are read only where the expression has one."""
         if self._accumulator_like_names is None and self._root_tree is not None:
             self._accumulator_like_names = self._names_like_accumulator(self._root_tree)
-        taken = {iter_var, *self._comprehension_vars}
+        taken = {_fold_case(name) for name in (iter_var, *self._comprehension_vars)}
         if self._accumulator_like_names is None or self._accumulator_like_names:
             for part in parts:
                 taken |= self._names_like_accumulator(part)
@@ -5566,7 +5694,8 @@ class Converter(Interpreter[Token, None]):
 
     def _names_like_accumulator(self, tree: Branch | None) -> set[str]:
         """The identifiers and field names in ``tree``, as the SQL names them
-        (column aliases resolved), of the form ``__result...__``.
+        (column aliases resolved), of the form ``__result...__`` in any
+        case, case-folded.
         Iterative."""
         found: set[str] = set()
         pending: list[Branch] = [tree] if isinstance(tree, Tree) else []
@@ -5580,8 +5709,9 @@ class Converter(Interpreter[Token, None]):
                 elif isinstance(child, Token) and child.type == "IDENT":
                     name = str(child)
                     for candidate in (name, self._column_aliases.get(name, name)):
-                        if candidate.startswith("__result") and candidate.endswith("__"):
-                            found.add(candidate)
+                        folded = _fold_case(candidate)
+                        if folded.startswith("__result") and folded.endswith("__"):
+                            found.add(folded)
         return found
 
     def _lambda_element_type(self, source: Branch) -> str | None:
@@ -5638,7 +5768,7 @@ class Converter(Interpreter[Token, None]):
                     element = self._column_element_type(found)
                     if not found.element_type.strip() and not (found.is_json or found.is_jsonb):
                         # A repeated column's type is its element's.
-                        declared = _cel_element_type(found.type)
+                        declared = _cel_element_type(found.type or "")
                         if declared == "string":
                             return "string"
                         element = "" if declared.startswith("list<") else declared
@@ -5990,25 +6120,34 @@ class Converter(Interpreter[Token, None]):
 
     def _iter_var_hides_name(self, iter_var: str) -> bool:
         """Whether the iteration variable ``iter_var`` has the name of
-        something the scope around its comprehension can name: a variable of
-        the environment (a JSON variable, a table, a column of any schema),
-        whether the condition uses it or not, or an enclosing iteration
-        variable. Read in the scope around the comprehension
+        something the scope around its comprehension can name, compared
+        without regard to ASCII case, as PostgreSQL folds unquoted names
+        (conformance SPEC.md, "JSON lists", "Names that differ only in
+        case"): an enclosing iteration variable, or a variable of the
+        environment. With the ``variables`` option that is any of its
+        names, a JSON variable, a table or a column of any schema, whether
+        the condition uses it or not; without it, only a name the
+        expression itself uses (SPEC.md, "Environments", "Variable
+        names"). Read in the scope around the comprehension
         (``_outer_scope``)."""
-        if iter_var in self._json_variables or iter_var in self._schemas:
+        folded = _fold_case(iter_var)
+        if any(_fold_case(name) == folded for name in self._comprehension_vars):
             return True
-        if any(schema.find_field(iter_var) is not None for schema in self._schemas.values()):
-            return True
-        if self._declared_variables is not None:
-            if iter_var in self._declared_variables:
-                return True
-        else:
+        if self._declared_variables is None:
             if self._free_names is None:
-                self._free_names = _free_identifiers(self._root_tree)
-            if iter_var in self._free_names:
-                return True
-        stack = self._outer_bindings.get(iter_var)
-        return stack[-1][0] if stack else False
+                self._free_names = frozenset(
+                    _fold_case(name)
+                    for name in _free_identifiers(self._root_tree, self._schemas)
+                )
+            return folded in self._free_names
+        if self._folded_names is None:
+            names: set[str] = set(self._declared_variables)
+            names.update(self._json_variables)
+            names.update(self._schemas)
+            for schema in self._schemas.values():
+                names.update(field.name for field in schema.fields)
+            self._folded_names = frozenset(_fold_case(name) for name in names)
+        return folded in self._folded_names
 
     def _binding(self, name: str) -> _Binding:
         """The binding of ``name`` as an iteration variable, as it stands."""
@@ -6265,8 +6404,10 @@ class Converter(Interpreter[Token, None]):
         COUNT(CASE WHEN p THEN 1 END) = 1 END FROM ...)``, NULL unless ``p``
         is not NULL on every element, as CEL fails if it fails on any; ``p``
         is written (and its parameters bound) twice. Away from the ``top`` a
-        list that may be NULL is guarded as ``exists()`` is (SPEC.md, "Missing
-        keys and JSON null", "NULL list columns")."""
+        list that may be NULL is guarded as ``exists()`` is, ``map()`` and
+        ``filter()`` of one by ``T(r)`` of the list they read
+        (``_comprehension_list_guard``; SPEC.md, "Missing keys and JSON
+        null", "NULL list columns")."""
         if len(args) != 2:
             raise InvalidArgumentsError("exists_one() requires exactly 2 arguments")
         iter_var = self._get_ident_name(args[0])
@@ -6274,7 +6415,7 @@ class Converter(Interpreter[Token, None]):
         objects = (
             self._reads_field_of(iter_var, [pred]) and self._json_array_source(source) is not None
         )
-        guard = None if top else self._null_list_guard(source)
+        guard = None if top else self._comprehension_list_guard(source)
         # ``(SELECT COUNT(*) ...) = 1`` is parenthesized as the operand of a
         # comparison: ``active = (... = 1)``, not ``active = ... = 1``. The
         # guard's CASE ... END is one term already.

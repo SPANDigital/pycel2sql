@@ -98,6 +98,13 @@ def test_loop_variable_named_like_a_schema_column() -> None:
     assert "AS age(age)" in convert(
         'doc.labels.exists(age, age == "x")',
         dialect=PostgresDialect(), json_variables=_JSON, schemas=schemas,
+        variables=["doc"],
+    )
+    # Without the variables option a schema column the expression does not
+    # use is not taken (v0.25.0, SPEC.md "Variable names").
+    assert "AS age WHERE" in convert(
+        'doc.labels.exists(age, age == "x")',
+        dialect=PostgresDialect(), json_variables=_JSON, schemas=schemas,
     )
 
 

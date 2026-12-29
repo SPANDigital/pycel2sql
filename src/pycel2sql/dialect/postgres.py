@@ -287,14 +287,27 @@ class PostgresDialect(Dialect):
         w.write(")")
 
     def write_json_null_test(
-        self, w: StringIO, write_base: WriteFunc, keys: list[str], is_jsonb: bool
+        self,
+        w: StringIO,
+        write_base: WriteFunc,
+        keys: list[str],
+        is_jsonb: bool,
+        *,
+        missing_is_null: bool = False,
     ) -> None:
         w.write("jsonb_typeof(" if is_jsonb else "json_typeof(")
         self.write_json_path_as_json(w, write_base, keys)
         w.write(") = 'null'")
 
     def write_json_list_index_null_test(
-        self, w: StringIO, write_base: WriteFunc, keys: list[str], index: int, is_jsonb: bool
+        self,
+        w: StringIO,
+        write_base: WriteFunc,
+        keys: list[str],
+        index: int,
+        is_jsonb: bool,
+        *,
+        missing_is_null: bool = False,
     ) -> None:
         w.write("jsonb_typeof(" if is_jsonb else "json_typeof(")
         if keys:
