@@ -145,6 +145,16 @@ class PostgresDialect(Dialect):
         write_split()
         w.write(")")
 
+    def write_nested_list_length(self, w: StringIO, write_list: WriteFunc) -> None:
+        # CARDINALITY counts every scalar of a multidimensional array, and
+        # ARRAY_LENGTH(a, 1) is NULL for an empty one: the first dimension,
+        # else CARDINALITY, which is 0 for an empty array and NULL for NULL.
+        w.write("COALESCE(ARRAY_LENGTH(")
+        write_list()
+        w.write(", 1), CARDINALITY(")
+        write_list()
+        w.write("))")
+
     def write_list_index(
         self, w: StringIO, write_array: WriteFunc, write_index: WriteFunc
     ) -> None:

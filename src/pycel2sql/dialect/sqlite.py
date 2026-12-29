@@ -292,6 +292,10 @@ class SQLiteDialect(Dialect):
         # x IN (SELECT value FROM json_each(NULL)) is false.
         return True
 
+    def modulo_is_integer(self) -> bool:
+        # MOD() returns REAL.
+        return False
+
     def write_list_column_length(self, w: StringIO, write_list: WriteFunc) -> None:
         w.write("json_array_length(")
         write_list()

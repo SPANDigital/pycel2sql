@@ -573,6 +573,15 @@ class MySQLDialect(Dialect):
         write_body()
         w.write(") = 0")
 
+    def write_empty_list_result(
+        self, w: StringIO, write_result: WriteFunc
+    ) -> None:
+        # JSON_ARRAYAGG over no rows is NULL, and JSON_MERGE_PRESERVE with a
+        # NULL operand is NULL.
+        w.write("COALESCE(")
+        write_result()
+        w.write(", JSON_ARRAY())")
+
     def write_array_subquery_open(self, w: StringIO) -> None:
         w.write("(SELECT JSON_ARRAYAGG(")
 
