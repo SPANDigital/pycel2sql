@@ -189,6 +189,18 @@ class PostgresDialect(Dialect):
         else:
             w.write(f"->'{escaped}'")
 
+    def list_concat_needs_null_guard(self) -> bool:
+        # ARRAY['a'] || NULL::text[] is {a} (16 and 17).
+        return True
+
+    def json_uint_type(self) -> str | None:
+        return "NUMERIC"
+
+    def uint_division_operator(self) -> str | None:
+        # / of two NUMERICs keeps the fraction; DIV(a, b) truncates toward
+        # zero (16 and 17).
+        return None
+
     def write_json_existence(
         self, w: StringIO, is_jsonb: bool, field_name: str, write_base: WriteFunc
     ) -> None:

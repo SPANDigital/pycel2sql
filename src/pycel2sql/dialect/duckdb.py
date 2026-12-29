@@ -187,6 +187,18 @@ class DuckDBDialect(Dialect):
         super().write_json_path(w, write_base, keys)
         w.write(")")
 
+    def guards_list_concat_operands_in_place(self) -> bool:
+        # ARRAY(SELECT ... FROM UNNEST(NULL)) is [], not NULL.
+        return True
+
+    def write_json_list_index(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], index: int
+    ) -> None:
+        # A chain of two steps or more, parenthesized as in write_json_path.
+        w.write("(")
+        super().write_json_list_index(w, write_base, keys, index)
+        w.write(")")
+
     def write_json_path_as_json(
         self, w: StringIO, write_base: WriteFunc, keys: list[str]
     ) -> None:

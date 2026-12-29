@@ -322,6 +322,14 @@ class MySQLDialect(Dialect):
         path = ".".join(key.replace("'", "''") for key in keys)
         w.write(f"->>'$.{path}'")
 
+    def write_json_list_index(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], index: int
+    ) -> None:
+        # One path, as in write_json_path: col->>'$.labels[0]'.
+        write_base()
+        path = ".".join(key.replace("'", "''") for key in keys)
+        w.write(f"->>'$.{path}[{index}]'")
+
     def write_json_path_as_json(
         self, w: StringIO, write_base: WriteFunc, keys: list[str]
     ) -> None:
@@ -572,6 +580,12 @@ class MySQLDialect(Dialect):
         w.write("(SELECT COUNT(*) FROM ")
         write_body()
         w.write(") = 0")
+
+    def guards_list_concat_operands_in_place(self) -> bool:
+        return True
+
+    def list_concat_is_call(self) -> bool:
+        return True
 
     def write_empty_list_result(
         self, w: StringIO, write_result: WriteFunc

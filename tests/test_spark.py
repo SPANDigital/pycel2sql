@@ -68,12 +68,13 @@ class TestSparkArrays:
     def test_array_index_const_zero_based(self, d):
         schemas = {"t": Schema([FieldSchema("arr", repeated=True)])}
         result = convert("t.arr[0]", dialect=d, schemas=schemas)
-        assert result == "t.arr[0]"
+        # get(L, i) is NULL past the end with ANSI mode on, where L[i] fails.
+        assert result == "get(t.arr, 0)"
 
     def test_array_index_const_nonzero(self, d):
         schemas = {"t": Schema([FieldSchema("arr", repeated=True)])}
         result = convert("t.arr[2]", dialect=d, schemas=schemas)
-        assert result == "t.arr[2]"
+        assert result == "get(t.arr, 2)"
 
     def test_array_length(self, d):
         schemas = {"t": Schema([FieldSchema("arr", repeated=True)])}

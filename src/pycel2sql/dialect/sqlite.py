@@ -292,9 +292,10 @@ class SQLiteDialect(Dialect):
         # x IN (SELECT value FROM json_each(NULL)) is false.
         return True
 
-    def modulo_is_integer(self) -> bool:
-        # MOD() returns REAL.
-        return False
+    def modulo_operator(self) -> str | None:
+        # MOD() returns a REAL, wrong above 2^53 (MOD(9007199254741025, 4) is
+        # 0.0); % takes two INTEGERs and keeps the sign of the dividend.
+        return "%"
 
     def write_list_column_length(self, w: StringIO, write_list: WriteFunc) -> None:
         w.write("json_array_length(")
@@ -339,6 +340,18 @@ class SQLiteDialect(Dialect):
         w.write("json_extract(")
         write_base()
         w.write(f", '$.{escaped}')")
+
+    def write_json_list_index(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], index: int
+    ) -> None:
+        path = ".".join(key.replace("'", "''") for key in keys)
+        w.write("json_extract(")
+        write_base()
+        w.write(f", '$.{path}[{index}]')")
+
+    def json_uint_type(self) -> str | None:
+        # json_extract gives a REAL above 2^63 - 1.
+        return None
 
     def write_json_existence(
         self, w: StringIO, is_jsonb: bool, field_name: str, write_base: WriteFunc

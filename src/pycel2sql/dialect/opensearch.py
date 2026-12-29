@@ -320,6 +320,10 @@ class OpenSearchDialect(Dialect):
         # An object sub-field is a long already.
         self.write_json_number(w, write_access)
 
+    def json_uint_type(self) -> str | None:
+        # The SQL plugin does not read an unsigned_long field.
+        return None
+
     def json_int_is_one_term(self) -> bool:
         return False
 
@@ -366,6 +370,11 @@ class OpenSearchDialect(Dialect):
 
     def write_list_index_const(
         self, w: StringIO, write_array: WriteFunc, index: int
+    ) -> None:
+        raise _unsupported("list indexing")
+
+    def write_json_list_index(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], index: int
     ) -> None:
         raise _unsupported("list indexing")
 

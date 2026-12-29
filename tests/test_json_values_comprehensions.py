@@ -54,10 +54,16 @@ class TestJsonNumbers:
         # Without value types nothing is known about the values.
         assert convert("m.k > 1", json_variables={"m"}) == "m->>'k' > 1"
 
-    @pytest.mark.parametrize("value_type", ["int", "uint", "double"])
+    @pytest.mark.parametrize("value_type", ["int", "double"])
     def test_number_types(self, value_type):
         assert (
             convert("m.k == 1", json_variables={"m": value_type}) == "(m->>'k')::numeric = 1"
+        )
+
+    def test_uint_is_an_exact_numeric(self):
+        # A JSON uint may exceed 2^63 - 1 (SPEC.md, "JSON uints").
+        assert (
+            convert("m.k == 1u", json_variables={"m": "uint"}) == "CAST(m->>'k' AS NUMERIC) = 1"
         )
 
     def test_string_and_list_values_are_not_numbers(self):

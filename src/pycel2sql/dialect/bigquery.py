@@ -207,6 +207,28 @@ class BigQueryDialect(Dialect):
             write_base()
             w.write(f", '$.{escaped}')")
 
+    def write_json_list_index(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], index: int
+    ) -> None:
+        path = ".".join(key.replace("\\", "\\\\").replace("'", "\\'") for key in keys)
+        w.write("JSON_VALUE(")
+        write_base()
+        w.write(f", '$.{path}[{index}]')")
+
+    def supports_lists_of_lists(self) -> bool:
+        # GoogleSQL has no ARRAY<ARRAY<...>>.
+        return False
+
+    def json_uint_type(self) -> str | None:
+        return "NUMERIC"
+
+    def write_uint_literal(self, w: StringIO, value: int) -> None:
+        # An INT64 literal stops at 2^63 - 1; above it, a NUMERIC literal.
+        if value > 2**63 - 1:
+            w.write(f"NUMERIC '{value}'")
+        else:
+            w.write(str(value))
+
     def write_json_existence(
         self, w: StringIO, is_jsonb: bool, field_name: str, write_base: WriteFunc
     ) -> None:
@@ -266,6 +288,19 @@ class BigQueryDialect(Dialect):
 
     # --- Timestamps ---
     # write_duration / write_interval: inherit the base `INTERVAL <n> <unit>` defaults.
+
+    def write_duration_total(
+        self, w: StringIO, unit: str, write_duration: WriteFunc, *, compound: bool
+    ) -> None:
+        # The epoch moved by d, in microseconds since the epoch, is the length
+        # of d (GoogleSQL TIMESTAMP + INTERVAL).
+        w.write("DIV(UNIX_MICROS(TIMESTAMP_MICROS(0) + ")
+        if compound:
+            w.write("(")
+        write_duration()
+        if compound:
+            w.write(")")
+        w.write(f"), {self._DURATION_MICROS[unit]})")
 
     def write_extract(
         self,

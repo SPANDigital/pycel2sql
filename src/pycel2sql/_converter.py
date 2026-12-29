@@ -308,6 +308,38 @@ def _empty_list_chain(tree: Branch) -> tuple[int, int] | None:
         node = node.children[0]
 
 
+def _is_empty_literal_list(tree: Branch) -> bool:
+    """Whether ``tree`` is the literal ``[]``, or a concatenation of such
+    (``[] + []``), parentheses and wrappers seen through."""
+    node: TreeT | Token = tree
+    while isinstance(node, Tree) and len(node.children) == 1 and node.data != "list_lit":
+        node = node.children[0]
+    if not isinstance(node, Tree):
+        return False
+    if node.data == "list_lit":
+        return not _children(node.children[0] if node.children else None)
+    other = _concat_without_empty_literal(node)
+    return other is not None and _is_empty_literal_list(other)
+
+
+def _concat_without_empty_literal(node: Branch) -> Branch | None:
+    """For ``a + []`` or ``[] + a``, the operand ``a``: an empty literal
+    operand of ``+`` is left out on every dialect (conformance SPEC.md, "NULL
+    lists in a concatenation"); ``[] + []`` is ``[]``. None for anything
+    else."""
+    if not (isinstance(node, Tree) and node.data == "addition" and len(node.children) == 2):
+        return None
+    op_node, rhs = node.children
+    if not (isinstance(op_node, Tree) and op_node.data == "addition_add" and op_node.children):
+        return None
+    lhs = op_node.children[0]
+    if _is_empty_literal_list(rhs):
+        return lhs
+    if _is_empty_literal_list(lhs):
+        return rhs
+    return None
+
+
 def _is_empty_list_literal(tree: Branch) -> bool:
     """Whether ``tree`` is the empty list (see ``_empty_list_chain``)."""
     return _empty_list_chain(tree) is not None
@@ -330,6 +362,15 @@ def _unwrap_to_data(tree: Branch, target_data: str) -> TreeT | None:
             return None
     return None
 
+
+
+def _no_lists_of_lists(dialect: Dialect) -> UnsupportedDialectFeatureError:
+    """The error for a list of lists where the dialect has no array of
+    arrays (BigQuery; conformance SPEC.md, "Lists of lists")."""
+    return UnsupportedDialectFeatureError(
+        "a list of lists is not supported",
+        f"{type(dialect).__name__} has no array of arrays",
+    )
 
 class Converter(Interpreter[Token, None]):
     """Converts a CEL Lark parse tree into a SQL WHERE clause string."""
@@ -412,15 +453,17 @@ class Converter(Interpreter[Token, None]):
         # timestamp() of an int: a JSON int there is cast to the dialect's
         # integer type (conformance SPEC.md, "JSON numbers").
         self._json_int_cast = False
+        # Concatenations covered by the NULL guard of a concatenation they
+        # are an operand of (see _write_list_concat), by id.
+        self._guarded_concats: set[int] = set()
+        # How many Spark failure tests F(e) have been written (see
+        # _write_lambda_comprehension, which guards a filter() with one).
+        self._failure_tests_written = 0
         # True while writing an operand of integer /: a timestamp or duration
         # accessor there is cast to the dialect's integer type where its SQL
         # is not an integer (Dialect.accessor_is_integer), so that the
         # division truncates.
         self._accessor_int_cast = False
-        # True while writing an operand of integer /: a % there is cast to
-        # the dialect's integer type where its MOD() is not an integer
-        # (Dialect.modulo_is_integer; SQLite's MOD() is REAL).
-        self._modulo_int_cast = False
         # _is_int_expression by (node id, comprehension variables), so that
         # the type inference stays linear in the size of the tree.
         self._int_memo: dict[tuple[int, frozenset[str]], bool] = {}
@@ -752,6 +795,7 @@ class Converter(Interpreter[Token, None]):
                     # Spark").
                     test = self._lambda_element_failure_test(lhs, rhs)
                     if test is not None:
+                        self._failure_tests_written += 1
                         self._w.write("CASE WHEN ")
                         test()
                         self._w.write(" THEN ")
@@ -911,18 +955,9 @@ class Converter(Interpreter[Token, None]):
         if node.data == "member_dot" and self._obj_is_bare_root(node.children[0]):
             root = self._get_root_ident(node.children[0])
             if root is not None and root in self._iter_var_fields:
-                # A field of an element of a native list of rows (m.name, m
-                # iterating a repeated schema field with sub-fields), declared
-                # and not JSON: a column of the element row.
-                field = next(
-                    (
-                        f
-                        for f in self._iter_var_fields[root]
-                        if f.name == str(node.children[1])
-                    ),
-                    None,
-                )
-                return field is not None and not (field.is_json or field.is_jsonb)
+                # A field of an element of a list of rows: CEL fails on a
+                # field of a null row (_row_element_field_test).
+                return False
             return (
                 root is not None
                 and not self._is_comprehension_var(root)
@@ -943,6 +978,9 @@ class Converter(Interpreter[Token, None]):
         if self._has_no_failure_test(tree):
             return None
         node = self._unwrap(tree)
+        row_test = self._row_element_field_test(node)
+        if row_test is not None:
+            return row_test
         if isinstance(node, Tree) and node.data == "expr" and len(node.children) == 3:
             cond, when_true, when_false = node.children
             test_a = self._failure_test(when_true)
@@ -1001,6 +1039,62 @@ class Converter(Interpreter[Token, None]):
             self._w.write(" IS NOT NULL")
 
         return write_not_null
+
+    def _row_element_field_test(self, node: Branch) -> Callable[[], None] | None:
+        """``r IS NOT NULL`` for ``r.name``, a declared field (not JSON) of
+        ``r``, an element of a list of rows: CEL fails on a field of a null
+        row, and a NULL field of a row that is present is CEL's ``null``
+        (SPEC.md, "Comprehensions on Spark"). None for anything else."""
+        if not (
+            isinstance(node, Tree)
+            and node.data == "member_dot"
+            and self._obj_is_bare_root(node.children[0])
+        ):
+            return None
+        root = self._get_root_ident(node.children[0])
+        if root is None or root not in self._iter_var_fields:
+            return None
+        name = str(node.children[1])
+        field = next((f for f in self._iter_var_fields[root] if f.name == name), None)
+        if field is None or field.is_json or field.is_jsonb:
+            return None
+
+        def write_row_test() -> None:
+            self._w.write(f"{root} IS NOT NULL")
+
+        return write_row_test
+
+    def _row_list_element_fields(self, source: Branch) -> list[FieldSchema] | None:
+        """The fields of one element of ``source``, a list of rows: a
+        repeated field whose ``schema`` describes an element, or whose
+        ``element_type`` is ``object<t>`` for a table ``t`` of the schemas
+        (``recs: list<object<rec>>``). None for anything else."""
+        element = self._object_path_field(source)
+        if element is None:
+            node = self._unwrap(source)
+            if not (isinstance(node, Tree) and node.data == "ident"):
+                return None
+            name = str(node.children[0])
+            if self._is_comprehension_var(name) or self._is_json_variable_root(name):
+                return None
+            element = next(
+                (
+                    found
+                    for schema in self._schemas.values()
+                    if (found := schema.find_field(name)) is not None
+                ),
+                None,
+            )
+        if element is None or not element.repeated or element.is_json or element.is_jsonb:
+            return None
+        if element.schema:
+            return element.schema
+        element_type = element.element_type.strip()
+        if element_type.lower().startswith("object<") and element_type.endswith(">"):
+            row_schema = self._schemas.get(element_type[len("object<") : -1].strip())
+            if row_schema is not None:
+                return row_schema.fields
+        return None
 
     def _is_below_exists_element(self, tree: Branch) -> bool:
         """The iteration variable of a Spark ``exists()`` written away from
@@ -1306,9 +1400,24 @@ class Converter(Interpreter[Token, None]):
         json_elem = self._is_json_value(lhs)
 
         def guarded(write_form: Callable[[], None]) -> None:
-            key_list = self._json_key_list(rhs)
-            if top or key_list is None or self._dialect.json_array_membership_is_null_safe():
+            if top or self._dialect.json_array_membership_is_null_safe():
                 write_form()
+                return
+            key_list = self._json_key_list(rhs)
+            if key_list is None:
+                # A repeated JSON column may be NULL too, and the form over
+                # it is false there (SPEC.md, "NULL list columns").
+                if not (
+                    self._dialect.json_column_membership_needs_guard()
+                    and self._is_repeated_json_column(rhs)
+                ):
+                    write_form()
+                    return
+                self._w.write("CASE WHEN ")
+                self._visit_child(rhs)
+                self._w.write(" IS NOT NULL THEN ")
+                write_form()
+                self._w.write(" END")
                 return
             self._w.write("CASE WHEN ")
             if json_elem:
@@ -1420,6 +1529,13 @@ class Converter(Interpreter[Token, None]):
         lhs = op_node.children[0]
         op_name = op_node.data
 
+        other = _concat_without_empty_literal(tree)
+        if other is not None:
+            # l + [] is l: PostgreSQL cannot type ARRAY[] (conformance
+            # SPEC.md, "NULL lists in a concatenation").
+            self._visit_child(other)
+            return
+
         if op_name == "addition_add":
             # Check for timestamp/duration arithmetic FIRST (before string concat,
             # since temporal functions like timestamp("...") contain string literals)
@@ -1434,11 +1550,7 @@ class Converter(Interpreter[Token, None]):
             # that gives a list. Checked before strings, as a list literal
             # may hold string literals.
             if self._is_array_expression(lhs) or self._is_array_expression(rhs):
-                self._dialect.write_list_concat(
-                    self._w,
-                    lambda: self._write_concat_list_operand(lhs),
-                    lambda: self._write_concat_list_operand(rhs),
-                )
+                self._write_list_concat(tree, lhs, rhs)
                 return
             # Check for string concatenation (only pure string contexts)
             if _tree_contains_string_literal(lhs) or _tree_contains_string_literal(rhs):
@@ -1480,53 +1592,185 @@ class Converter(Interpreter[Token, None]):
                 f"unknown addition operator: {op_name}",
             )
 
-    def _write_concat_list_operand(self, tree: Branch) -> None:
-        """An operand of list concatenation. The result of ``map()`` or
-        ``filter()`` written as a subquery is the empty list where it is
-        empty (``Dialect.write_empty_list_result``; MySQL's JSON_ARRAYAGG
-        over no rows is NULL), but NULL where the list it starts from is
-        NULL, as CEL fails there: ``CASE WHEN L IS NOT NULL THEN
-        COALESCE(<result>, JSON_ARRAY()) END``. A list literal is never
-        NULL and takes no guard."""
-        node = self._unwrap(tree)
+    def _write_list_concat(self, tree: TreeT, lhs: Branch, rhs: Branch) -> None:
+        """``a + b`` of lists. Where the dialect's concatenation takes a NULL
+        list as an empty one (PostgreSQL), it is ``CASE WHEN T(a) AND T(b)
+        THEN a || b END``, with the NULL test of each list
+        (``_list_null_test``) and an operand with none left out (conformance
+        SPEC.md, "NULL lists in a concatenation"). A concatenation that is an
+        operand of a guarded one is covered by its guard and takes none."""
+        guarded = (
+            self._dialect.list_concat_needs_null_guard()
+            and id(tree) not in self._guarded_concats
+        )
+        tests = (
+            [t for t in (self._list_null_test(lhs), self._list_null_test(rhs)) if t is not None]
+            if guarded
+            else []
+        )
+        if tests:
+            for operand in (lhs, rhs):
+                inner = self._unwrap(operand)
+                if self._is_list_concatenation(inner):
+                    self._guarded_concats.add(id(inner))
+            self._w.write("CASE WHEN ")
+            for i, test in enumerate(tests):
+                if i:
+                    self._w.write(" AND ")
+                test()
+            self._w.write(" THEN ")
+        self._dialect.write_list_concat(
+            self._w,
+            lambda: self._write_concat_list_operand(lhs),
+            lambda: self._write_concat_list_operand(rhs),
+        )
+        if tests:
+            self._w.write(" END")
+
+    @staticmethod
+    def _list_macro_source(node: Branch) -> Branch | None:
+        """For ``L.map(...)`` or ``L.filter(...)`` (``node`` unwrapped), and a
+        chain of them, the list ``L`` they start from, unwrapped; else None."""
         source: Branch | None = None
         while (
-            not self._dialect.comprehensions_as_lambdas()
-            and isinstance(node, Tree)
+            isinstance(node, Tree)
             and node.data == "member_dot_arg"
             and len(node.children) > 1
             and str(node.children[1]) in ("map", "filter")
         ):
-            source = node = self._unwrap(node.children[0])
-        if source is None:
-            self._visit_child(tree)
-            return
-        guard = None
-        if not _tree_is_list_literal(source):
-            guard = self._null_list_guard(source, for_size=True)
-            if guard is None:
-                list_source = source
+            source = node = Converter._unwrap(node.children[0])
+        return source
 
-                def guard() -> None:
-                    self._visit_child(list_source)
+    def _list_null_test(self, tree: Branch) -> Callable[[], None] | None:
+        """The NULL test ``T(l)`` of a list (conformance SPEC.md, "NULL
+        lists in a concatenation"): a writer of a condition TRUE where ``l``
+        is not NULL in CEL and NULL or FALSE where it is, or None where ``l``
+        needs none. None for a literal list; ``T(r)`` for ``map()`` or
+        ``filter()`` of ``r``; ``T(a) AND T(b)`` for ``a + b``; for ``c ? a :
+        b``, ``c IS NOT NULL`` when neither branch has a test, else ``CASE c
+        WHEN TRUE THEN T(a) WHEN FALSE THEN T(b) END``; ``<l> IS NOT NULL``
+        for a list that may be NULL (``_null_list_guard``), none for a list
+        column where the dialect stores no NULL list (BigQuery). Each node is
+        read once per level."""
+        node = self._unwrap(tree)
+        if _tree_is_list_literal(node):
+            return None
+        source = self._list_macro_source(node)
+        if source is not None:
+            return self._list_null_test(source)
+        if self._is_list_concatenation(node):
+            assert isinstance(node, Tree)
+            op_node, rhs = node.children
+            assert isinstance(op_node, Tree)
+            tests = [
+                t
+                for t in (self._list_null_test(op_node.children[0]), self._list_null_test(rhs))
+                if t is not None
+            ]
+            if not tests:
+                return None
+            if len(tests) == 1:
+                return tests[0]
+
+            def write_both() -> None:
+                for i, test in enumerate(tests):
+                    if i:
+                        self._w.write(" AND ")
+                    test()
+
+            return write_both
+        if isinstance(node, Tree) and node.data == "expr" and len(node.children) == 3:
+            cond, when_true, when_false = node.children
+            test_a = self._list_null_test(when_true)
+            test_b = self._list_null_test(when_false)
+
+            def write_condition() -> None:
+                self._value_depth += 1
+                try:
+                    self._case_conditions.add(id(self._unwrap(cond)))
+                    self._visit_predicate(cond)
+                finally:
+                    self._value_depth -= 1
+
+            if test_a is None and test_b is None:
+                def write_condition_test() -> None:
+                    simple = self._has_no_failure_test(cond)
+                    if not simple:
+                        self._w.write("(")
+                    write_condition()
+                    if not simple:
+                        self._w.write(")")
                     self._w.write(" IS NOT NULL")
 
-        probe = StringIO()
+                return write_condition_test
 
-        def write_placeholder() -> None:
-            probe.write("x")
+            def write_case() -> None:
+                self._w.write("CASE ")
+                write_condition()
+                self._w.write(" WHEN TRUE THEN ")
+                (test_a or (lambda: self._w.write("TRUE")))()
+                self._w.write(" WHEN FALSE THEN ")
+                (test_b or (lambda: self._w.write("TRUE")))()
+                self._w.write(" END")
 
-        self._dialect.write_empty_list_result(probe, write_placeholder)
-        if probe.getvalue() == "x":
-            # The result is the empty list already where it is empty.
-            self._visit_child(tree)
+            return write_case
+        return self._null_list_guard(node, for_size=True)
+
+    def _write_concat_list_operand(self, tree: Branch) -> None:
+        """An operand of list concatenation.
+
+        Where the dialect guards one in place
+        (``Dialect.guards_list_concat_operands_in_place``: MySQL, DuckDB), the
+        result of ``map()`` or ``filter()`` written as a subquery, which is
+        an empty list where the list it reads is NULL, is ``CASE WHEN T(r)
+        THEN <result> END``, and on MySQL its result is ``COALESCE(<result>,
+        JSON_ARRAY())`` (``Dialect.write_empty_list_result``), as
+        JSON_ARRAYAGG over no rows is NULL. So is such a branch of a
+        conditional operand (conformance SPEC.md, "NULL lists in a
+        concatenation"). Where the concatenation is a function call
+        (``Dialect.list_concat_is_call``: MySQL), the operand is an argument
+        and takes no parentheses of its own."""
+        node = self._unwrap(tree)
+        in_place = self._dialect.guards_list_concat_operands_in_place()
+        if in_place and isinstance(node, Tree) and node.data == "expr" and len(node.children) == 3:
+            cond, when_true, when_false = node.children
+            if any(
+                self._list_macro_source(self._unwrap(branch)) is not None
+                for branch in (when_true, when_false)
+            ):
+                parens = not self._dialect.list_concat_is_call()
+                if parens:
+                    self._w.write("(")
+                self._value_depth += 1
+                try:
+                    self._case_conditions.add(id(self._unwrap(cond)))
+                    self._w.write("CASE ")
+                    self._visit_predicate(cond)
+                    self._w.write(" WHEN TRUE THEN ")
+                    self._write_concat_list_operand(when_true)
+                    self._w.write(" WHEN FALSE THEN ")
+                    self._write_concat_list_operand(when_false)
+                    self._w.write(" END")
+                finally:
+                    self._value_depth -= 1
+                if parens:
+                    self._w.write(")")
+                return
+        source = (
+            self._list_macro_source(node)
+            if in_place and not self._dialect.comprehensions_as_lambdas()
+            else None
+        )
+        if source is None:
+            self._visit_child(node if self._dialect.list_concat_is_call() else tree)
             return
-        if guard is not None:
+        test = self._list_null_test(source)
+        if test is not None:
             self._w.write("CASE WHEN ")
-            guard()
+            test()
             self._w.write(" THEN ")
         self._dialect.write_empty_list_result(self._w, lambda: self._visit_child(tree))
-        if guard is not None:
+        if test is not None:
             self._w.write(" END")
 
     def _write_concat_right_operand(self, rhs: Branch) -> None:
@@ -1600,9 +1844,8 @@ class Converter(Interpreter[Token, None]):
         in either operand, at any depth of its arithmetic, is cast to the
         dialect's integer type (``_json_int_cast``), and so is an accessor in
         an operand of ``/`` where its SQL is not an integer
-        (``_accessor_int_cast``), and a ``%`` in an operand of ``/`` where
-        the dialect's ``MOD()`` is not an integer (``_modulo_int_cast``):
-        ``/`` truncates whatever SQL type its int operands have.
+        (``_accessor_int_cast``): ``/`` truncates whatever SQL type its int
+        operands have.
         """
         divisor = self._int_literal_value(rhs)
         if divisor == 0:
@@ -1610,21 +1853,17 @@ class Converter(Interpreter[Token, None]):
                 "division by zero",
                 "the divisor of / or % is the literal 0",
             )
-        operator = (
-            self._dialect.modulo_operator() if modulo else self._dialect.int_division_operator()
-        )
+        if modulo:
+            operator = self._dialect.modulo_operator()
+        elif self._is_json_uint_access(lhs) or self._is_json_uint_access(rhs):
+            operator = self._dialect.uint_division_operator()
+        else:
+            operator = self._dialect.int_division_operator()
         saved = self._json_int_cast
         saved_accessor = self._accessor_int_cast
-        saved_modulo = self._modulo_int_cast
-        # A % in an operand of / on a dialect whose MOD() is REAL (SQLite):
-        # CAST(MOD(a, b) AS INTEGER), so that the division truncates.
-        cast_result = modulo and saved_modulo
         self._json_int_cast = True
         if not modulo and not self._dialect.accessor_is_integer():
             self._accessor_int_cast = True
-        self._modulo_int_cast = not modulo and not self._dialect.modulo_is_integer()
-        if cast_result:
-            self._w.write("CAST(")
         try:
             if operator is None:
                 self._w.write("MOD(" if modulo else "DIV(")
@@ -1647,11 +1886,17 @@ class Converter(Interpreter[Token, None]):
         finally:
             self._json_int_cast = saved
             self._accessor_int_cast = saved_accessor
-            self._modulo_int_cast = saved_modulo
-        if cast_result:
-            self._w.write(" AS ")
-            self._dialect.write_type_name(self._w, "int")
-            self._w.write(")")
+
+    def _is_json_uint_access(self, tree: Branch) -> bool:
+        """Whether ``tree`` (parentheses ignored) is a value of a
+        ``map<string,uint>`` variable, written by ``write_json_uint``."""
+        node = self._unwrap(tree)
+        if not self._is_json_number_access(node):
+            return False
+        assert isinstance(node, Tree)
+        root_node, parts = self._collect_json_chain(node)
+        root = self._get_root_ident(root_node)
+        return root is not None and self._json_value_type(root, parts) == "uint"
 
     def _write_division_argument(self, tree: Branch) -> None:
         """An operand of ``/`` or ``%`` written as a function argument
@@ -2053,6 +2298,12 @@ class Converter(Interpreter[Token, None]):
                     "array index overflow",
                     f"array index {idx} is too large",
                 )
+            if self._json_access_steps(obj) > 0:
+                # An index into a list held in JSON is a step of the path,
+                # read as text: doc->'labels'->>0 (SPEC.md, "JSON lists").
+                write_base, keys, _ = self._json_value_path(obj)
+                self._dialect.write_json_list_index(self._w, write_base, keys, idx)
+                return
             self._dialect.write_list_index_const(
                 self._w,
                 lambda: self._visit_subscript_operand(obj),
@@ -2073,7 +2324,7 @@ class Converter(Interpreter[Token, None]):
         and where it is a split with a limit written as ``CASE ... END``."""
         if (
             self._dialect.subscript_needs_parentheses() and not self._is_column_reference(obj)
-        ) or self._split_with_case_limit(obj):
+        ) or (self._split_with_case_limit(obj) and not self._dialect.subscript_is_call()):
             self._w.write("(")
             self._visit_child(obj)
             self._w.write(")")
@@ -2237,7 +2488,7 @@ class Converter(Interpreter[Token, None]):
                 idx = self._add_param(val)
                 self._dialect.write_param_placeholder(self._w, idx)
             else:
-                self._w.write(str(val))
+                self._dialect.write_uint_literal(self._w, val)
         elif _is_float_token(token):
             fval = float(str(token))
             if self._parameterize:
@@ -2318,7 +2569,26 @@ class Converter(Interpreter[Token, None]):
             finally:
                 self._depth -= 1
             return
+        if self._is_negation(node):
+            # NOT binds less tightly than a comparison: active = (NOT adult);
+            # active = NOT adult does not parse on MySQL or Spark (SPEC.md,
+            # "Negation as an operand").
+            self._w.write("(")
+            self._visit_child(tree)
+            self._w.write(")")
+            return
         self._visit_child(tree)
+
+    @staticmethod
+    def _is_negation(node: Branch) -> bool:
+        """Whether ``node`` (unwrapped of precedence wrappers) is ``!x``."""
+        return (
+            isinstance(node, Tree)
+            and node.data == "unary"
+            and len(node.children) == 2
+            and isinstance(node.children[0], Tree)
+            and node.children[0].data == "unary_not"
+        )
 
     def _is_bytes_literal(self, tree: Branch) -> bool:
         node = self._unwrap(tree)
@@ -2329,6 +2599,8 @@ class Converter(Interpreter[Token, None]):
 
     def list_lit(self, tree: TreeT) -> None:
         """List literal: [1, 2, 3] -> ARRAY[1, 2, 3]."""
+        if not self._dialect.supports_lists_of_lists() and self._is_list_of_lists(tree):
+            raise _no_lists_of_lists(self._dialect)
         self._dialect.write_array_literal_open(self._w)
         if tree.children:
             exprlist = tree.children[0]
@@ -2591,7 +2863,10 @@ class Converter(Interpreter[Token, None]):
             )
         if node.data in ("ident", "member_dot") and self._is_native_list_column(node):
             found = self._native_list_field(node)
-            return found is not None and found.dimensions > 1
+            return found is not None and (
+                found.dimensions > 1
+                or found.element_type.strip().lower().startswith("list<")
+            )
         return False
 
     def _native_list_field(self, node: TreeT) -> FieldSchema | None:
@@ -2717,7 +2992,7 @@ class Converter(Interpreter[Token, None]):
         ):
             source = node = self._unwrap(node.children[0])
         if source is not None:
-            guard = self._null_list_guard(source, for_size=True)
+            guard = self._list_null_test(source)
         if guard is not None:
             self._w.write("CASE WHEN ")
             guard()
@@ -2772,6 +3047,8 @@ class Converter(Interpreter[Token, None]):
             # list columns"); so is transform() or filter() of one. A list of
             # lists is counted along its first dimension only.
             if self._is_list_of_lists(arg):
+                if not self._dialect.supports_lists_of_lists():
+                    raise _no_lists_of_lists(self._dialect)
                 self._dialect.write_nested_list_length(
                     self._w, lambda: self._visit_child(arg)
                 )
@@ -3306,15 +3583,22 @@ class Converter(Interpreter[Token, None]):
 
     @classmethod
     def _unwrap_precedence(cls, tree: Branch) -> Branch:
-        """Strip single-child precedence wrappers, keeping parentheses."""
+        """Strip single-child precedence wrappers, keeping parentheses. A
+        concatenation with the empty literal list is its other operand (``l
+        + []`` is ``l``; conformance SPEC.md, "NULL lists in a
+        concatenation")."""
         node = tree
-        while (
-            isinstance(node, Tree)
-            and len(node.children) == 1
-            and node.data in cls._PRECEDENCE_WRAPPERS
-        ):
-            node = node.children[0]
-        return node
+        while True:
+            while (
+                isinstance(node, Tree)
+                and len(node.children) == 1
+                and node.data in cls._PRECEDENCE_WRAPPERS
+            ):
+                node = node.children[0]
+            other = _concat_without_empty_literal(node)
+            if other is None:
+                return node
+            node = other
 
     @classmethod
     def _unwrap(cls, tree: Branch) -> Branch:
@@ -3762,6 +4046,10 @@ class Converter(Interpreter[Token, None]):
         With ``arithmetic_operand`` the accessor is an operand of ``+ - * /`` or
         unary minus, and a form of more than one term is put in parentheses.
         """
+        if not args and method_name in self._DURATION_ACCESSORS and self._is_duration_operand(obj):
+            self._visit_duration_accessor(obj, method_name, arithmetic_operand=arithmetic_operand)
+            return
+
         write_tz: WriteFunc | None = None
         if args:
             def write_tz() -> None:
@@ -3798,6 +4086,59 @@ class Converter(Interpreter[Token, None]):
             self._w.write(")")
         elif wrap:
             self._w.write(")")
+
+    # The duration accessors, and the unit each counts in.
+    _DURATION_ACCESSORS = {
+        "getHours": "HOUR",
+        "getMinutes": "MINUTE",
+        "getSeconds": "SECOND",
+        "getMilliseconds": "MILLISECOND",
+    }
+
+    def _is_duration_operand(self, tree: Branch) -> bool:
+        """Whether ``tree`` is a duration an accessor reads as a total: a
+        duration value (``_is_duration_value``) or the difference of two
+        timestamps."""
+        if self._is_duration_value(tree):
+            return True
+        node = self._unwrap(tree)
+        if not (isinstance(node, Tree) and node.data == "addition" and len(node.children) == 2):
+            return False
+        op_node, rhs = node.children
+        return (
+            isinstance(op_node, Tree)
+            and op_node.data == "addition_sub"
+            and bool(op_node.children)
+            and self._is_timestamp_expression(op_node.children[0])
+            and self._is_timestamp_expression(rhs)
+        )
+
+    def _visit_duration_accessor(
+        self, obj: Branch, method_name: str, *, arithmetic_operand: bool
+    ) -> None:
+        """``d.getHours()`` and the like of a duration ``d``: the whole number
+        of units in it, truncated toward zero (``Dialect.write_duration_total``;
+        conformance SPEC.md, "Duration accessors")."""
+        value = self._unwrap(obj)
+        compound = isinstance(value, Tree) and value.data in ("addition", "expr")
+        start = self._w.tell()
+        self._dialect.write_duration_total(
+            self._w,
+            self._DURATION_ACCESSORS[method_name],
+            lambda: self._visit_child(value),
+            compound=compound,
+        )
+        text = self._w.getvalue()[start:]
+        cast = self._accessor_int_cast and not self._dialect.accessor_is_integer()
+        if cast or (arithmetic_operand and _has_top_level_operator(text)):
+            self._w.seek(start)
+            self._w.truncate()
+            if cast:
+                self._w.write(f"CAST({text} AS ")
+                self._dialect.write_type_name(self._w, "int")
+                self._w.write(")")
+            else:
+                self._w.write(f"({text})")
 
     @staticmethod
     def _is_unary_minus(node: Branch) -> bool:
@@ -4075,7 +4416,8 @@ class Converter(Interpreter[Token, None]):
                 write_array = json_source[0]
                 self._dialect.write_json_array_as_list(self._w, lambda: write_array(True))
             else:
-                self._visit_child(source)
+                # A function argument: no parentheses of its own.
+                self._visit_child(self._unwrap(source))
 
         def call(
             func: str,
@@ -4115,7 +4457,7 @@ class Converter(Interpreter[Token, None]):
         elif macro_name == "all":
             call("forall", write_list, predicate(False), below_exists=True)
         elif macro_name == "filter":
-            call("filter", write_list, predicate(True))
+            self._write_lambda_filter(source, args, call, write_list, predicate(True))
         elif macro_name == "map":
             write_src = write_list
             if len(args) == 3:
@@ -4150,6 +4492,49 @@ class Converter(Interpreter[Token, None]):
                 self._w.write(" END")
             if parens:
                 self._w.write(")")
+
+    def _write_lambda_filter(
+        self,
+        source: Branch,
+        args: list[Branch],
+        call: Callable[..., None],
+        write_list: Callable[[], None],
+        write_predicate: Callable[[], None],
+    ) -> None:
+        """``filter(L, x -> p)``; where ``p`` has a failure test, or reads a
+        field of an element of a list of objects, ``CASE WHEN forall(L, x ->
+        (p) IS NOT NULL) THEN filter(L, x -> p) END``: ``filter()`` drops an
+        element on which ``p`` is NULL, where CEL fails (conformance SPEC.md,
+        "Comprehensions on Spark"). Whether ``p`` has a test is known once it
+        is written, so the filter is written first and, if it has one, written
+        again inside the guard, its parameters bound again in order."""
+        iter_var = self._get_ident_name(args[0])
+        objects = (
+            self._reads_field_of(iter_var, [args[1]])
+            and self._json_array_source(source) is not None
+        )
+        start = self._w.tell()
+        param_count = self._param_count
+        params = len(self._parameters)
+        tests = self._failure_tests_written
+        call("filter", write_list, write_predicate)
+        if not objects and self._failure_tests_written == tests:
+            return
+        self._w.seek(start)
+        self._w.truncate()
+        self._param_count = param_count
+        del self._parameters[params:]
+
+        def all_decided() -> None:
+            self._w.write("(")
+            self._visit_predicate(args[1])
+            self._w.write(") IS NOT NULL")
+
+        self._w.write("CASE WHEN ")
+        call("forall", write_list, all_decided)
+        self._w.write(" THEN ")
+        call("filter", write_list, write_predicate)
+        self._w.write(" END")
 
     def _is_lambda_comprehension_result(self, tree: Branch) -> bool:
         """Whether ``tree`` is ``map()`` or ``filter()`` written as a
@@ -4210,7 +4595,9 @@ class Converter(Interpreter[Token, None]):
             raise _unsupported_comprehension(
                 self._dialect, "exists() over a list held in a field, used as a value"
             )
-        if negated and self._is_native_list_column(source):
+        if negated and (
+            self._is_native_list_column(source) or self._is_repeated_json_column(source)
+        ):
             # A NULL list and an empty one both have no values, and the
             # must_not of NOT selects both (SPEC.md, "NULL list columns").
             raise _unsupported_comprehension(
@@ -4417,8 +4804,10 @@ class Converter(Interpreter[Token, None]):
                     self._w, write_array, iter_var, is_jsonb
                 )
             return
+        # The list is a function argument (UNNEST(...), json_each(...)): a
+        # conditional or a concatenation takes no parentheses of its own.
         self._dialect.write_comprehension_source(
-            self._w, lambda: self._visit_child(source), iter_var
+            self._w, lambda: self._visit_child(self._unwrap(source)), iter_var
         )
 
     def _write_comprehension_derived_table(self, call: TreeT, iter_var: str) -> None:
@@ -4493,10 +4882,10 @@ class Converter(Interpreter[Token, None]):
                 is_jsonb = json_source[1]
         # Resolved before iter_var is bound: the source may name an outer
         # variable of the same name.
-        element = self._object_path_field(source)
+        element_fields = self._row_list_element_fields(source)
         self._comprehension_vars.add(iter_var)
-        if element is not None and element.repeated and element.schema:
-            self._iter_var_fields[iter_var] = element.schema
+        if element_fields is not None:
+            self._iter_var_fields[iter_var] = element_fields
         else:
             self._iter_var_fields.pop(iter_var, None)
         if is_jsonb is None:
@@ -4735,6 +5124,8 @@ class Converter(Interpreter[Token, None]):
             raise InvalidArgumentsError("map() requires exactly 2 arguments")
         iter_var = self._get_ident_name(args[0])
         transform = args[1]
+        if not self._dialect.supports_lists_of_lists() and self._is_array_expression(transform):
+            raise _no_lists_of_lists(self._dialect)
         self._bind_iter_var(iter_var, source, args[1:])
         try:
             self._dialect.write_array_subquery_open(self._w)
@@ -4832,6 +5223,14 @@ class Converter(Interpreter[Token, None]):
         root_is_json_column = self._is_json_variable_root(root)
         if root_is_json_column and root is not None and self._is_json_number(root, parts):
             value_type = self._json_value_type(root, parts)
+            if value_type == "uint":
+                # A JSON uint is cast to an exact type wherever it is (SPEC.md,
+                # "JSON uints"): it may exceed 2^63 - 1.
+                self._dialect.write_json_uint(
+                    self._w,
+                    lambda: self._emit_json_path(root_node, parts, root_is_column=True),
+                )
+                return
             if self._json_int_cast and value_type in ("int", "uint"):
                 self._dialect.write_json_int(
                     self._w,
@@ -5157,17 +5556,15 @@ class Converter(Interpreter[Token, None]):
         stores NULL lists (SPEC.md, "NULL list columns"), a repeated JSON
         column, or a split, which is NULL for a NULL string; the last two on
         BigQuery too, which stores no NULL array but may hold a NULL JSON
-        value or string; those two only for ``size()`` of ``map()`` or
-        ``filter()`` (``for_size``), the one place SPEC.md guards them. None
-        otherwise."""
+        value or string; a split only for ``size()`` of ``map()`` or
+        ``filter()`` (``for_size``). None otherwise."""
         key_list = self._json_key_list(source)
         if key_list is not None:
             return lambda: self._write_json_key_list_guard(key_list)
         if (
             self._is_native_list_column(source) and self._dialect.list_columns_can_be_null()
-        ) or (
-            for_size
-            and (self._is_repeated_json_column(source) or self._is_split_call(source))
+        ) or self._is_repeated_json_column(source) or (
+            for_size and self._is_split_call(source)
         ):
             def write_guard() -> None:
                 self._visit_child(source)

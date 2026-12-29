@@ -45,16 +45,28 @@ def test_list_column_not_guarded_on_bigquery() -> None:
     assert not got.startswith("CASE")
 
 
-def test_guard_only_for_size() -> None:
-    # all() over a repeated JSON column keeps its form.
+def test_repeated_json_column_guarded_under_all() -> None:
+    # all() over a repeated JSON column is guarded everywhere (suite v0.22.1).
     got = convert(
         'product.notes.all(n, n != "x")', dialect=PostgresDialect(), schemas=_SCHEMAS
     )
-    assert "product.notes IS NOT NULL" not in got
+    assert got.startswith("CASE WHEN product.notes IS NOT NULL THEN ")
+
+
+def test_repeated_json_column_exists_guarded_only_away_from_top() -> None:
+    top = convert(
+        'product.notes.exists(n, n == "x")', dialect=PostgresDialect(), schemas=_SCHEMAS
+    )
+    assert "IS NOT NULL" not in top
+    negated = convert(
+        '!product.notes.exists(n, n == "x")', dialect=PostgresDialect(), schemas=_SCHEMAS
+    )
+    assert negated.startswith("NOT (CASE WHEN product.notes IS NOT NULL THEN ")
 
 
 def test_size_of_concatenation_has_no_coalesce() -> None:
     assert (
         convert("size(product.tags + product.tags) == 0", dialect=PostgresDialect(), schemas=_SCHEMAS)
-        == "CARDINALITY(product.tags || product.tags) = 0"
+        == "CARDINALITY(CASE WHEN product.tags IS NOT NULL AND product.tags IS NOT NULL THEN "
+        "product.tags || product.tags END) = 0"
     )

@@ -4,7 +4,7 @@ a JSON int in integer division and in timestamp() ("JSON numbers")."""
 import pytest
 
 from pycel2sql import convert, convert_parameterized
-from pycel2sql._errors import InvalidArgumentsError
+from pycel2sql._errors import InvalidArgumentsError, UnsupportedDialectFeatureError
 from pycel2sql.dialect.bigquery import BigQueryDialect
 from pycel2sql.dialect.duckdb import DuckDBDialect
 from pycel2sql.dialect.mysql import MySQLDialect
@@ -31,7 +31,8 @@ _JSON = {"m": "int"}
     [
         (PostgresDialect(), "(age - 40) / NULLIF(age - 30, 0)", "MOD(age - 40, NULLIF(age, 0))"),
         (MySQLDialect(), "(age - 40) DIV NULLIF(age - 30, 0)", "MOD(age - 40, NULLIF(age, 0))"),
-        (SQLiteDialect(), "(age - 40) / NULLIF(age - 30, 0)", "MOD(age - 40, NULLIF(age, 0))"),
+        # SQLite's MOD() is a REAL, wrong above 2^53: % keeps two INTEGERs.
+        (SQLiteDialect(), "(age - 40) / NULLIF(age - 30, 0)", "(age - 40) % NULLIF(age, 0)"),
         (DuckDBDialect(), "(age - 40) // NULLIF(age - 30, 0)", "MOD(age - 40, NULLIF(age, 0))"),
         (
             BigQueryDialect(),
@@ -107,13 +108,50 @@ def test_deep_division_chain_is_linear() -> None:
     [
         (MySQLDialect(), "CAST(u->>'$.k' AS UNSIGNED) DIV 2 = 1"),
         (DuckDBDialect(), "CAST(u->>'k' AS UBIGINT) // 2 = 1"),
-        # No unsigned type: the integer type, as before.
-        (PostgresDialect(), "CAST(u->>'k' AS BIGINT) / 2 = 1"),
-        (BigQueryDialect(), "DIV(CAST(JSON_VALUE(u, '$.k') AS INT64), 2) = 1"),
+        # No unsigned type: NUMERIC, divided by DIV, which truncates
+        # (conformance SPEC.md, "JSON uints").
+        (PostgresDialect(), "DIV(CAST(u->>'k' AS NUMERIC), 2) = 1"),
+        (BigQueryDialect(), "DIV(CAST(JSON_VALUE(u, '$.k') AS NUMERIC), 2) = 1"),
     ],
 )
 def test_json_uint_cast_to_unsigned_type(dialect: object, want: str) -> None:
     assert convert("u.k / 2u == 1u", dialect=dialect, json_variables={"u": "uint"}) == want  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("dialect", "want"),
+    [
+        (PostgresDialect(), "CAST(u->>'k' AS NUMERIC) = 9223372036854775809"),
+        (MySQLDialect(), "CAST(u->>'$.k' AS UNSIGNED) = 9223372036854775809"),
+        (DuckDBDialect(), "CAST(u->>'k' AS UBIGINT) = 9223372036854775809"),
+        (
+            BigQueryDialect(),
+            "CAST(JSON_VALUE(u, '$.k') AS NUMERIC) = NUMERIC '9223372036854775809'",
+        ),
+        (
+            SparkDialect(),
+            "CAST(get_json_object(u, '$.k') AS DECIMAL(20, 0)) = 9223372036854775809",
+        ),
+    ],
+)
+def test_json_uint_is_exact_wherever_it_is(dialect: object, want: str) -> None:
+    cel = "u.k == 9223372036854775809u"
+    assert convert(cel, dialect=dialect, json_variables={"u": "uint"}) == want  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("dialect", [SQLiteDialect(), OpenSearchDialect()])
+def test_json_uint_fails_without_an_exact_type(dialect: object) -> None:
+    with pytest.raises(UnsupportedDialectFeatureError):
+        convert("u.k == 1u", dialect=dialect, json_variables={"u": "uint"})  # type: ignore[arg-type]
+
+
+def test_json_uint_division_fails_on_spark() -> None:
+    # div of a DECIMAL is a BIGINT, which wraps around above 2^63 - 1.
+    with pytest.raises(UnsupportedDialectFeatureError):
+        convert("u.k / 2u == 1u", dialect=SparkDialect(), json_variables={"u": "uint"})
+    assert convert(
+        "u.k % 10u == 5u", dialect=SparkDialect(), json_variables={"u": "uint"}
+    ) == "MOD(CAST(get_json_object(u, '$.k') AS DECIMAL(20, 0)), 10) = 5"
 
 
 def test_json_uint_unsigned_in_modulo_and_timestamp() -> None:

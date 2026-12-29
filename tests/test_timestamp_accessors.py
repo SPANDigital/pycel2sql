@@ -83,7 +83,8 @@ DIALECTS = {
     ),
     "spark": (
         SparkDialect(),
-        "ts AT TIME ZONE {tz}",
+        # Spark has no AT TIME ZONE (SPEC.md, "Timestamp accessors").
+        "from_utc_timestamp(ts, {tz})",
         {
             **_EXTRACT,
             "getDayOfWeek": "(dayofweek({0}) - 1)",
@@ -155,10 +156,10 @@ def test_spark_seconds_are_whole() -> None:
     is the whole second."""
     assert convert("ts.getSeconds()", dialect=SparkDialect()) == "second(ts)"
     assert convert('ts.getSeconds("Asia/Tokyo")', dialect=SparkDialect()) == (
-        "second(ts AT TIME ZONE 'Asia/Tokyo')"
+        "second(from_utc_timestamp(ts, 'Asia/Tokyo'))"
     )
     result = convert_parameterized('ts.getSeconds("Asia/Tokyo") == 7', dialect=SparkDialect())
-    assert result.sql == "second(ts AT TIME ZONE ?) = ?"
+    assert result.sql == "second(from_utc_timestamp(ts, ?)) = ?"
     assert result.parameters == ["Asia/Tokyo", 7]
 
 

@@ -39,7 +39,7 @@ class TestSplitLimitSubscript:
                 "bigquery",
                 "(CASE WHEN pattern IS NOT NULL THEN [pattern] END)[OFFSET(0)] = pattern",
             ),
-            ("spark", "(CASE WHEN pattern IS NOT NULL THEN array(pattern) END)[0] = pattern"),
+            ("spark", "get(CASE WHEN pattern IS NOT NULL THEN array(pattern) END, 0) = pattern"),
         ],
     )
     def test_limit_one(self, dialect, expected):
@@ -47,12 +47,12 @@ class TestSplitLimitSubscript:
 
     def test_spark_limit_two_is_a_call(self):
         cel = 'name.split(" ", 2)[1] == "x"'
-        assert _convert("spark", "default", cel) == "split(name, ' ', 2)[1] = 'x'"
+        assert _convert("spark", "default", cel) == "get(split(name, ' ', 2), 1) = 'x'"
 
     def test_spark_parameterized_binds_the_delimiter_once(self):
         # The limit decides the form and is never a parameter.
         sql, params = _convert_parameterized("spark", "default", 'name.split(" ", 2)[1] == "x"')
-        assert sql == "split(name, ?, 2)[1] = ?"
+        assert sql == "get(split(name, ?, 2), 1) = ?"
         assert params == [" ", "x"]
 
 

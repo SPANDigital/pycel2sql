@@ -349,6 +349,36 @@ class Dialect(ABC):
         self.write_type_name(w, cel_type_name)
         w.write(")")
 
+    def json_uint_type(self) -> str | None:
+        """The exact SQL type a JSON uint, a value of a ``map<string,uint>``
+        variable up to 2^64 - 1, is cast to wherever it is (conformance
+        SPEC.md, "JSON uints"), or None where there is none and a JSON uint
+        fails with ``unsupported-dialect-feature``. Default: the type of
+        ``uint`` (MySQL ``UNSIGNED``, DuckDB ``UBIGINT``)."""
+        return self.TYPE_MAP.get("uint", "UINT")
+
+    def write_json_uint(self, w: StringIO, write_access: WriteFunc) -> None:
+        """A JSON uint read as text by ``write_access``, cast to
+        ``json_uint_type()``: ``CAST(x->>'$.k' AS UNSIGNED)``."""
+        type_name = self.json_uint_type()
+        if type_name is None:
+            raise UnsupportedDialectFeatureError(
+                "a JSON uint is not supported",
+                f"{type(self).__name__} has no exact type for a uint above 2^63 - 1",
+            )
+        w.write("CAST(")
+        write_access()
+        w.write(f" AS {type_name})")
+
+    def uint_division_operator(self) -> str | None:
+        """``int_division_operator`` where an operand is a JSON uint
+        (``write_json_uint``). Default: the same."""
+        return self.int_division_operator()
+
+    def write_uint_literal(self, w: StringIO, value: int) -> None:
+        """A uint literal: its digits."""
+        w.write(str(value))
+
     def json_int_is_one_term(self) -> bool:
         """True if ``write_json_int`` is one term, which takes no parentheses
         of its own as an operand of ``*`` or ``/`` (a cast). False where it is
@@ -356,13 +386,6 @@ class Dialect(ABC):
         return True
 
     # --- Integer division ---
-
-    def modulo_is_integer(self) -> bool:
-        """True if CEL's ``%`` of two ints (``modulo_operator``) gives an
-        integer. False on SQLite, whose ``MOD()`` returns REAL: there a ``%``
-        in an operand of integer ``/`` is cast to the integer type, so that
-        the division truncates (``MOD(7, 4) / 2`` would be 1.5)."""
-        return True
 
     def accessor_is_integer(self) -> bool:
         """True if the SQL of every timestamp and duration accessor
@@ -383,7 +406,8 @@ class Dialect(ABC):
     def modulo_operator(self) -> str | None:
         """The infix operator of CEL's ``%``, with the sign of the dividend.
         None for ``MOD(a, b)`` (the default); ``%`` on OpenSearch, whose
-        ``MOD()`` has the sign of the divisor."""
+        ``MOD()`` has the sign of the divisor, and on SQLite, whose ``MOD()``
+        is a REAL and wrong above 2^53."""
         return None
 
     def write_type_name(self, w: StringIO, cel_type_name: str) -> None:
@@ -502,6 +526,12 @@ class Dialect(ABC):
         self, w: StringIO, write_array: WriteFunc, index: int
     ) -> None: ...
 
+    def subscript_is_call(self) -> bool:
+        """Whether a list index is a function call whose list is an argument
+        (Spark's ``get(L, i)``), so that the list needs no parentheses of its
+        own. Default: False."""
+        return False
+
     def subscript_needs_parentheses(self) -> bool:
         """Whether a subscripted list must be parenthesized unless it is a column.
 
@@ -541,6 +571,19 @@ class Dialect(ABC):
                 self.write_json_field_access(w, prev, k, False)
             base = step
         self.write_json_field_access(w, base, keys[-1], True)
+
+    def write_json_list_index(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], index: int
+    ) -> None:
+        """Element ``index`` of the list at ``keys`` (at least one) inside the
+        JSON value ``write_base``, as text: the index is a step of the path
+        (conformance SPEC.md, "JSON lists"). Default: ``->`` for each key and
+        ``->>`` for the index, ``doc->'labels'->>0`` (PostgreSQL)."""
+        write_base()
+        for key in keys:
+            escaped = key.replace("'", "''")
+            w.write(f"->'{escaped}'")
+        w.write(f"->>{index}")
 
     def write_json_path_as_json(
         self, w: StringIO, write_base: WriteFunc, keys: list[str]
@@ -658,12 +701,29 @@ class Dialect(ABC):
         Default: ``write_split_length``, the bare array length."""
         self.write_split_length(w, write_list)
 
+    def supports_lists_of_lists(self) -> bool:
+        """Whether a list may hold lists. False on BigQuery, which has no
+        array of arrays: a list of lists fails there with
+        ``unsupported-dialect-feature`` (conformance SPEC.md, "Lists of
+        lists"). Default: True."""
+        return True
+
     def write_nested_list_length(self, w: StringIO, write_list: WriteFunc) -> None:
         """``size()`` of a list of lists, along its first dimension, NULL for
         a NULL list (as ``write_list_column_length``). Default:
         ``write_list_column_length``, which counts the first dimension on
         every dialect but PostgreSQL."""
         self.write_list_column_length(w, write_list)
+
+    def json_column_membership_needs_guard(self) -> bool:
+        """Whether membership in a repeated JSON column away from the top is
+        guarded ``CASE WHEN col IS NOT NULL THEN ... END``, because the form
+        is false, not NULL, for a NULL column (PostgreSQL's
+        ``= ANY(ARRAY(SELECT jsonb_array_elements_text(NULL)))``, BigQuery's
+        ``IN UNNEST(JSON_VALUE_ARRAY(NULL))``; conformance SPEC.md, "NULL list
+        columns"). Default: True. Not where
+        ``json_array_membership_is_null_safe`` holds."""
+        return True
 
     def json_array_membership_is_null_safe(self) -> bool:
         """Whether membership in a list held in JSON is NULL when the list,
@@ -818,6 +878,37 @@ class Dialect(ABC):
         BigQuery uses the ``TIMESTAMP + INTERVAL`` operator; MySQL, which has
         no interval value, refuses it."""
         self.write_temporal_arithmetic(w, op, "timestamp", write_value, write_case)
+
+    # Each unit of a duration accessor in seconds, as EXTRACT(EPOCH ...) is.
+    _DURATION_SECONDS = {"HOUR": "/ 3600", "MINUTE": "/ 60", "SECOND": "", "MILLISECOND": "* 1000"}
+    # Each unit of a duration accessor in microseconds.
+    _DURATION_MICROS = {
+        "HOUR": 3600000000,
+        "MINUTE": 60000000,
+        "SECOND": 1000000,
+        "MILLISECOND": 1000,
+    }
+
+    def write_duration_total(
+        self, w: StringIO, unit: str, write_duration: WriteFunc, *, compound: bool
+    ) -> None:
+        """A duration accessor: the whole number of ``unit`` (``HOUR``,
+        ``MINUTE``, ``SECOND``, ``MILLISECOND``) in the duration, truncated
+        toward zero (conformance SPEC.md, "Duration accessors"). ``compound``
+        says the duration is an operator expression (``updated_at -
+        created_at``), to be parenthesized where it is an operand. Default
+        (PostgreSQL, DuckDB): ``TRUNC(EXTRACT(EPOCH FROM d) / 60)``. Where
+        a duration is no value (``supports_duration_values()`` is False) it
+        fails."""
+        if not self.supports_duration_values():
+            raise UnsupportedDialectFeatureError(
+                "a duration accessor is not supported",
+                f"{type(self).__name__} has no interval value to read a duration's length from",
+            )
+        w.write("TRUNC(EXTRACT(EPOCH FROM ")
+        write_duration()
+        scale = self._DURATION_SECONDS[unit]
+        w.write(f") {scale})" if scale else "))")
 
     def supports_duration_values(self) -> bool:
         """Whether a duration outside timestamp arithmetic (either side of
@@ -1144,6 +1235,28 @@ class Dialect(ABC):
         ``UnsupportedDialectFeatureError`` (conformance SPEC.md, "Durations
         finer than a dialect keeps"). Default: a microsecond."""
         return 1_000
+
+    def list_concat_needs_null_guard(self) -> bool:
+        """Whether a list concatenation takes a NULL list as an empty one
+        (PostgreSQL's ``||``), and so is ``CASE WHEN T(a) AND T(b) THEN a ||
+        b END`` (conformance SPEC.md, "NULL lists in a concatenation").
+        Default: False; the other dialects' concatenations are NULL for a
+        NULL operand."""
+        return False
+
+    def guards_list_concat_operands_in_place(self) -> bool:
+        """Whether a ``map()`` or ``filter()`` operand of a list
+        concatenation (or such a branch of a conditional operand) is guarded
+        in place, ``CASE WHEN T(r) THEN <result> END``: its subquery over a
+        NULL list is an empty list, which the concatenation does not make
+        NULL (MySQL, DuckDB). Default: False."""
+        return False
+
+    def list_concat_is_call(self) -> bool:
+        """Whether ``write_list_concat`` is a function call, whose operands
+        are arguments and take no parentheses of their own (MySQL's
+        ``JSON_MERGE_PRESERVE``). Default: False (an infix ``||``)."""
+        return False
 
     def write_empty_list_result(
         self, w: StringIO, write_result: WriteFunc
