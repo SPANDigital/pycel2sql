@@ -228,6 +228,12 @@ class Dialect(ABC):
         ``JSON_OVERLAPS(JSON_ARRAY(x), ...)``. Default: False."""
         return False
 
+    def supports_membership_in_conditional_list(self) -> bool:
+        """Whether ``x in (c ? l1 : l2)`` has a form. False for OpenSearch,
+        where a ``CASE`` runs as a script that reads only the first value of
+        a list field (conformance SPEC.md, "Limits"). Default: True."""
+        return True
+
     def write_constant_condition(self, w: StringIO, value: bool) -> None:
         """A condition that is constant: a boolean literal that is the whole
         condition or an operand of ``AND``/``OR``/``NOT`` (or a ``CASE WHEN``
@@ -526,6 +532,28 @@ class Dialect(ABC):
         self, w: StringIO, write_array: WriteFunc, index: int
     ) -> None: ...
 
+    def write_text_list_index_const(
+        self, w: StringIO, write_array: WriteFunc, index: int, *, column: bool
+    ) -> None:
+        """An element of a list of strings at an integer literal ``index``,
+        read as text. ``column`` says the list is a column. Default: as any
+        element (``write_list_index_const``)."""
+        self.write_list_index_const(w, write_array, index)
+
+    def write_text_list_index(
+        self, w: StringIO, write_array: WriteFunc, write_index: WriteFunc
+    ) -> None:
+        """An element of a list of strings at a computed index, read as text.
+        Default: as any element (``write_list_index``)."""
+        self.write_list_index(w, write_array, write_index)
+
+    def write_empty_list_branch(self, w: StringIO) -> bool:
+        """Write an empty list literal that is a branch of a conditional whose
+        other branch is a list, and return True; or return False to write it
+        as any list literal (the default, typed by the other branches on
+        MySQL, DuckDB, BigQuery and Spark)."""
+        return False
+
     def subscript_is_call(self) -> bool:
         """Whether a list index is a function call whose list is an argument
         (Spark's ``get(L, i)``), so that the list needs no parentheses of its
@@ -694,6 +722,13 @@ class Dialect(ABC):
         false, not NULL, for a NULL list (SQLite's ``json_each(NULL)``,
         DuckDB's ``= ANY(NULL)``). Default: False."""
         return False
+
+    def concat_membership_needs_guard(self) -> bool:
+        """Whether membership in a concatenation of lists away from the top is
+        guarded with the NULL test of its lists, because the form is false,
+        not NULL, for a NULL list (conformance SPEC.md, "NULL lists in a
+        concatenation"). Default: as for a list column."""
+        return self.list_column_membership_needs_guard()
 
     def write_list_column_length(self, w: StringIO, write_list: WriteFunc) -> None:
         """``size()`` of a native list column, NULL for a NULL list, with no
@@ -897,7 +932,7 @@ class Dialect(ABC):
         toward zero (conformance SPEC.md, "Duration accessors"). ``compound``
         says the duration is an operator expression (``updated_at -
         created_at``), to be parenthesized where it is an operand. Default
-        (PostgreSQL, DuckDB): ``TRUNC(EXTRACT(EPOCH FROM d) / 60)``. Where
+        (PostgreSQL): ``TRUNC(EXTRACT(EPOCH FROM d) / 60)``. Where
         a duration is no value (``supports_duration_values()`` is False) it
         fails."""
         if not self.supports_duration_values():
@@ -912,10 +947,9 @@ class Dialect(ABC):
 
     def duration_total_is_integer(self) -> bool:
         """True if ``write_duration_total`` has an integer type. False for the
-        default ``TRUNC(EXTRACT(EPOCH FROM d))``, a ``numeric`` on PostgreSQL
-        and a ``DOUBLE`` on DuckDB, whose ``//`` divides a ``DOUBLE``
-        exactly (``30.0 // 4`` is 7.5): as an operand of integer ``/`` or
-        ``%`` the total is cast to the integer type."""
+        default ``TRUNC(EXTRACT(EPOCH FROM d))``, a ``numeric`` on
+        PostgreSQL: as an operand of integer ``/`` or ``%`` the total is cast
+        to the integer type."""
         return False
 
     def supports_duration_values(self) -> bool:

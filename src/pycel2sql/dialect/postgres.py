@@ -186,6 +186,12 @@ class PostgresDialect(Dialect):
         # ARRAY[1, 2][1] and f(x)[1] are syntax errors; (ARRAY[1, 2])[1] is not.
         return True
 
+    def write_empty_list_branch(self, w: StringIO) -> bool:
+        # ARRAY[] has no type ("cannot determine type of empty array"); the
+        # untyped literal '{}' takes the array type of the other branches.
+        w.write("'{}'")
+        return True
+
     def write_empty_typed_array(self, w: StringIO, type_name: str) -> None:
         w.write(f"ARRAY[]::{type_name}[]")
 

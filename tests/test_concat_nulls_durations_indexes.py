@@ -116,7 +116,7 @@ def test_bigquery_has_no_list_of_lists(cel: str) -> None:
     ("dialect", "want"),
     [
         (PostgresDialect(), "TRUNC(EXTRACT(EPOCH FROM INTERVAL '90 MINUTE') / 60) = 90"),
-        (DuckDBDialect(), "TRUNC(EXTRACT(EPOCH FROM INTERVAL 90 MINUTE) / 60) = 90"),
+        (DuckDBDialect(), "epoch_us(INTERVAL 90 MINUTE) // 60000000 = 90"),
         (
             BigQueryDialect(),
             "DIV(UNIX_MICROS(TIMESTAMP_MICROS(0) + INTERVAL 90 MINUTE), 60000000) = 90",
@@ -212,8 +212,8 @@ def test_spark_filter_with_failure_test_is_guarded() -> None:
     test = "CASE WHEN get_json_object(page, '$.title') IS NOT NULL THEN NOT (x <=> " \
         "get_json_object(page, '$.title')) END"
     assert sql == (
-        f"array_size(CASE WHEN forall(a, x -> ({test}) IS NOT NULL) THEN filter(a, x -> {test})"
-        " END) = 0"
+        f"array_size(aggregate(a, CAST(array() AS ARRAY<STRING>), (__result__, x) -> CASE {test}"
+        " WHEN TRUE THEN concat(__result__, array(x)) WHEN FALSE THEN __result__ END)) = 0"
     )
 
 
@@ -222,10 +222,11 @@ def test_spark_filter_guard_binds_parameters_in_order() -> None:
         'size(a.filter(x, x != b[0] + "!")) == 0', dialect=SparkDialect(), schemas=_SCHEMAS
     )
     assert result.sql.startswith(
-        "array_size(CASE WHEN forall(a, x -> (CASE WHEN concat(get(b, 0), ?) IS NOT NULL"
+        "array_size(aggregate(a, CAST(array() AS ARRAY<STRING>), (__result__, x) ->"
+        " CASE CASE WHEN concat(get(b, 0), ?) IS NOT NULL"
     )
-    # The test and the comparison, in forall() and again in filter().
-    assert result.parameters == ["!", "!", "!", "!", 0]
+    # The test and the comparison, each written once.
+    assert result.parameters == ["!", "!", 0]
 
 
 def test_spark_filter_without_failure_test_is_unchanged() -> None:

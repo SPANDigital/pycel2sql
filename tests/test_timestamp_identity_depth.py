@@ -141,10 +141,13 @@ class TestSQLiteJulianDayOperand:
             with pytest.raises(MaxDepthExceededError):
                 convert(f"{nested} == updated_at", dialect=dialect(), schemas=_SCHEMAS,
                         max_depth=10)
-        # The default limit refuses it on SQLite as on PostgreSQL.
+        # The default limit (100) refuses 120 on SQLite as on PostgreSQL.
+        deep = "created_at"
+        for _ in range(120):
+            deep = f"timestamp({deep})"
         for dialect in (SQLiteDialect, PostgresDialect):
             with pytest.raises(MaxDepthExceededError):
-                convert(f"{nested} == updated_at", dialect=dialect(), schemas=_SCHEMAS)
+                convert(f"{deep} == updated_at", dialect=dialect(), schemas=_SCHEMAS)
 
 
 class TestSQLiteArithmeticOutsideAComparison:

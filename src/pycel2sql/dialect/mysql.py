@@ -298,6 +298,27 @@ class MySQLDialect(Dialect):
         write_array()
         w.write(f", '$[{index}]')")
 
+    def write_text_list_index_const(
+        self, w: StringIO, write_array: WriteFunc, index: int, *, column: bool
+    ) -> None:
+        # JSON_EXTRACT of a string element keeps its quotes: CONCAT gives
+        # "a"Alice (conformance SPEC.md, "Indexes into lists of strings on
+        # MySQL").
+        if column:
+            write_array()
+            w.write(f"->>'$[{index}]'")
+            return
+        w.write("JSON_UNQUOTE(")
+        self.write_list_index_const(w, write_array, index)
+        w.write(")")
+
+    def write_text_list_index(
+        self, w: StringIO, write_array: WriteFunc, write_index: WriteFunc
+    ) -> None:
+        w.write("JSON_UNQUOTE(")
+        self.write_list_index(w, write_array, write_index)
+        w.write(")")
+
     def write_empty_typed_array(self, w: StringIO, type_name: str) -> None:
         w.write("JSON_ARRAY()")
 

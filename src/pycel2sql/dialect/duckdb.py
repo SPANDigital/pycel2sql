@@ -106,6 +106,20 @@ class DuckDBDialect(Dialect):
         write_expr()
         w.write("::DOUBLE")
 
+    def duration_total_is_integer(self) -> bool:
+        return True
+
+    def write_duration_total(
+        self, w: StringIO, unit: str, write_duration: WriteFunc, *, compound: bool
+    ) -> None:
+        # epoch_us is the length of d in whole microseconds, a BIGINT, and //
+        # truncates it toward zero. EXTRACT(EPOCH ...) is a DOUBLE, which
+        # loses the last digit of 1001 ms (conformance SPEC.md, "Duration
+        # accessors").
+        w.write("epoch_us(")
+        write_duration()
+        w.write(f") // {self._DURATION_MICROS[unit]}")
+
     def write_epoch_extract(self, w: StringIO, write_expr: WriteFunc) -> None:
         w.write("EXTRACT(EPOCH FROM ")
         write_expr()

@@ -299,6 +299,11 @@ class BigQueryDialect(Dialect):
     # --- Timestamps ---
     # write_duration / write_interval: inherit the base `INTERVAL <n> <unit>` defaults.
 
+    def concat_membership_needs_guard(self) -> bool:
+        # x IN UNNEST(l || ['z']) is false for a NULL l: the concatenation of
+        # a NULL array is NULL.
+        return True
+
     def duration_total_is_integer(self) -> bool:
         return True
 

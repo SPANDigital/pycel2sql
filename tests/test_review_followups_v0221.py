@@ -40,37 +40,42 @@ def _sql(cel: str, dialect) -> str:
 
 # ---- Duration totals in integer / and % ----
 
-_DUCK_30S = "TRUNC(EXTRACT(EPOCH FROM INTERVAL 30 SECOND))"
+_DUCK_30S = "epoch_us(INTERVAL 30 SECOND) // 1000000"
 _PG_30S = "TRUNC(EXTRACT(EPOCH FROM INTERVAL '30 SECOND'))"
 
 
 @pytest.mark.parametrize(
     ("cel", "want"),
     [
-        # TRUNC(...) is a DOUBLE: its // gives 7.5.
+        # epoch_us(d) // N is a BIGINT already (conformance v0.23.0): no
+        # cast, and the division is parenthesized as an operand.
         (
             'duration("30s").getSeconds() / 4 == 7',
-            f"CAST({_DUCK_30S} AS BIGINT) // 4 = 7",
+            f"({_DUCK_30S}) // 4 = 7",
         ),
         (
             'duration("30s").getSeconds() % 4 == 2',
-            f"MOD(CAST({_DUCK_30S} AS BIGINT), 4) = 2",
+            f"MOD({_DUCK_30S}, 4) = 2",
         ),
         (
             'duration("90m").getMinutes() / 4 == 22',
-            "CAST(TRUNC(EXTRACT(EPOCH FROM INTERVAL 90 MINUTE) / 60) AS BIGINT) // 4 = 22",
+            "(epoch_us(INTERVAL 90 MINUTE) // 60000000) // 4 = 22",
         ),
         (
             "(updated_at - created_at).getSeconds() / 4 == 18",
-            "CAST(TRUNC(EXTRACT(EPOCH FROM updated_at - created_at)) AS BIGINT) // 4 = 18",
+            "(epoch_us(updated_at - created_at) // 1000000) // 4 = 18",
         ),
         (
             '(duration("30s").getSeconds() % 4) / 2 == 1',
-            f"(MOD(CAST({_DUCK_30S} AS BIGINT), 4)) // 2 = 1",
+            f"(MOD({_DUCK_30S}, 4)) // 2 = 1",
         ),
-        # Outside integer division the total is not cast.
         ('duration("30s").getSeconds() == 30', f"{_DUCK_30S} = 30"),
-        ('duration("30s").getSeconds() * 2 == 60', f"{_DUCK_30S} * 2 = 60"),
+        ('duration("30s").getSeconds() * 2 == 60', f"({_DUCK_30S}) * 2 = 60"),
+        # 1001 ms is exact: EXTRACT(EPOCH ...) was a DOUBLE and gave 1000.
+        (
+            'duration("1001ms").getMilliseconds() == 1001',
+            "epoch_us(INTERVAL 1001 MILLISECOND) // 1000 = 1001",
+        ),
         # A timestamp accessor is a BIGINT on DuckDB already.
         ("created_at.getSeconds() / 4 == 1", "EXTRACT(SECOND FROM created_at) // 4 = 1"),
     ],
@@ -120,7 +125,7 @@ def test_duration_total_cast_parameterized() -> None:
         dialect=DuckDBDialect(),
         schemas=_SCHEMAS,
     )
-    assert result.sql == f"CAST({_DUCK_30S} AS BIGINT) // $1 = $2"
+    assert result.sql == f"({_DUCK_30S}) // $1 = $2"
     assert result.parameters == [4, 7]
 
 
@@ -128,10 +133,19 @@ def test_duration_total_cast_parameterized() -> None:
 
 _TITLE = "get_json_object(page, '$.title')"
 _NE_TITLE = f"CASE WHEN {_TITLE} IS NOT NULL THEN NOT (x <=> {_TITLE}) END"
-_INNER = (
-    f"CASE WHEN forall(string_list, x -> ({_NE_TITLE}) IS NOT NULL)"
-    f" THEN filter(string_list, x -> {_NE_TITLE}) END"
-)
+_EMPTY = "CAST(array() AS ARRAY<STRING>)"
+
+
+def _agg(lst: str, var: str, pred: str) -> str:
+    """The single-pass filter() of conformance v0.23.0."""
+    return (
+        f"aggregate({lst}, {_EMPTY}, (__result__, {var}) -> CASE {pred}"
+        f" WHEN TRUE THEN concat(__result__, array({var})) WHEN FALSE THEN __result__ END)"
+    )
+
+
+_NE_Y = f"CASE WHEN {_TITLE} IS NOT NULL THEN NOT (y <=> {_TITLE}) END"
+_INNER = _agg("string_list", "x", _NE_TITLE)
 
 
 def test_spark_filter_chain_guards_only_the_failing_predicate() -> None:
@@ -144,24 +158,31 @@ def test_spark_filter_chain_guards_only_the_failing_predicate() -> None:
 
 
 def test_spark_filter_chain_guards_the_outer_predicate() -> None:
-    ne_y = f"CASE WHEN {_TITLE} IS NOT NULL THEN NOT (y <=> {_TITLE}) END"
     assert (
         _sql("string_list.filter(x, true).filter(y, y != page.title).size() == 0", SparkDialect())
-        == f"array_size(CASE WHEN forall(filter(string_list, x -> TRUE), y -> ({ne_y}) IS NOT"
-        f" NULL) THEN filter(filter(string_list, x -> TRUE), y -> {ne_y}) END) = 0"
+        == f"array_size({_agg('filter(string_list, x -> TRUE)', 'y', _NE_Y)}) = 0"
     )
 
 
 def test_spark_filter_chain_guards_both_predicates() -> None:
-    ne_y = f"CASE WHEN {_TITLE} IS NOT NULL THEN NOT (y <=> {_TITLE}) END"
+    # Each list and predicate is written once: the SQL grows linearly.
     assert (
         _sql(
             "string_list.filter(x, x != page.title).filter(y, y != page.title).size() == 0",
             SparkDialect(),
         )
-        == f"array_size(CASE WHEN forall({_INNER}, y -> ({ne_y}) IS NOT NULL)"
-        f" THEN filter({_INNER}, y -> {ne_y}) END) = 0"
+        == f"array_size({_agg(_INNER, 'y', _NE_Y)}) = 0"
     )
+
+
+def test_spark_filter_chain_grows_linearly() -> None:
+    # Three filters chained: the comprehension depth limit.
+    lengths = []
+    for n in range(1, 4):
+        cel = "string_list" + ".filter(x, x != page.title)" * n + ".size() == 0"
+        lengths.append(len(_sql(cel, SparkDialect())))
+    steps = [b - a for a, b in zip(lengths, lengths[1:])]
+    assert len(set(steps)) == 1, lengths
 
 
 def test_spark_filter_chain_parameterized() -> None:
@@ -171,8 +192,7 @@ def test_spark_filter_chain_parameterized() -> None:
         schemas=_SCHEMAS,
         json_variables=_JSON,
     )
-    assert "forall(filter(" not in result.sql
-    assert result.sql.count("forall(") == 1
+    assert result.sql.count("aggregate(") == 1
     assert result.parameters == ["a", 0]
 
 

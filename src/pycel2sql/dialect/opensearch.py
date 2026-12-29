@@ -128,6 +128,12 @@ class OpenSearchDialect(Dialect):
 
     TYPE_MAP = _TYPE_MAP
 
+    def supports_membership_in_conditional_list(self) -> bool:
+        # A CASE runs as a script, which reads only the first value of a list
+        # field: 'b' IN (CASE ... string_list ...) selects nothing where the
+        # list is [a, b] (3.5.0).
+        return False
+
     # --- Literals ---
 
     def write_string_literal(self, w: StringIO, value: str) -> None:

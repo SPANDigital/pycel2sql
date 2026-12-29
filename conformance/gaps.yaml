@@ -60,82 +60,6 @@
 # This file belongs to this repository. scripts/sync-conformance.sh never
 # touches it.
 
-- id: arrays/list_var_index
-  dialects: [mysql]
-  reason: >-
-    Text only: MySQL JSON_EXTRACT(l, '$[0]') = 'a' selects the right rows; the suite pins string_list->>'$[0]'.
-- id: arrays/list_index_concat_column
-  dialects: [mysql]
-  reason: >-
-    Real defect: MySQL JSON_EXTRACT of a string element keeps its quotes, so CONCAT gives "a"Alice.
-- id: arrays/list_index_computed_concat_column
-  dialects: [mysql]
-  reason: >-
-    Real defect: MySQL JSON_EXTRACT of a string element keeps its quotes in CONCAT.
-- id: arrays/list_of_lists_index_concat_column
-  dialects: [postgresql, mysql, sqlite, duckdb, spark]
-  reason: >-
-    Real defect: an index of an index is not typed as a string, so + is written as numeric addition; on PostgreSQL ((ARRAY[ARRAY[...]])[1])[1] is NULL.
-- id: arrays/size_concatenation_nested_conditional
-  dialects: [postgresql, mysql, duckdb, bigquery, spark]
-  reason: >-
-    Text only: the inner conditional is parenthesized.
-- id: arrays/size_concatenation_nested_conditional_empty_branch
-  dialects: [postgresql, mysql, duckdb, bigquery, spark]
-  reason: >-
-    PostgreSQL: real defect, ARRAY[] has no type (the suite pins '{}'); other dialects: text only, the inner conditional is parenthesized.
-- id: arrays/concatenation_nested_conditional_membership_negated
-  dialects: [postgresql, mysql, duckdb, bigquery, spark]
-  reason: >-
-    BigQuery: real defect, membership is not guarded, so IN UNNEST of a NULL list is false under NOT; other dialects: text only, the inner conditional is parenthesized.
-- id: comprehensions/filter_not_equals_missing_key
-  dialects: [spark]
-  reason: >-
-    Text only: Spark filter() guard is forall(...) THEN filter(...), which repeats the list and predicate; the suite pins the single-pass aggregate().
-- id: comprehensions/map_index_concat_column
-  dialects: [mysql]
-  reason: >-
-    Real defect: MySQL JSON_EXTRACT of a string element keeps its quotes in CONCAT.
-- id: comprehensions/filter_index_concat_column
-  dialects: [mysql]
-  reason: >-
-    Real defect: MySQL JSON_EXTRACT of a string element keeps its quotes in CONCAT.
-- id: comprehensions/filter_nested_not_equals_missing_key
-  dialects: [spark]
-  reason: >-
-    Text only: Spark filter() guard doubles at each level; the suite pins the single-pass aggregate().
-- id: durations/duration_getMinutes_total
-  dialects: [duckdb]
-  reason: >-
-    Text only: DuckDB TRUNC(EXTRACT(EPOCH ...)) is a DOUBLE; the suite pins epoch_us(d) // N.
-- id: durations/duration_getSeconds_total
-  dialects: [duckdb]
-  reason: >-
-    Text only: DuckDB TRUNC(EXTRACT(EPOCH ...)); the suite pins epoch_us(d) // N.
-- id: durations/duration_getMilliseconds_total
-  dialects: [duckdb]
-  reason: >-
-    Text only: DuckDB TRUNC(EXTRACT(EPOCH ...)); the suite pins epoch_us(d) // N.
-- id: durations/timestamp_difference_getHours
-  dialects: [duckdb]
-  reason: >-
-    Text only: DuckDB TRUNC(EXTRACT(EPOCH ...)); the suite pins epoch_us(d) // N.
-- id: durations/duration_getSeconds_exact
-  dialects: [duckdb]
-  reason: >-
-    Text only: DuckDB TRUNC(EXTRACT(EPOCH ...)) gives 1 here; the suite pins epoch_us(d) // N.
-- id: durations/duration_getMilliseconds_exact
-  dialects: [duckdb]
-  reason: >-
-    Real defect: DuckDB EXTRACT(EPOCH ...) is a DOUBLE, so 1001ms gives 1000.
-- id: durations/duration_getSeconds_divided
-  dialects: [duckdb]
-  reason: >-
-    Text only: DuckDB CAST(TRUNC(EXTRACT(EPOCH ...)) AS BIGINT) // 4; the suite pins (epoch_us(d) // N) // 4.
-- id: durations/duration_getMinutes_plus_column
-  dialects: [duckdb]
-  reason: >-
-    Text only: DuckDB TRUNC(EXTRACT(EPOCH ...)) + age; the suite pins (epoch_us(d) // N) + age.
 - id: json/json_dyn_variable_list_index_equals_number
   dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
   reason: >-
@@ -177,7 +101,7 @@
   reason: >-
     Text only: DuckDB: the CAST operand of || is not parenthesized.
 - id: json/json_list_concatenation_membership_negated
-  dialects: [duckdb, bigquery]
+  dialects: [duckdb]
   reason: >-
     BigQuery: real defect, membership in the concatenation is not guarded below NOT; DuckDB: text only, parentheses.
 - id: json/json_int_list_concatenation_size
@@ -205,39 +129,14 @@
   reason: >-
     Real defect: the inner list doc.labels is read from the shadowing loop variable, not the JSON variable doc.
 - id: json/json_dyn_variable_filter_index_concat_column
-  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  dialects: [postgresql, mysql, duckdb, bigquery, spark]
   reason: >-
     Real defect: a dyn JSON variable is read as a native array, and the element is added with + where it is a string.
 - id: json/json_dyn_variable_map_index_concat_column
-  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  dialects: [postgresql, mysql, duckdb, bigquery, spark]
   reason: >-
     Real defect: a dyn JSON variable is read as a native array, and the element is added with + where it is a string.
 - id: json/json_uint_difference_divided
   dialects: [postgresql, spark]
   reason: >-
     PostgreSQL: real defect, (numeric - 1) / 2 is a numeric division with a fraction; Spark: real defect, converts where the suite expects unsupported-dialect-feature.
-- id: json/json_array_objects_filter_size
-  dialects: [spark]
-  reason: >-
-    Text only: Spark filter() guard; the suite pins the single-pass aggregate().
-- id: limits/nested_arithmetic_converts
-  reason: >-
-    Real defect: Python's recursion limit is reached before the depth limit (RecursionError).
-- id: limits/nested_conditionals_converts
-  reason: >-
-    Real defect: 40 nested conditionals exceed the depth limit of 100 (depth counted per visit, not per nesting).
-- id: limits/nested_list_conditionals_converts
-  reason: >-
-    Real defect: 40 nested list conditionals exceed the depth limit; OpenSearch must refuse membership in a conditional of lists.
-- id: limits/nested_arithmetic_over_limit
-  reason: >-
-    Real defect: RecursionError instead of limit-exceeded.
-- id: limits/nested_parentheses_converts
-  reason: >-
-    Real defect: 40 pairs of parentheses exceed the depth limit.
-- id: limits/output_length_exceeded
-  reason: >-
-    Real defect: the output length is checked only on entry to each visit, so a final 70,000-character literal gets through.
-- id: strings/concat_nested_conditional
-  reason: >-
-    Text only: the inner conditional is parenthesized.
