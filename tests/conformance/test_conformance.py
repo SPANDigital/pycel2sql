@@ -120,6 +120,7 @@ def test_bare_map_variable_needs_json_variables() -> None:
         "ranks": "dyn",
         "nums_doc": "list<int>",
         "reals_doc": "list<double>",
+        "slots": "dyn",
     }
     assert convert('page.title == "x"', **options) == "page->>'title' = 'x'"
     schema_only = {"schemas": options["schemas"]}
@@ -135,9 +136,9 @@ def test_map_of_lists_is_one_json_column() -> None:
 
 
 def test_environment_options() -> None:
-    assert set(cs.build_options(SUITE, "sql-datetime")) == {"schemas", "json_variables"}
+    assert set(cs.build_options(SUITE, "sql-datetime")) == {"schemas", "json_variables", "variables"}
     product = cs.build_options(SUITE, "product")
-    assert set(product) == {"schemas"} and set(product["schemas"]) == {"product"}
+    assert set(product) == {"schemas", "variables"} and set(product["schemas"]) == {"product"}
 
 
 # ---------------------------------------------------------------------------

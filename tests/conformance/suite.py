@@ -346,6 +346,11 @@ def build_options(suite: Suite, env_name: str) -> dict[str, Any]:
     )
     if json_variables:
         options["json_variables"] = json_variables
+    # Every variable the environment declares, used or not (SPEC.md, "JSON
+    # lists": on PostgreSQL a loop variable with the name of one names its
+    # column).
+    if env.variables:
+        options["variables"] = sorted(env.variables)
     if env.schemas:
         options["schemas"] = {
             table: Schema(

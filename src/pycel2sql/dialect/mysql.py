@@ -397,6 +397,15 @@ class MySQLDialect(Dialect):
         self.write_json_path_as_json(w, write_base, keys)
         w.write(") = 'NULL'")
 
+    def write_json_list_index_null_test(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], index: int, is_jsonb: bool
+    ) -> None:
+        # One path, as in write_json_list_index, with -> so it stays JSON.
+        path = "".join("." + key.replace("'", "''") for key in keys)
+        w.write("JSON_TYPE(")
+        write_base()
+        w.write(f"->'${path}[{index}]') = 'NULL'")
+
     def json_array_membership_is_null_safe(self) -> bool:
         # JSON_OVERLAPS and MEMBER OF are NULL for a NULL list or value.
         return True

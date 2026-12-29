@@ -7,7 +7,7 @@ try:
 except ModuleNotFoundError:  # editable install without VCS metadata
     __version__ = "0.0.0.dev0"
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -61,10 +61,19 @@ __all__ = [
 _parser = CELParser()
 
 
+# Brackets a source may nest before it is parsed, whatever max_depth is
+# below it: parentheses are no node of CEL's syntax tree and do not count
+# toward max_depth, but the parser recurses on them, so a source nested
+# deeper than this, or than max_depth if that is higher, is refused before it
+# is parsed (conformance SPEC.md, "Limits": only beyond 150 pairs).
+_BRACKET_CAP = 150
+
+
 def _parse(cel_expr: str, max_depth: int | None) -> Any:
     """Parse ``cel_expr``, first refusing a source whose brackets nest deeper
-    than ``max_depth`` (conformance SPEC.md, "Limits")."""
-    limit = DEFAULT_MAX_RECURSION_DEPTH if max_depth is None else max_depth
+    than 150 or ``max_depth``, whichever is higher (conformance SPEC.md,
+    "Limits"). The expression's own depth is checked after parsing."""
+    limit = max(DEFAULT_MAX_RECURSION_DEPTH if max_depth is None else max_depth, _BRACKET_CAP)
     depth = bracket_depth(cel_expr)
     if depth > limit:
         raise MaxDepthExceededError(
@@ -97,6 +106,7 @@ def convert(
     validate_schema: bool = False,
     json_variables: JsonVariables | None = None,
     column_aliases: dict[str, str] | None = None,
+    variables: Iterable[str] | None = None,
 ) -> str:
     """Convert a CEL expression to an inline SQL WHERE clause string.
 
@@ -119,6 +129,12 @@ def convert(
         column_aliases: Map CEL identifier names to SQL column names. When a
             CEL identifier matches a key, the alias is emitted (and validated
             against the dialect's identifier rules).
+        variables: The names of the variables the CEL environment declares,
+            used or not. On PostgreSQL an iteration variable over a JSON list
+            that has the name of one names its column too (``AS x(x)``).
+            Without it, the names the expression uses freely count, with the
+            JSON variables, the tables and columns of ``schemas`` and the
+            enclosing iteration variables.
 
     Returns:
         The SQL WHERE clause string.
@@ -139,6 +155,7 @@ def convert(
         validate_schema=validate_schema,
         json_variables=json_variables,
         column_aliases=column_aliases,
+        variables=variables,
     )
 
     converter = Converter(dialect, **kwargs)
@@ -156,6 +173,7 @@ def _build_kwargs(
     validate_schema: bool = False,
     json_variables: JsonVariables | None = None,
     column_aliases: dict[str, str] | None = None,
+    variables: Iterable[str] | None = None,
     param_start_index: int | None = None,
 ) -> dict[str, Any]:
     kwargs: dict[str, Any] = {}
@@ -175,6 +193,8 @@ def _build_kwargs(
         )
     if column_aliases is not None:
         kwargs["column_aliases"] = dict(column_aliases)
+    if variables is not None:
+        kwargs["variables"] = frozenset(variables)
     if param_start_index is not None:
         kwargs["param_start_index"] = max(1, param_start_index)
     return kwargs
@@ -190,6 +210,7 @@ def convert_parameterized(
     validate_schema: bool = False,
     json_variables: JsonVariables | None = None,
     column_aliases: dict[str, str] | None = None,
+    variables: Iterable[str] | None = None,
     param_start_index: int | None = None,
 ) -> Result:
     """Convert a CEL expression to a parameterized SQL WHERE clause.
@@ -212,6 +233,12 @@ def convert_parameterized(
         json_variables: CEL variable names that correspond to flat JSONB columns,
             or a mapping from name to the CEL type of the values (see ``convert``).
         column_aliases: Map CEL identifier names to SQL column names.
+        variables: The names of the variables the CEL environment declares,
+            used or not. On PostgreSQL an iteration variable over a JSON list
+            that has the name of one names its column too (``AS x(x)``).
+            Without it, the names the expression uses freely count, with the
+            JSON variables, the tables and columns of ``schemas`` and the
+            enclosing iteration variables.
         param_start_index: First placeholder index. Defaults to 1. Useful when
             embedding the generated fragment in a larger parameterized query.
             Values less than 1 are clamped to 1.
@@ -235,6 +262,7 @@ def convert_parameterized(
         validate_schema=validate_schema,
         json_variables=json_variables,
         column_aliases=column_aliases,
+        variables=variables,
         param_start_index=param_start_index,
     )
     kwargs["parameterize"] = True
@@ -265,6 +293,7 @@ def analyze(
     validate_schema: bool = False,
     json_variables: JsonVariables | None = None,
     column_aliases: dict[str, str] | None = None,
+    variables: Iterable[str] | None = None,
 ) -> AnalysisResult:
     """Analyze a CEL expression for SQL conversion and index recommendations.
 
@@ -279,6 +308,12 @@ def analyze(
         json_variables: CEL variable names that correspond to flat JSONB columns,
             or a mapping from name to the CEL type of the values (see ``convert``).
         column_aliases: Map CEL identifier names to SQL column names.
+        variables: The names of the variables the CEL environment declares,
+            used or not. On PostgreSQL an iteration variable over a JSON list
+            that has the name of one names its column too (``AS x(x)``).
+            Without it, the names the expression uses freely count, with the
+            JSON variables, the tables and columns of ``schemas`` and the
+            enclosing iteration variables.
 
     Returns:
         AnalysisResult with SQL and index recommendations.
@@ -302,6 +337,7 @@ def analyze(
         validate_schema=validate_schema,
         json_variables=json_variables,
         column_aliases=column_aliases,
+        variables=variables,
     )
 
     converter = Converter(dialect, **kwargs)
