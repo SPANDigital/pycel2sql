@@ -261,6 +261,52 @@ def test_accessor_with_a_zone_in_arithmetic(
     assert zoned_db.select(cel) == expected
 
 
+# Every accessor in an operand of integer /, alone and inside arithmetic, on
+# every engine. CEL's / truncates, so each case selects different rows where
+# the division does not: PostgreSQL's EXTRACT is numeric, and 2024 / 100 there
+# is 20.24 unless the accessor is cast to an integer. An accessor of more than
+# one term also needs parentheses: (m - 1) / 2, never m - 1 / 2.
+DIVISION_CASES = [
+    ("ts.getFullYear() / 100 == 20", {1, 2, 3, 4}),
+    ("(ts.getFullYear() - 2000) / 7 == 3", {1, 2, 3, 4}),  # 24 / 7, 23 / 7
+    ("ts.getFullYear() / 100 / 2 == 10", {1, 2, 3, 4}),
+    ("-ts.getFullYear() / 100 == -20", {1, 2, 3, 4}),
+    ("ts.getMonth() / 2 == 0", {3, 4}),  # February is 1, January 0
+    ("ts.getMonth() / 2 == 5", {2}),  # December is 11
+    ("(ts.getMonth() + 1) / 2 == 6", {2}),
+    ("ts.getDate() / 10 == 2", {3}),  # the 29th
+    ("100 / (ts.getDate() + 1) == 3", {2, 3}),  # 100 / 32, 100 / 30
+    ("ts.getDayOfMonth() / 10 == 3", {2}),  # the 31st is 30
+    ("ts.getDayOfWeek() / 2 == 2", {1, 3}),  # Friday 5, Thursday 4
+    ("ts.getDayOfYear() / 7 == 9", {1}),  # 67
+    ("ts.getDayOfYear() / 7 == 52", {2}),  # 364
+    ("ts.getHours() / 4 == 5", {2, 3}),  # 20, 23
+    ("ts.getMinutes() / 10 == 2", {1}),  # 25
+    ("ts.getSeconds() / 2 == 3", {1}),  # 7
+    ("ts.getSeconds() / 2 == 29", {3}),  # 59.999
+    ("ts.getMilliseconds() / 100 == 9", {3}),  # 999
+    ("ts.getMilliseconds() / 100 == 1", {1}),  # 123
+]
+
+TOKYO_DIVISION_CASES = [
+    ('ts.getMonth("Asia/Tokyo") / 2 == 1', {1, 3}),  # March in Tokyo
+    ('ts.getFullYear("Asia/Tokyo") / 100 == 20', {1, 2, 3, 4}),
+    ('ts.getHours("Asia/Tokyo") / 4 == 1', {2}),  # 05:00
+]
+
+
+@pytest.mark.parametrize(("cel", "expected"), DIVISION_CASES)
+def test_accessor_in_integer_division(db: _Db, cel: str, expected: set[int]) -> None:
+    assert db.select(cel) == expected
+
+
+@pytest.mark.parametrize(("cel", "expected"), TOKYO_DIVISION_CASES)
+def test_accessor_with_a_zone_in_integer_division(
+    zoned_db: _Db, cel: str, expected: set[int]
+) -> None:
+    assert zoned_db.select(cel) == expected
+
+
 @pytest.mark.parametrize("cel", [cel for cel, _ in TOKYO_CASES])
 def test_sqlite_refuses_a_zone(cel: str) -> None:
     with pytest.raises(UnsupportedDialectFeatureError):

@@ -357,6 +357,14 @@ class Dialect(ABC):
 
     # --- Integer division ---
 
+    def accessor_is_integer(self) -> bool:
+        """True if the SQL of every timestamp and duration accessor
+        (``x.getFullYear()``) has an integer type. False on PostgreSQL, whose
+        ``EXTRACT`` returns ``numeric``: there an accessor in an operand of
+        integer ``/`` is cast to the integer type, so that the division
+        truncates (``EXTRACT(YEAR FROM x) / 100`` would be 20.24)."""
+        return True
+
     def int_division_operator(self) -> str | None:
         """The infix operator of CEL's ``/`` between two ints, which truncates
         toward zero (conformance SPEC.md, "Integer division"); its operands

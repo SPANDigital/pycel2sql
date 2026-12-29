@@ -130,3 +130,75 @@ def test_json_int_stays_signed() -> None:
         == "CAST(m->>'$.k' AS SIGNED) DIV 2 = 1"
     )
 
+
+# An accessor of more than one term keeps its parentheses as an operand of
+# integer / on every dialect: (m - 1) / 2, never m - 1 / 2 (which is m for
+# m > 0, so June gives 5 where CEL gives 2).
+@pytest.mark.parametrize(
+    ("dialect", "want"),
+    [
+        (MySQLDialect(), "(EXTRACT(MONTH FROM created_at) - 1) DIV 2 = 2"),
+        (SQLiteDialect(), "(CAST(strftime('%m', created_at) AS INTEGER) - 1) / 2 = 2"),
+        (DuckDBDialect(), "(EXTRACT(MONTH FROM created_at) - 1) // 2 = 2"),
+        (BigQueryDialect(), "DIV(EXTRACT(MONTH FROM created_at) - 1, 2) = 2"),
+        (SparkDialect(), "(EXTRACT(MONTH FROM created_at) - 1) div 2 = 2"),
+        (OpenSearchDialect(), "(EXTRACT(MONTH FROM created_at) - 1) / 2 = 2"),
+        (PostgresDialect(), "CAST(EXTRACT(MONTH FROM created_at) - 1 AS BIGINT) / 2 = 2"),
+    ],
+)
+def test_compound_accessor_grouped_in_division(dialect: object, want: str) -> None:
+    assert convert("created_at.getMonth() / 2 == 2", dialect=dialect) == want  # type: ignore[arg-type]
+
+
+# PostgreSQL's EXTRACT is numeric, so an accessor in an operand of integer /
+# is cast to BIGINT at any depth of its arithmetic, and the division truncates.
+@pytest.mark.parametrize(
+    ("cel", "want"),
+    [
+        (
+            "created_at.getFullYear() / 100 == 20",
+            "CAST(EXTRACT(YEAR FROM created_at) AS BIGINT) / 100 = 20",
+        ),
+        (
+            "(created_at.getFullYear() - 2000) / 7 == 3",
+            "(CAST(EXTRACT(YEAR FROM created_at) AS BIGINT) - 2000) / 7 = 3",
+        ),
+        (
+            "7 / created_at.getSeconds() == 1",
+            "7 / NULLIF(CAST(FLOOR(EXTRACT(SECOND FROM created_at)) AS BIGINT), 0) = 1",
+        ),
+        (
+            "created_at.getMilliseconds() / 100 == 1",
+            "CAST(FLOOR(EXTRACT(MILLISECONDS FROM created_at)) % 1000 AS BIGINT) / 100 = 1",
+        ),
+        (
+            '(age > 1 ? created_at.getMonth("UTC") : 1) / 2 == 1',
+            "(CASE age > 1 WHEN TRUE THEN CAST(EXTRACT(MONTH FROM created_at AT TIME ZONE "
+            "'UTC') - 1 AS BIGINT) WHEN FALSE THEN 1 END) / 2 = 1",
+        ),
+        (
+            "-created_at.getFullYear() / 100 == -20",
+            "-CAST(EXTRACT(YEAR FROM created_at) AS BIGINT) / 100 = -20",
+        ),
+    ],
+)
+def test_postgres_accessor_cast_in_division(cel: str, want: str) -> None:
+    assert convert(cel, dialect=PostgresDialect(), schemas=_SCHEMAS) == want
+
+
+def test_postgres_accessor_not_cast_outside_division() -> None:
+    kw = {"dialect": PostgresDialect(), "schemas": _SCHEMAS}
+    assert convert("created_at.getFullYear() * 2 == 4048", **kw) == (  # type: ignore[arg-type]
+        "EXTRACT(YEAR FROM created_at) * 2 = 4048"
+    )
+    assert convert("created_at.getFullYear() % 100 == 24", **kw) == (  # type: ignore[arg-type]
+        "MOD(EXTRACT(YEAR FROM created_at), 100) = 24"
+    )
+
+
+@pytest.mark.parametrize(
+    "dialect", [MySQLDialect(), SQLiteDialect(), DuckDBDialect(), BigQueryDialect()]
+)
+def test_integer_accessor_not_cast(dialect: object) -> None:
+    sql = convert("created_at.getFullYear() / 100 == 20", dialect=dialect)  # type: ignore[arg-type]
+    assert "BIGINT" not in sql and "INT64" not in sql
