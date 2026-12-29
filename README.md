@@ -423,6 +423,12 @@ pycel2sql parses CEL but does not type-check it. It knows an operand's type only
 | `size(product.notes.filter(n, ...))`, `size(name.split(" ").filter(...))`, `size(a + b)` | all but OpenSearch | `size()` of `map()`/`filter()` is guarded `CASE WHEN L IS NOT NULL THEN ... END` for any list that may be NULL: a list column, a repeated JSON column, a JSON key, a split; the last three on BigQuery too. `size(a + b)` has no `COALESCE`: `CARDINALITY(string_list \|\| tags)` (conformance SPEC.md, "NULL list columns"). Up to 0.23.1 a repeated JSON column and a split took no guard, and `size(a + b)` turned two NULL lists into 0. |
 | `created_at + interval(1, HOUR)` (a timestamp plus or minus `interval()`) | BigQuery | `created_at + INTERVAL 1 HOUR`, the operator; `duration()` keeps `TIMESTAMP_ADD(created_at, INTERVAL 1 HOUR)` (conformance SPEC.md, "Intervals"). Up to 0.22.0 `interval()` took `TIMESTAMP_ADD` too. |
 | `(scheduled_at + interval(-2, DAY)).getMonth()` | all | The accessor's value is written without CEL's parentheses, `EXTRACT(MONTH FROM scheduled_at + INTERVAL '-2 DAY')`, as nothing outside binds to it there; with a time zone argument they stay, as `AT TIME ZONE` binds more tightly than `+`. |
+| `labels[0] == "x"`, `ranks[0] > 2`, `"z" in labels` (a `dyn` JSON variable, `json_variables={"labels": "dyn"}`) | all but OpenSearch | A `dyn` variable that holds a list is read as a list under a key is: `'z' = ANY(ARRAY(SELECT jsonb_array_elements_text(labels)))`, `EXISTS (SELECT 1 FROM json_each(labels) WHERE value = 'z')`, `'z' IN UNNEST(JSON_VALUE_ARRAY(labels))`. An index into a list whose type says nothing of its elements is taken as the value it is compared with says: `labels->>0 = 'x'`, `(ranks->>0)::numeric > 2`, `CAST(JSON_VALUE(ranks, '$[0]') AS FLOAT64) > 2`. Its concatenation raises on PostgreSQL, DuckDB, BigQuery and Spark, which have no type for the native array (conformance SPEC.md, "JSON lists"). Up to 0.25.0 these were the forms of a native array, `'z' = ANY(labels)`, `labels[1]`, which fail on PostgreSQL. |
+| `1 in nums_doc.nums`, `size(nums_doc.nums + [4])` (a JSON list declared `list<int>` or `list<double>`) | PostgreSQL, DuckDB, BigQuery, Spark | A native array of that type: `CAST(ARRAY(SELECT jsonb_array_elements_text(x)) AS BIGINT[])`, `CAST(x AS BIGINT[])`, `ARRAY(SELECT CAST(e AS INT64) FROM UNNEST(JSON_VALUE_ARRAY(x)) AS e)`, `from_json(x, 'ARRAY<BIGINT>')`; MySQL and SQLite keep JSON arrays. Up to 0.25.0 membership compared the number with text and a concatenation raised. |
+| `doc.labels.exists(page, page == "x")` (an iteration variable with the name of a variable) | PostgreSQL | `jsonb_array_elements_text(doc->'labels') AS page(page)`: the alias names the column too, which the function names `value`. On every dialect a comprehension's list is read in the scope around it: in `["x"].exists(page, doc.labels.exists(doc, doc == page))` the inner list is the JSON column's. |
+| `duration("1001ms").getMilliseconds()`, `d.getMinutes()` (a duration accessor) | DuckDB | `epoch_us(d) // 1000`, `epoch_us(d) // 60000000`, exact; up to 0.25.0 `TRUNC(EXTRACT(EPOCH FROM d) * 1000)`, whose `DOUBLE` gave 1000 for 1001 ms. |
+| `l.filter(x, p)` (a predicate that can fail) | Spark | One pass, `aggregate(l, CAST(array() AS ARRAY<T>), (__result__, x) -> CASE p WHEN TRUE THEN concat(__result__, array(x)) WHEN FALSE THEN __result__ END)`, NULL as soon as the predicate is; up to 0.25.0 `CASE WHEN forall(l, x -> (p) IS NOT NULL) THEN filter(l, x -> p) END`, which repeated the list and the predicate, so `filter(filter(...))` doubled at each level. |
+| `tags[0]`, `l.filter(...)[0]` (an element of a list of strings) | MySQL | Text: `t.tags->>'$[0]'`, `JSON_UNQUOTE(JSON_EXTRACT(l, '$[0]'))`; up to 0.25.0 the quoted JSON string. |
 
 ### Regular expressions
 
@@ -489,10 +495,12 @@ from pycel2sql import convert
 
 sql = convert(
     cel_expr,
-    max_depth=100,           # AST recursion depth (default: 100)
-    max_output_length=50000, # Max SQL output bytes (default: 50000)
+    max_depth=100,           # Nesting depth of the expression (default: 100)
+    max_output_length=50000, # Max SQL output characters (default: 50000)
 )
 ```
+
+Both are the suite's shared defaults (conformance SPEC.md, "Limits"). The depth is counted in CEL nodes, a pair of parentheses included, and checked before the conversion, as is the nesting of brackets before the parse; 40 levels convert and 200 raise `MaxDepthExceededError`, never a crash (`RecursionError` included). The length is that of the SQL; in `convert_parameterized` the bound string and bytes values count toward it too.
 
 Additional built-in limits: comprehension nesting (3 levels), regex pattern length (500 chars, for a literal pattern; see [Regular expressions](#regular-expressions)), field name length (63 chars), byte array size (10,000).
 
@@ -568,7 +576,7 @@ cel2sql is implemented in five languages. Every implementation converts CEL to S
 | .NET | [Cel2Sql.NET](https://github.com/SPANDigital/Cel2Sql.NET) | `Cel2Sql` (not yet on NuGet) | build from source |
 | Rust | [cel2sql-rs](https://github.com/SPANDigital/cel2sql-rs) | [`cel2sql`](https://crates.io/crates/cel2sql) | `cargo add cel2sql` |
 
-This library pins suite [v0.22.1](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.22.1) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
+This library pins suite [v0.23.1](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.23.1) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
 
 ## License
 
