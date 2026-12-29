@@ -417,6 +417,10 @@ class Converter(Interpreter[Token, None]):
         # is not an integer (Dialect.accessor_is_integer), so that the
         # division truncates.
         self._accessor_int_cast = False
+        # True while writing an operand of integer /: a % there is cast to
+        # the dialect's integer type where its MOD() is not an integer
+        # (Dialect.modulo_is_integer; SQLite's MOD() is REAL).
+        self._modulo_int_cast = False
         # _is_int_expression by (node id, comprehension variables), so that
         # the type inference stays linear in the size of the tree.
         self._int_memo: dict[tuple[int, frozenset[str]], bool] = {}
@@ -906,6 +910,19 @@ class Converter(Interpreter[Token, None]):
             return True
         if node.data == "member_dot" and self._obj_is_bare_root(node.children[0]):
             root = self._get_root_ident(node.children[0])
+            if root is not None and root in self._iter_var_fields:
+                # A field of an element of a native list of rows (m.name, m
+                # iterating a repeated schema field with sub-fields), declared
+                # and not JSON: a column of the element row.
+                field = next(
+                    (
+                        f
+                        for f in self._iter_var_fields[root]
+                        if f.name == str(node.children[1])
+                    ),
+                    None,
+                )
+                return field is not None and not (field.is_json or field.is_jsonb)
             return (
                 root is not None
                 and not self._is_comprehension_var(root)
@@ -962,8 +979,25 @@ class Converter(Interpreter[Token, None]):
 
             return write_case
 
+        # NOT, AND, OR and a comparison bind less tightly than IS NOT NULL
+        # (NOT active IS NOT NULL is NOT (active IS NOT NULL)), so such an
+        # operand is parenthesized: (NOT active) IS NOT NULL.
+        grouped = isinstance(node, Tree) and (
+            node.data in ("conditionalor", "conditionaland", "relation")
+            or (
+                node.data == "unary"
+                and len(node.children) == 2
+                and isinstance(node.children[0], Tree)
+                and node.children[0].data == "unary_not"
+            )
+        )
+
         def write_not_null() -> None:
+            if grouped:
+                self._w.write("(")
             self._visit_child(tree)
+            if grouped:
+                self._w.write(")")
             self._w.write(" IS NOT NULL")
 
         return write_not_null
@@ -1402,8 +1436,8 @@ class Converter(Interpreter[Token, None]):
             if self._is_array_expression(lhs) or self._is_array_expression(rhs):
                 self._dialect.write_list_concat(
                     self._w,
-                    lambda: self._visit_child(lhs),
-                    lambda: self._visit_child(rhs),
+                    lambda: self._write_concat_list_operand(lhs),
+                    lambda: self._write_concat_list_operand(rhs),
                 )
                 return
             # Check for string concatenation (only pure string contexts)
@@ -1445,6 +1479,55 @@ class Converter(Interpreter[Token, None]):
                 "unsupported addition operator",
                 f"unknown addition operator: {op_name}",
             )
+
+    def _write_concat_list_operand(self, tree: Branch) -> None:
+        """An operand of list concatenation. The result of ``map()`` or
+        ``filter()`` written as a subquery is the empty list where it is
+        empty (``Dialect.write_empty_list_result``; MySQL's JSON_ARRAYAGG
+        over no rows is NULL), but NULL where the list it starts from is
+        NULL, as CEL fails there: ``CASE WHEN L IS NOT NULL THEN
+        COALESCE(<result>, JSON_ARRAY()) END``. A list literal is never
+        NULL and takes no guard."""
+        node = self._unwrap(tree)
+        source: Branch | None = None
+        while (
+            not self._dialect.comprehensions_as_lambdas()
+            and isinstance(node, Tree)
+            and node.data == "member_dot_arg"
+            and len(node.children) > 1
+            and str(node.children[1]) in ("map", "filter")
+        ):
+            source = node = self._unwrap(node.children[0])
+        if source is None:
+            self._visit_child(tree)
+            return
+        guard = None
+        if not _tree_is_list_literal(source):
+            guard = self._null_list_guard(source, for_size=True)
+            if guard is None:
+                list_source = source
+
+                def guard() -> None:
+                    self._visit_child(list_source)
+                    self._w.write(" IS NOT NULL")
+
+        probe = StringIO()
+
+        def write_placeholder() -> None:
+            probe.write("x")
+
+        self._dialect.write_empty_list_result(probe, write_placeholder)
+        if probe.getvalue() == "x":
+            # The result is the empty list already where it is empty.
+            self._visit_child(tree)
+            return
+        if guard is not None:
+            self._w.write("CASE WHEN ")
+            guard()
+            self._w.write(" THEN ")
+        self._dialect.write_empty_list_result(self._w, lambda: self._visit_child(tree))
+        if guard is not None:
+            self._w.write(" END")
 
     def _write_concat_right_operand(self, rhs: Branch) -> None:
         """The right operand of string concatenation. A JSON access there is
@@ -1517,8 +1600,9 @@ class Converter(Interpreter[Token, None]):
         in either operand, at any depth of its arithmetic, is cast to the
         dialect's integer type (``_json_int_cast``), and so is an accessor in
         an operand of ``/`` where its SQL is not an integer
-        (``_accessor_int_cast``): ``/`` truncates whatever SQL type its int
-        operands have.
+        (``_accessor_int_cast``), and a ``%`` in an operand of ``/`` where
+        the dialect's ``MOD()`` is not an integer (``_modulo_int_cast``):
+        ``/`` truncates whatever SQL type its int operands have.
         """
         divisor = self._int_literal_value(rhs)
         if divisor == 0:
@@ -1531,9 +1615,16 @@ class Converter(Interpreter[Token, None]):
         )
         saved = self._json_int_cast
         saved_accessor = self._accessor_int_cast
+        saved_modulo = self._modulo_int_cast
+        # A % in an operand of / on a dialect whose MOD() is REAL (SQLite):
+        # CAST(MOD(a, b) AS INTEGER), so that the division truncates.
+        cast_result = modulo and saved_modulo
         self._json_int_cast = True
         if not modulo and not self._dialect.accessor_is_integer():
             self._accessor_int_cast = True
+        self._modulo_int_cast = not modulo and not self._dialect.modulo_is_integer()
+        if cast_result:
+            self._w.write("CAST(")
         try:
             if operator is None:
                 self._w.write("MOD(" if modulo else "DIV(")
@@ -1556,6 +1647,11 @@ class Converter(Interpreter[Token, None]):
         finally:
             self._json_int_cast = saved
             self._accessor_int_cast = saved_accessor
+            self._modulo_int_cast = saved_modulo
+        if cast_result:
+            self._w.write(" AS ")
+            self._dialect.write_type_name(self._w, "int")
+            self._w.write(")")
 
     def _write_division_argument(self, tree: Branch) -> None:
         """An operand of ``/`` or ``%`` written as a function argument
@@ -2447,36 +2543,8 @@ class Converter(Interpreter[Token, None]):
         )
 
     def _visit_size_method(self, obj: Branch) -> None:
-        """size() as a method call on an object."""
-        if self._fold_empty_list(obj):
-            # The size of [] is 0 on every dialect. PostgreSQL cannot type
-            # ARRAY[] ("cannot determine type of empty array"), even in a
-            # branch that is not taken.
-            self._w.write("0")
-            return
-        if self._write_json_list_size(obj):
-            return
-        if self._is_split_call(obj):
-            self._dialect.write_split_length(
-                self._w, lambda: self._visit_child(obj)
-            )
-            return
-        if self._is_conditional_list(obj):
-            self._write_conditional_list_size(obj)
-            return
-        if (
-            self._is_native_list_column(obj)
-            or self._is_lambda_comprehension_result(obj)
-            or self._is_list_concatenation(obj)
-        ):
-            # NULL for a NULL list, as CEL fails on size(null) (SPEC.md, "NULL
-            # list columns"); so is transform() or filter() of one.
-            self._dialect.write_list_column_length(self._w, lambda: self._visit_child(obj))
-            return
-        if self._is_array_expression(obj):
-            self._write_array_length_guarded(obj)
-            return
-        self._write_length(obj)
+        """``x.size()``: the same as ``size(x)`` (``_visit_size_func``)."""
+        self._visit_size_func(obj)
 
     def _is_list_concatenation(self, tree: Branch) -> bool:
         """``a + b`` of lists. Its length takes no ``COALESCE(..., 0)``: two
@@ -2492,6 +2560,51 @@ class Converter(Interpreter[Token, None]):
             and bool(op_node.children)
             and (self._is_array_expression(op_node.children[0]) or self._is_array_expression(rhs))
         )
+
+    def _is_list_of_lists(self, tree: Branch) -> bool:
+        """Whether ``tree`` is known to be a list whose elements are lists: a
+        list literal with a list element, a native list column declared with
+        more than one dimension, or a concatenation or conditional with an
+        operand or branch that is one. Parentheses are seen through."""
+        node = self._unwrap(tree)
+        if not isinstance(node, Tree):
+            return False
+        literal = _unwrap_to_data(node, "list_lit")
+        if literal is not None and _tree_is_list_literal(node):
+            exprlist = literal.children[0] if literal.children else None
+            items = exprlist.children if isinstance(exprlist, Tree) else []
+            return any(
+                isinstance(item, Tree) and self._is_array_expression(item) for item in items
+            )
+        if node.data == "addition" and len(node.children) == 2:
+            op_node, rhs = node.children
+            return (
+                isinstance(op_node, Tree)
+                and op_node.data == "addition_add"
+                and bool(op_node.children)
+                and (self._is_list_of_lists(op_node.children[0]) or self._is_list_of_lists(rhs))
+            )
+        if node.data == "expr" and len(node.children) == 3:
+            # c ? a : b: a list of lists if a branch is one.
+            return self._is_list_of_lists(node.children[1]) or self._is_list_of_lists(
+                node.children[2]
+            )
+        if node.data in ("ident", "member_dot") and self._is_native_list_column(node):
+            found = self._native_list_field(node)
+            return found is not None and found.dimensions > 1
+        return False
+
+    def _native_list_field(self, node: TreeT) -> FieldSchema | None:
+        """The schema field of the native list column ``node``
+        (``_is_native_list_column``)."""
+        if node.data == "ident":
+            name = str(node.children[0])
+            for schema in self._schemas.values():
+                found = schema.find_field(name)
+                if found is not None:
+                    return found
+            return None
+        return self._object_path_field(node)
 
     def _is_conditional_list(self, tree: Branch) -> bool:
         """``c ? a : b`` where a branch is a list. Its length is the list
@@ -2656,8 +2769,16 @@ class Converter(Interpreter[Token, None]):
             or self._is_list_concatenation(arg)
         ):
             # NULL for a NULL list, as CEL fails on size(null) (SPEC.md, "NULL
-            # list columns"); so is transform() or filter() of one.
-            self._dialect.write_list_column_length(self._w, lambda: self._visit_child(arg))
+            # list columns"); so is transform() or filter() of one. A list of
+            # lists is counted along its first dimension only.
+            if self._is_list_of_lists(arg):
+                self._dialect.write_nested_list_length(
+                    self._w, lambda: self._visit_child(arg)
+                )
+            else:
+                self._dialect.write_list_column_length(
+                    self._w, lambda: self._visit_child(arg)
+                )
             return
         if self._is_array_expression(arg):
             self._write_array_length_guarded(arg)
@@ -5286,13 +5407,18 @@ class Converter(Interpreter[Token, None]):
         )
 
     def _is_duration_value(self, tree: Branch) -> bool:
-        """A duration as a value: ``duration(s)``, or a duration plus or
-        minus a duration (``duration("10s") + duration("1s")``), parentheses
-        ignored. A timestamp shifted by a duration is not one. Each node is
-        read once."""
+        """A duration as a value: ``duration(s)``, a duration plus or minus a
+        duration (``duration("10s") + duration("1s")``), or a conditional
+        with a branch that is one (``c ? duration("1h") : duration("2h")``),
+        parentheses ignored. A timestamp shifted by a duration is not one.
+        Each node is read once."""
         node = self._unwrap(tree)
         if not isinstance(node, Tree):
             return False
+        if node.data == "expr" and len(node.children) == 3:
+            return self._is_duration_value(node.children[1]) or self._is_duration_value(
+                node.children[2]
+            )
         if node.data == "addition" and len(node.children) == 2:
             op_node, rhs = node.children
             return (

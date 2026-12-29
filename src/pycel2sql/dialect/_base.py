@@ -357,6 +357,13 @@ class Dialect(ABC):
 
     # --- Integer division ---
 
+    def modulo_is_integer(self) -> bool:
+        """True if CEL's ``%`` of two ints (``modulo_operator``) gives an
+        integer. False on SQLite, whose ``MOD()`` returns REAL: there a ``%``
+        in an operand of integer ``/`` is cast to the integer type, so that
+        the division truncates (``MOD(7, 4) / 2`` would be 1.5)."""
+        return True
+
     def accessor_is_integer(self) -> bool:
         """True if the SQL of every timestamp and duration accessor
         (``x.getFullYear()``) has an integer type. False on PostgreSQL, whose
@@ -650,6 +657,13 @@ class Dialect(ABC):
         ``COALESCE(..., 0)`` (conformance SPEC.md, "NULL list columns").
         Default: ``write_split_length``, the bare array length."""
         self.write_split_length(w, write_list)
+
+    def write_nested_list_length(self, w: StringIO, write_list: WriteFunc) -> None:
+        """``size()`` of a list of lists, along its first dimension, NULL for
+        a NULL list (as ``write_list_column_length``). Default:
+        ``write_list_column_length``, which counts the first dimension on
+        every dialect but PostgreSQL."""
+        self.write_list_column_length(w, write_list)
 
     def json_array_membership_is_null_safe(self) -> bool:
         """Whether membership in a list held in JSON is NULL when the list,
@@ -1130,6 +1144,15 @@ class Dialect(ABC):
         ``UnsupportedDialectFeatureError`` (conformance SPEC.md, "Durations
         finer than a dialect keeps"). Default: a microsecond."""
         return 1_000
+
+    def write_empty_list_result(
+        self, w: StringIO, write_result: WriteFunc
+    ) -> None:
+        """The result of ``map()`` or ``filter()`` as an operand of list
+        concatenation, where an empty result must be the empty list. Default:
+        the result itself, which is the empty list already. MySQL overrides
+        it: an empty ``JSON_ARRAYAGG`` is NULL."""
+        write_result()
 
     def comprehensions_as_lambdas(self) -> bool:
         """Whether a comprehension is a higher-order function whose lambda
