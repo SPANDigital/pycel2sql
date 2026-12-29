@@ -120,6 +120,7 @@ def test_bare_map_variable_needs_json_variables() -> None:
         "ranks": "dyn",
         "nums_doc": "list<int>",
         "reals_doc": "list<double>",
+        "slots": "dyn",
     }
     assert convert('page.title == "x"', **options) == "page->>'title' = 'x'"
     schema_only = {"schemas": options["schemas"]}
