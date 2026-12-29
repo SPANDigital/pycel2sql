@@ -4678,10 +4678,12 @@ class Converter(Interpreter[Token, None]):
         root = self._get_root_ident(root_node)
         root_is_json_column = self._is_json_variable_root(root)
         if root_is_json_column and root is not None and self._is_json_number(root, parts):
-            if self._json_int_cast and self._json_value_type(root, parts) in ("int", "uint"):
+            value_type = self._json_value_type(root, parts)
+            if self._json_int_cast and value_type in ("int", "uint"):
                 self._dialect.write_json_int(
                     self._w,
                     lambda: self._emit_json_path(root_node, parts, root_is_column=True),
+                    value_type,
                 )
                 return
             self._dialect.write_json_number(

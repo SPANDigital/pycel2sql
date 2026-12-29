@@ -100,3 +100,33 @@ def test_deep_division_chain_is_linear() -> None:
     # it stays fast.
     cel = "age" + " / 2" * 60 + " == 0"
     assert convert(cel, dialect=DuckDBDialect(), schemas=_SCHEMAS).endswith("// 2 = 0")
+
+
+@pytest.mark.parametrize(
+    ("dialect", "want"),
+    [
+        (MySQLDialect(), "CAST(u->>'$.k' AS UNSIGNED) DIV 2 = 1"),
+        (DuckDBDialect(), "CAST(u->>'k' AS UBIGINT) // 2 = 1"),
+        # No unsigned type: the integer type, as before.
+        (PostgresDialect(), "CAST(u->>'k' AS BIGINT) / 2 = 1"),
+        (BigQueryDialect(), "DIV(CAST(JSON_VALUE(u, '$.k') AS INT64), 2) = 1"),
+    ],
+)
+def test_json_uint_cast_to_unsigned_type(dialect: object, want: str) -> None:
+    assert convert("u.k / 2u == 1u", dialect=dialect, json_variables={"u": "uint"}) == want  # type: ignore[arg-type]
+
+
+def test_json_uint_unsigned_in_modulo_and_timestamp() -> None:
+    kw = {"dialect": MySQLDialect(), "json_variables": {"u": "uint"}}
+    assert convert("u.k % 3u == 2u", **kw) == "MOD(CAST(u->>'$.k' AS UNSIGNED), 3) = 2"  # type: ignore[arg-type]
+    assert convert("timestamp(u.k)", **kw) == (  # type: ignore[arg-type]
+        "TIMESTAMP '1970-01-01 00:00:00' + INTERVAL CAST(u->>'$.k' AS UNSIGNED) SECOND"
+    )
+
+
+def test_json_int_stays_signed() -> None:
+    assert (
+        convert("m.k / 2 == 1", dialect=MySQLDialect(), json_variables=_JSON)
+        == "CAST(m->>'$.k' AS SIGNED) DIV 2 = 1"
+    )
+

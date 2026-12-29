@@ -314,7 +314,9 @@ class OpenSearchDialect(Dialect):
         # MOD() has the sign of the divisor here; % that of the dividend.
         return "%"
 
-    def write_json_int(self, w: StringIO, write_access: WriteFunc) -> None:
+    def write_json_int(
+        self, w: StringIO, write_access: WriteFunc, cel_type_name: str = "int"
+    ) -> None:
         # An object sub-field is a long already.
         self.write_json_number(w, write_access)
 
