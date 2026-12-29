@@ -56,5 +56,6 @@ def test_guard_only_for_size() -> None:
 def test_size_of_concatenation_has_no_coalesce() -> None:
     assert (
         convert("size(product.tags + product.tags) == 0", dialect=PostgresDialect(), schemas=_SCHEMAS)
-        == "CARDINALITY(product.tags || product.tags) = 0"
+        == "CARDINALITY(CASE WHEN product.tags IS NOT NULL AND product.tags IS NOT NULL THEN "
+        "product.tags || product.tags END) = 0"
     )

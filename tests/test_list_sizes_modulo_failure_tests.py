@@ -49,11 +49,17 @@ _SCHEMAS = {
         ),
         (
             "size(grid + grid) == 4",
-            "COALESCE(ARRAY_LENGTH(grid || grid, 1), CARDINALITY(grid || grid)) = 4",
+            "COALESCE(ARRAY_LENGTH(CASE WHEN grid IS NOT NULL AND grid IS NOT NULL THEN grid"
+            " || grid END, 1), CARDINALITY(CASE WHEN grid IS NOT NULL AND grid IS NOT NULL THEN"
+            " grid || grid END)) = 4",
         ),
         ("size(grid) == 2", "COALESCE(ARRAY_LENGTH(grid, 1), CARDINALITY(grid)) = 2"),
         # A list of scalars keeps CARDINALITY.
-        ("size(scores + scores) == 4", "CARDINALITY(scores || scores) = 4"),
+        (
+            "size(scores + scores) == 4",
+            "CARDINALITY(CASE WHEN scores IS NOT NULL AND scores IS NOT NULL THEN scores || scores"
+            " END) = 4",
+        ),
         ("size(scores) == 2", "CARDINALITY(scores) = 2"),
     ],
 )
@@ -87,8 +93,12 @@ def test_size_method_counts_as_size_function(function_form: str, method_form: st
 def test_list_of_lists_in_conditional_branches() -> None:
     cel = "size((active ? [[1, 2]] : [[3, 4]]) + (active ? [[5, 6]] : [[7, 8]])) == 2"
     sql = convert(cel, dialect=PostgresDialect(), schemas=_SCHEMAS)
-    assert sql.startswith("COALESCE(ARRAY_LENGTH((CASE active WHEN TRUE THEN ARRAY[ARRAY[1, 2]]")
-    assert "CARDINALITY((CASE active" in sql
+    # The NULL test of a conditional of literals is its condition's.
+    assert sql.startswith(
+        "COALESCE(ARRAY_LENGTH(CASE WHEN active IS NOT NULL AND active IS NOT NULL THEN "
+        "(CASE active WHEN TRUE THEN ARRAY[ARRAY[1, 2]]"
+    )
+    assert "CARDINALITY(CASE WHEN active IS NOT NULL" in sql
     # One branch a list of lists is enough.
     one = convert("size(active ? grid : grid) == 2", dialect=PostgresDialect(), schemas=_SCHEMAS)
     assert "ARRAY_LENGTH(grid, 1)" in one
@@ -105,11 +115,22 @@ def test_list_of_lists_size_elsewhere_unchanged() -> None:
 
 
 def test_mysql_empty_comprehension_in_concatenation_is_empty_list() -> None:
-    assert convert("size([1].filter(x, x > 1) + []) == 0", dialect=MySQLDialect()) == (
+    assert convert("size([1].filter(x, x > 1) + [2]) == 1", dialect=MySQLDialect()) == (
         "JSON_LENGTH(JSON_MERGE_PRESERVE(COALESCE((SELECT JSON_ARRAYAGG(x.value) FROM "
         "JSON_TABLE(JSON_ARRAY(1), '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE "
-        "x.value > 1), JSON_ARRAY()), JSON_ARRAY())) = 0"
+        "x.value > 1), JSON_ARRAY()), JSON_ARRAY(2))) = 1"
     )
+
+
+def test_empty_literal_operand_is_left_out() -> None:
+    # l + [] is l on every dialect (SPEC.md, "NULL lists in a concatenation").
+    assert convert("size(scores + []) == 0", dialect=PostgresDialect(), schemas=_SCHEMAS) == (
+        "CARDINALITY(scores) = 0"
+    )
+    assert convert("size([] + scores) == 0", dialect=SQLiteDialect(), schemas=_SCHEMAS) == (
+        "json_array_length(scores) = 0"
+    )
+    assert convert("1 in [] + [] + [1]", dialect=PostgresDialect()) == "1 = ANY(ARRAY[1])"
 
 
 def test_mysql_comprehension_over_null_list_stays_null_in_concatenation() -> None:
@@ -124,22 +145,24 @@ def test_mysql_comprehension_over_null_list_stays_null_in_concatenation() -> Non
 
 
 def test_comprehension_in_concatenation_unchanged_elsewhere() -> None:
-    sql = convert("size([1].filter(x, x > 1) + []) == 0", dialect=PostgresDialect())
+    sql = convert("size([1].filter(x, x > 1) + [2]) == 1", dialect=PostgresDialect())
     assert "COALESCE" not in sql and "CASE" not in sql
 
 
-# ---- % in integer division on SQLite ----
+# ---- % on SQLite ----
 
 
 @pytest.mark.parametrize(
     ("cel", "want"),
     [
-        ("(7 % 4) / 2 == 1", "(CAST(MOD(7, 4) AS INTEGER)) / 2 = 1"),
-        ("7 / (age % 4) == 2", "7 / NULLIF(CAST(MOD(age, 4) AS INTEGER), 0) = 2"),
-        ("(age % 4 + 1) / 2 == 1", "(CAST(MOD(age, 4) AS INTEGER) + 1) / 2 = 1"),
-        # % outside an operand of / keeps the suite's text.
-        ("age % 4 == 1", "MOD(age, 4) = 1"),
-        ("(age / 2) % 4 == 1", "MOD(age / 2, 4) = 1"),
+        # % of two INTEGERs is an INTEGER, so / truncates; MOD() was a REAL,
+        # wrong above 2^53 (SPEC.md, "Integer division").
+        ("(7 % 4) / 2 == 1", "(7 % 4) / 2 = 1"),
+        ("7 / (age % 4) == 2", "7 / NULLIF(age % 4, 0) = 2"),
+        ("(age % 4 + 1) / 2 == 1", "(age % 4 + 1) / 2 = 1"),
+        ("age % 4 == 1", "age % 4 = 1"),
+        ("(age / 2) % 4 == 1", "(age / 2) % 4 = 1"),
+        ("(age + 9007199254740995) % 4 / 2 == 1", "(age + 9007199254740995) % 4 / 2 = 1"),
     ],
 )
 def test_sqlite_modulo_in_division_is_integer(cel: str, want: str) -> None:
@@ -166,14 +189,33 @@ def test_spark_failure_test_of_conditional_on_negation() -> None:
     assert sql.startswith("exists(tags, x -> CASE WHEN (NOT active) IS NOT NULL THEN ")
 
 
-def test_spark_row_element_field_needs_no_failure_test() -> None:
-    # m iterates t.rows, a repeated field whose schema describes one row.
+def test_spark_row_element_field_tests_the_row() -> None:
+    # m iterates t.rows, a repeated field whose schema describes one row. CEL
+    # fails on a field of a null row, and a NULL field of a row that is there
+    # is CEL's null: the test is m IS NOT NULL (SPEC.md, "Comprehensions on
+    # Spark").
     assert convert(
         "t.rows.exists(m, t.tags.exists(x, x != m.name))", dialect=SparkDialect(), schemas=_SCHEMAS
-    ) == "exists(t.rows, m -> exists(t.tags, x -> NOT (x <=> m.name)))"
+    ) == "exists(t.rows, m -> exists(t.tags, x -> CASE WHEN m IS NOT NULL THEN NOT (x <=> m.name) END))"
     assert convert(
         "t.rows.exists(m, t.tags.all(x, x == m.name))", dialect=SparkDialect(), schemas=_SCHEMAS
-    ) == "exists(t.rows, m -> forall(t.tags, x -> x <=> m.name))"
+    ) == "exists(t.rows, m -> forall(t.tags, x -> CASE WHEN m IS NOT NULL THEN x <=> m.name END))"
+
+
+def test_spark_list_of_rows_by_element_type() -> None:
+    # recs: list<object<rec>>, rec a table of the schemas.
+    schemas = {
+        "rec": Schema([FieldSchema(name="name", type="text")]),
+        "env": Schema(
+            [FieldSchema(name="recs", repeated=True, element_type="object<rec>")]
+        ),
+    }
+    assert convert(
+        '!recs.exists(r, ["a"].exists(x, x == r.name))', dialect=SparkDialect(), schemas=schemas
+    ) == (
+        "NOT exists(recs, r -> exists(array('a'), x -> CASE WHEN r IS NOT NULL THEN "
+        "x <=> r.name END))"
+    )
 
 
 # ---- A JSON int in the branches of a conditional ----

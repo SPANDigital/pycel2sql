@@ -304,7 +304,10 @@ def build_options(suite: Suite, env_name: str) -> dict[str, Any]:
 
     - ``schemas``. An environment with a ``schemas`` block (``product``) passes
       that block, keyed by table name, so ``product.metadata.brand`` resolves as
-      ``table.field``. Any other environment gets one schema, keyed by its
+      ``table.field``, and one more schema, keyed by the environment's name,
+      for its variables that are not rows or maps (``row-lists``' ``recs:
+      list<object<rec>>``, a repeated field whose ``element_type`` names the
+      table ``rec``). Any other environment gets one schema, keyed by its
       dataset name, built from the dataset's columns (or from ``variables``
       when it has no dataset): a ``list<T>`` entry is a repeated field and a
       ``map<K,V>`` entry is a JSON field.
@@ -354,6 +357,18 @@ def build_options(suite: Suite, env_name: str) -> dict[str, Any]:
             )
             for table, fields in env.schemas.items()
         }
+        # A variable beside the schemas that is not a row-typed variable (a
+        # list of rows, recs: list<object<rec>>) is a field of one more
+        # schema, keyed by the environment's name: a bare identifier is looked
+        # up by field name in every schema, and object<rec> names the table
+        # rec under ``schemas``.
+        extra = [
+            _field(name, t)
+            for name, t in env.variables.items()
+            if not str(t).strip().startswith(("object<", "map<"))
+        ]
+        if extra:
+            options["schemas"][env_name] = Schema(extra)
         return options
     if env.dataset is not None:
         if env.dataset not in suite.datasets:

@@ -388,17 +388,24 @@ class SparkDialect(Dialect):
     def write_list_index(
         self, w: StringIO, write_array: WriteFunc, write_index: WriteFunc
     ) -> None:
-        # Spark arrays are 0-indexed (Java/Scala convention).
+        # get(L, i) counts from 0 and is NULL past the end with and without
+        # ANSI mode; L[i] fails the whole query there (INVALID_ARRAY_INDEX).
+        # Spark 3.4 or later.
+        w.write("get(")
         write_array()
-        w.write("[")
+        w.write(", ")
         write_index()
-        w.write("]")
+        w.write(")")
+
+    def subscript_is_call(self) -> bool:
+        return True
 
     def write_list_index_const(
         self, w: StringIO, write_array: WriteFunc, index: int
     ) -> None:
+        w.write("get(")
         write_array()
-        w.write(f"[{index}]")
+        w.write(f", {index})")
 
     def write_empty_typed_array(self, w: StringIO, type_name: str) -> None:
         w.write(f"CAST(array() AS ARRAY<{_spark_element_type(type_name)}>)")
@@ -414,6 +421,29 @@ class SparkDialect(Dialect):
         w.write("get_json_object(")
         write_base()
         w.write(f", '$.{escaped}')")
+
+    def write_json_list_index(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], index: int
+    ) -> None:
+        path = ".".join(key.replace("'", "''") for key in keys)
+        w.write("get_json_object(")
+        write_base()
+        w.write(f", '$.{path}[{index}]')")
+
+    def json_column_membership_needs_guard(self) -> bool:
+        # array_contains(from_json(NULL, ...), x) is NULL.
+        return False
+
+    def json_uint_type(self) -> str | None:
+        return "DECIMAL(20, 0)"
+
+    def uint_division_operator(self) -> str | None:
+        # div of a DECIMAL is a BIGINT, which wraps around above 2^63 - 1
+        # with and without ANSI mode.
+        raise UnsupportedDialectFeatureError(
+            "division of a JSON uint is not supported by Spark dialect",
+            "Spark's div of a DECIMAL(20, 0) is a BIGINT, which wraps around above 2^63 - 1",
+        )
 
     def write_json_existence(
         self, w: StringIO, is_jsonb: bool, field_name: str, write_base: WriteFunc
@@ -511,6 +541,19 @@ class SparkDialect(Dialect):
         else:
             w.write(f"({quantity}) * INTERVAL 1 {unit}")
 
+    def write_duration_total(
+        self, w: StringIO, unit: str, write_duration: WriteFunc, *, compound: bool
+    ) -> None:
+        # Spark has no length of a day-time interval: the epoch moved by d, in
+        # microseconds, is its length, whatever the session time zone.
+        w.write("unix_micros(timestamp_micros(0) + ")
+        if compound:
+            w.write("(")
+        write_duration()
+        if compound:
+            w.write(")")
+        w.write(f") div {self._DURATION_MICROS[unit]}")
+
     def write_extract(
         self,
         w: StringIO,
@@ -518,24 +561,30 @@ class SparkDialect(Dialect):
         write_expr: WriteFunc,
         write_tz: WriteFunc | None,
     ) -> None:
+        # Spark has no AT TIME ZONE: the local time in a zone is
+        # from_utc_timestamp(x, zone), which assumes a UTC session.
+        def write_local() -> None:
+            if write_tz is None:
+                write_expr()
+                return
+            w.write("from_utc_timestamp(")
+            write_expr()
+            w.write(", ")
+            write_tz()
+            w.write(")")
+
         # Spark dayofweek() returns 1=Sunday..7=Saturday; CEL convention is
         # 0=Sunday..6=Saturday. Adjust by subtracting 1.
         if part == "DOW":
             w.write("(dayofweek(")
-            write_expr()
-            if write_tz is not None:
-                w.write(" AT TIME ZONE ")
-                write_tz()
+            write_local()
             w.write(") - 1)")
             return
         if part == "SECOND":
             # EXTRACT(SECOND ...) is "the seconds field, including fractional
             # parts" on Spark; second() is the whole second, CEL's getSeconds().
             w.write("second(")
-            write_expr()
-            if write_tz is not None:
-                w.write(" AT TIME ZONE ")
-                write_tz()
+            write_local()
             w.write(")")
             return
         if part == "MILLISECONDS":
@@ -547,10 +596,7 @@ class SparkDialect(Dialect):
                 "Spark EXTRACT has no millisecond field",
             )
         w.write(f"EXTRACT({part} FROM ")
-        write_expr()
-        if write_tz is not None:
-            w.write(" AT TIME ZONE ")
-            write_tz()
+        write_local()
         w.write(")")
 
     # write_timestamp_arithmetic: inherits the base infix `<ts> <op> <dur>` default.

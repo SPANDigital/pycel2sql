@@ -204,7 +204,13 @@ class TestListConcatenation:
     @pytest.mark.parametrize(
         ("name", "expected"),
         [
-            ("postgresql", "'u' = ANY(tags || string_list)"),
+            # PostgreSQL's || takes a NULL list as empty: guarded (SPEC.md,
+            # "NULL lists in a concatenation").
+            (
+                "postgresql",
+                "'u' = ANY(CASE WHEN tags IS NOT NULL AND string_list IS NOT NULL"
+                " THEN tags || string_list END)",
+            ),
             ("mysql", "JSON_OVERLAPS(JSON_ARRAY('u'), JSON_MERGE_PRESERVE(tags, string_list))"),
             ("duckdb", "'u' = ANY(tags || string_list)"),
             ("bigquery", "'u' IN UNNEST(tags || string_list)"),
@@ -228,7 +234,12 @@ class TestListConcatenation:
             "JSON_ARRAY(1), JSON_ARRAY(2)), JSON_ARRAY(3))) = 3"
         )
         assert convert("size(tags + string_list) > 1", dialect=PostgresDialect(), schemas=LISTS) == (
-            "CARDINALITY(tags || string_list) > 1"
+            "CARDINALITY(CASE WHEN tags IS NOT NULL AND string_list IS NOT NULL"
+            " THEN tags || string_list END) > 1"
+        )
+        # Two literals need no test.
+        assert convert("1 in [1] + [2, 3]", dialect=PostgresDialect()) == (
+            "1 = ANY(ARRAY[1] || ARRAY[2, 3])"
         )
 
     def test_numbers_and_strings_are_unchanged(self):
