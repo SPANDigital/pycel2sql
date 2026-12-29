@@ -509,23 +509,48 @@ class SparkDialect(Dialect):
         w.write(", 'ARRAY<STRING>'))")
 
     def write_json_null_test(
-        self, w: StringIO, write_base: WriteFunc, keys: list[str], is_jsonb: bool
+        self,
+        w: StringIO,
+        write_base: WriteFunc,
+        keys: list[str],
+        is_jsonb: bool,
+        *,
+        missing_is_null: bool = False,
     ) -> None:
-        # Spark 4.0 or later. True for a JSON null and false for a missing
-        # key, where the CASE takes the ELSE, which is NULL there.
+        # Spark 4.0 or later. is_variant_null() is true for a JSON null and
+        # false for a missing key, where the CASE takes the ELSE, which is
+        # NULL there. Where the test must be NULL for a missing key, it is
+        # schema_of_variant(...) = 'VOID' (conformance SPEC.md, "Two values
+        # that can be null").
         path = ".".join(key.replace("'", "''") for key in keys)
-        w.write("is_variant_null(variant_get(parse_json(")
-        write_base()
-        w.write(f"), '$.{path}'))")
+        self._write_variant_null_test(w, write_base, f"$.{path}", missing_is_null)
 
     def write_json_list_index_null_test(
-        self, w: StringIO, write_base: WriteFunc, keys: list[str], index: int, is_jsonb: bool
+        self,
+        w: StringIO,
+        write_base: WriteFunc,
+        keys: list[str],
+        index: int,
+        is_jsonb: bool,
+        *,
+        missing_is_null: bool = False,
     ) -> None:
         # Spark 4.0 or later, as write_json_null_test.
         path = "".join("." + key.replace("'", "''") for key in keys)
-        w.write("is_variant_null(variant_get(parse_json(")
-        write_base()
-        w.write(f"), '${path}[{index}]'))")
+        self._write_variant_null_test(w, write_base, f"${path}[{index}]", missing_is_null)
+
+    @staticmethod
+    def _write_variant_null_test(
+        w: StringIO, write_base: WriteFunc, path: str, missing_is_null: bool
+    ) -> None:
+        if missing_is_null:
+            w.write("schema_of_variant(variant_get(parse_json(")
+            write_base()
+            w.write(f"), '{path}')) = 'VOID'")
+        else:
+            w.write("is_variant_null(variant_get(parse_json(")
+            write_base()
+            w.write(f"), '{path}'))")
 
     def json_array_membership_needs_coalesce(self) -> bool:
         # array_contains is NULL when the array or the value is NULL, and for

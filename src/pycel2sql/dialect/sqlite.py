@@ -386,7 +386,13 @@ class SQLiteDialect(Dialect):
         w.write(")")
 
     def write_json_null_test(
-        self, w: StringIO, write_base: WriteFunc, keys: list[str], is_jsonb: bool
+        self,
+        w: StringIO,
+        write_base: WriteFunc,
+        keys: list[str],
+        is_jsonb: bool,
+        *,
+        missing_is_null: bool = False,
     ) -> None:
         # The outermost json_extract of the read becomes json_type, which is
         # 'null' for a JSON null and SQL NULL for a missing key.
@@ -399,7 +405,14 @@ class SQLiteDialect(Dialect):
         w.write(f", '$.{escaped}') = 'null'")
 
     def write_json_list_index_null_test(
-        self, w: StringIO, write_base: WriteFunc, keys: list[str], index: int, is_jsonb: bool
+        self,
+        w: StringIO,
+        write_base: WriteFunc,
+        keys: list[str],
+        index: int,
+        is_jsonb: bool,
+        *,
+        missing_is_null: bool = False,
     ) -> None:
         path = "".join("." + key.replace("'", "''") for key in keys)
         w.write("json_type(")

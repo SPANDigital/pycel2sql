@@ -665,7 +665,13 @@ class Dialect(ABC):
         w.write(" IS NOT NULL")
 
     def write_json_null_test(
-        self, w: StringIO, write_base: WriteFunc, keys: list[str], is_jsonb: bool
+        self,
+        w: StringIO,
+        write_base: WriteFunc,
+        keys: list[str],
+        is_jsonb: bool,
+        *,
+        missing_is_null: bool = False,
     ) -> None:
         """A condition that is true where the value at ``keys`` (at least one)
         inside the JSON value ``write_base`` is JSON null, and NULL where the
@@ -676,6 +682,12 @@ class Dialect(ABC):
         the top of the condition and around its ``!=``, as SQL gives NULL for
         a JSON null where CEL compares ``null``.
 
+        With ``missing_is_null`` the test must be NULL, not FALSE, for a
+        missing key: it is the null test ``N`` of the two-values form
+        ``CASE WHEN Na OR Nb THEN Na AND Nb ELSE a = b END`` (SPEC.md, "Two
+        values that can be null"). Every form here is NULL there already but
+        Spark's ``is_variant_null()``, which is false.
+
         Default: raise ``UnsupportedDialectFeatureError`` (OpenSearch, which
         does not index a JSON null).
         """
@@ -685,7 +697,14 @@ class Dialect(ABC):
         )
 
     def write_json_list_index_null_test(
-        self, w: StringIO, write_base: WriteFunc, keys: list[str], index: int, is_jsonb: bool
+        self,
+        w: StringIO,
+        write_base: WriteFunc,
+        keys: list[str],
+        index: int,
+        is_jsonb: bool,
+        *,
+        missing_is_null: bool = False,
     ) -> None:
         """As ``write_json_null_test``, for the element ``index`` of the JSON
         list at ``keys`` (none: ``write_base`` is the list) inside the JSON

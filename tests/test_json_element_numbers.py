@@ -97,8 +97,14 @@ class TestElementField:
     @pytest.mark.parametrize(
         ("cel", "condition"),
         [
-            # Nothing says either is a number.
-            ("i.qty == i.min", "i->>'qty' = i->>'min'"),
+            # Nothing says either is a number. Both may be JSON null: the
+            # two-values form (v0.25.0).
+            (
+                "i.qty == i.min",
+                "CASE WHEN jsonb_typeof(i->'qty') = 'null' OR jsonb_typeof(i->'min') = 'null'"
+                " THEN jsonb_typeof(i->'qty') = 'null' AND jsonb_typeof(i->'min') = 'null'"
+                " ELSE i->>'qty' = i->>'min' END",
+            ),
             ('i.color == "red"', "i->>'color' = 'red'"),
         ],
     )

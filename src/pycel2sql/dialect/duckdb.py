@@ -299,14 +299,27 @@ class DuckDBDialect(Dialect):
         w.write(")")
 
     def write_json_null_test(
-        self, w: StringIO, write_base: WriteFunc, keys: list[str], is_jsonb: bool
+        self,
+        w: StringIO,
+        write_base: WriteFunc,
+        keys: list[str],
+        is_jsonb: bool,
+        *,
+        missing_is_null: bool = False,
     ) -> None:
         w.write("json_type(")
         self.write_json_path_as_json(w, write_base, keys)
         w.write(") = 'NULL'")
 
     def write_json_list_index_null_test(
-        self, w: StringIO, write_base: WriteFunc, keys: list[str], index: int, is_jsonb: bool
+        self,
+        w: StringIO,
+        write_base: WriteFunc,
+        keys: list[str],
+        index: int,
+        is_jsonb: bool,
+        *,
+        missing_is_null: bool = False,
     ) -> None:
         # A function argument: the chain needs no parentheses.
         w.write("json_type(")

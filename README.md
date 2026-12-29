@@ -178,7 +178,9 @@ convert('doc.labels.exists(age, age == "x")', json_variables={"doc": "list<strin
 # => EXISTS (SELECT 1 FROM jsonb_array_elements_text(doc->'labels') AS age(age) WHERE age = 'x')
 ```
 
-Without it, the names the expression reads outside a comprehension of that name stand for the declared variables (conformance SPEC.md, "JSON lists").
+Names are compared without regard to ASCII case, as PostgreSQL folds unquoted names: `labels.exists(AGE, AGE == "x")` is `AS AGE(AGE)` beside a variable `age`, and an inner `x` beside an outer iteration variable `X` is `AS x(x)`. CEL scoping stays case-sensitive, and the SQL keeps the CEL spelling.
+
+Without the option, only the names the expression itself uses count: the variables it reads outside a comprehension of that name, the columns it reads of a schema table (`people.age`), and the enclosing iteration variables; never every field of the schemas or every JSON variable you pass, so the SQL depends only on the expression and the schemas it reads (conformance SPEC.md, "Environments", "Variable names"). Up to 0.27.0 every schema table, column and JSON variable counted, and names were compared case-sensitively.
 
 ### `param_start_index`
 
@@ -252,6 +254,8 @@ sql = convert('usr.name == "alice"', schemas=schemas, validate_schema=True)
 convert('usr.email == "test"', schemas=schemas, validate_schema=True)
 # => InvalidSchemaError: field not found in schema
 ```
+
+`FieldSchema.type` is the declared SQL type, or `None` (the default) where the schema does not say. A text-family type (`text`, `varchar`, ...) makes `+` a string concatenation, so a column with no declared type is not a string operand, a repeated one says nothing of its elements, and one named `created_at`, `updated_at`, `timestamp` or `ts` is a timestamp by its name, as a column no schema declares. Up to 0.27.0 the default was `"text"`, which made every column declared without a type, the introspected ones among them, a string: declare `type="text"` to keep that.
 
 Validation scope:
 - **Validates**: `table.field` references — table must exist in `schemas`, field must exist in that table's `Schema`
@@ -443,6 +447,10 @@ pycel2sql parses CEL but does not type-check it. It knows an operand's type only
 | `slots[0] != "x"` (an element of a `dyn` JSON list that may be JSON null) | all but OpenSearch | The JSON-null test with the index as a path step: `CASE WHEN jsonb_typeof(slots->0) = 'null' THEN TRUE ELSE slots->>0 != 'x' END`, `JSON_TYPE(slots->'$[0]')`, `json_type(slots, '$[0]')`, `JSON_TYPE(JSON_QUERY(slots, '$[0]'))`, Spark `is_variant_null(variant_get(parse_json(slots), '$[0]'))` (conformance SPEC.md, "Missing keys and JSON null"). Up to 0.26.0 this failed to convert on most dialects. |
 | `labels.map(x, x).all(y, ...)`, `!labels.map(x, x).exists(y, ...)` | all but Spark and OpenSearch | Guarded by the NULL test of the list `map()` or `filter()` reads, `CASE WHEN labels IS NOT NULL THEN ... END`; up to 0.26.0 the subquery over a NULL list gave no rows and `all()` was true. |
 | `size(product.keywords + ["x"])` (a repeated JSON column with no `element_type`) | PostgreSQL, DuckDB, BigQuery, Spark | Raises `UnsupportedDialectFeatureError`, as for a `dyn` variable; MySQL joins JSON arrays. Up to 0.26.0 a native array of text. |
+| `product.pair.a == product.pair.b`, `product.pair.a != product.slug`, `t.items.exists(v, v.color == product.slug)` (two values that can be null: a `dyn` JSON value beside another or beside a column) | all but OpenSearch | CEL's `null == null` is true, a missing key fails: `CASE WHEN Na OR Nb THEN Na AND Nb ELSE a = b END`, and `NOT (Na AND Nb)` for `!=`, wherever the comparison is, the top included; `N` is the JSON-null test of a `dyn` value (Spark `schema_of_variant(variant_get(parse_json(x), '$.k')) = 'VOID'`, NULL for a missing key) or `c IS NULL` for a column (conformance SPEC.md, "Two values that can be null"). OpenSearch raises `UnsupportedDialectFeatureError`. Up to 0.27.0 the plain comparison, or the constant JSON-null form, which was true for two JSON nulls under `!=` and false under `==`. |
+| `slots[0] != page.title` (a `dyn` value beside an operand that may fail but is never null: a value of a map variable, arithmetic, a call, an index) | all but OpenSearch | The JSON-null branch requires the operand: `CASE WHEN jsonb_typeof(slots->0) = 'null' AND page->>'title' IS NOT NULL THEN TRUE ELSE ... END`; up to 0.27.0 it was true where CEL fails. |
+| `!labels.map(x, x).exists_one(y, ...)` | all but Spark and OpenSearch | Guarded below the top by the NULL test of the list `map()` or `filter()` reads, as `exists()` is; up to 0.27.0 `NOT (0 = 1)` for a NULL list. |
+| `size(l.filter(__RESULT__, p)) == 1`, beside a column `__RESULT__` | Spark | The `filter()` accumulator name is free without regard to case: `(__result_1__, __RESULT__) -> ...`; up to 0.27.0 `__result__`, a duplicate lambda argument or a parameter that hid the column. |
 | `tags[0]`, `l.filter(...)[0]` (an element of a list of strings) | MySQL | Text: `t.tags->>'$[0]'`, `JSON_UNQUOTE(JSON_EXTRACT(l, '$[0]'))`; up to 0.25.0 the quoted JSON string. |
 
 ### Regular expressions
@@ -591,7 +599,7 @@ cel2sql is implemented in five languages. Every implementation converts CEL to S
 | .NET | [Cel2Sql.NET](https://github.com/SPANDigital/Cel2Sql.NET) | `Cel2Sql` (not yet on NuGet) | build from source |
 | Rust | [cel2sql-rs](https://github.com/SPANDigital/cel2sql-rs) | [`cel2sql`](https://crates.io/crates/cel2sql) | `cargo add cel2sql` |
 
-This library pins suite [v0.24.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.24.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
+This library pins suite [v0.25.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.25.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
 
 ## License
 
