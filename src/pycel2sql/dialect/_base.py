@@ -1285,6 +1285,15 @@ class Dialect(ABC):
         False."""
         return False
 
+    def write_json_list_concat_operand(
+        self, w: StringIO, write_array: WriteFunc, *, is_jsonb: bool
+    ) -> None:
+        """A list held in JSON (``write_array`` writes it as JSON) as an
+        operand of list concatenation, converted to the dialect's native list
+        so that it joins a native one. NULL for a NULL array. Default
+        (MySQL, whose lists are JSON arrays): the JSON array itself."""
+        write_array()
+
     def write_json_array_as_list(self, w: StringIO, write_array: WriteFunc) -> None:
         """A JSON array as a native list, the argument of a higher-order
         function (see ``comprehensions_as_lambdas``)."""

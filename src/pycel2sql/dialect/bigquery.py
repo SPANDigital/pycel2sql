@@ -248,6 +248,13 @@ class BigQueryDialect(Dialect):
         write_base()
         w.write(f", '$.{path}') IS NOT NULL")
 
+    def write_json_list_concat_operand(
+        self, w: StringIO, write_array: WriteFunc, *, is_jsonb: bool
+    ) -> None:
+        w.write("JSON_VALUE_ARRAY(")
+        write_array()
+        w.write(")")
+
     def write_json_array_elements(
         self, w: StringIO, is_jsonb: bool, as_text: bool, write_expr: WriteFunc
     ) -> None:

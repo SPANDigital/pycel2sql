@@ -231,6 +231,13 @@ class DuckDBDialect(Dialect):
         write_base()
         w.write(f", '$.{path}')")
 
+    def write_json_list_concat_operand(
+        self, w: StringIO, write_array: WriteFunc, *, is_jsonb: bool
+    ) -> None:
+        w.write("CAST(")
+        write_array()
+        w.write(" AS VARCHAR[])")
+
     def write_json_array_elements(
         self, w: StringIO, is_jsonb: bool, as_text: bool, write_expr: WriteFunc
     ) -> None:

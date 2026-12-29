@@ -344,3 +344,99 @@ def test_comprehension_over_empty_concatenation_keeps_the_guard() -> None:
         "NOT (CASE WHEN (string_list) IS NOT NULL THEN EXISTS (SELECT 1 FROM"
         " json_each(string_list) AS x WHERE x.value = 'a') END)"
     )
+
+
+# ---- A list held in JSON concatenated with a native list ----
+
+_JSON_LISTS = {
+    "product": Schema(
+        [
+            FieldSchema(
+                name="notes", type="jsonb", is_json=True, is_jsonb=True, repeated=True,
+                element_type="text",
+            ),
+            FieldSchema(name="aliases", type="json", is_json=True, repeated=True),
+        ]
+    ),
+    "t": _SCHEMAS["t"],
+}
+
+
+def _json_lists(cel: str, dialect) -> str:
+    return convert(
+        cel, dialect=dialect, schemas=_JSON_LISTS, json_variables={"doc": "list<string>"}
+    )
+
+
+@pytest.mark.parametrize(
+    ("dialect", "want"),
+    [
+        # Was product.notes || ARRAY['x']: PostgreSQL has no jsonb || text[].
+        (
+            PostgresDialect(),
+            "CARDINALITY(CASE WHEN product.notes IS NOT NULL THEN ARRAY(SELECT"
+            " jsonb_array_elements_text(product.notes)) || ARRAY['x'] END) = 1",
+        ),
+        (DuckDBDialect(), "array_length(CAST(product.notes AS VARCHAR[]) || ['x']) = 1"),
+        (BigQueryDialect(), "ARRAY_LENGTH(JSON_VALUE_ARRAY(product.notes) || ['x']) = 1"),
+        (
+            SparkDialect(),
+            "array_size(from_json(product.notes, 'ARRAY<STRING>') || array('x')) = 1",
+        ),
+        (MySQLDialect(), "JSON_LENGTH(JSON_MERGE_PRESERVE(product.notes, JSON_ARRAY('x'))) = 1"),
+    ],
+)
+def test_repeated_json_column_in_concatenation(dialect, want: str) -> None:
+    assert _json_lists('size(product.notes + ["x"]) == 1', dialect) == want
+
+
+def test_json_column_of_json_type_in_concatenation() -> None:
+    assert _json_lists('size(["x"] + product.aliases) == 1', PostgresDialect()) == (
+        "CARDINALITY(CASE WHEN product.aliases IS NOT NULL THEN ARRAY['x'] || ARRAY(SELECT"
+        " json_array_elements_text(product.aliases)) END) = 1"
+    )
+
+
+@pytest.mark.parametrize(
+    ("dialect", "want"),
+    [
+        (
+            PostgresDialect(),
+            "'y' = ANY(CASE WHEN doc->'labels' IS NOT NULL THEN ARRAY(SELECT"
+            " jsonb_array_elements_text(doc->'labels')) || ARRAY['z'] END)",
+        ),
+        (DuckDBDialect(), "'y' = ANY(CAST(doc->'labels' AS VARCHAR[]) || ['z'])"),
+        (
+            BigQueryDialect(),
+            "'y' IN UNNEST(JSON_VALUE_ARRAY(JSON_QUERY(doc, '$.labels')) || ['z'])",
+        ),
+        (
+            MySQLDialect(),
+            "JSON_OVERLAPS(JSON_ARRAY('y'), JSON_MERGE_PRESERVE(doc->'$.labels',"
+            " JSON_ARRAY('z')))",
+        ),
+    ],
+)
+def test_json_key_list_in_concatenation(dialect, want: str) -> None:
+    assert _json_lists('"y" in doc.labels + ["z"]', dialect) == want
+
+
+@pytest.mark.parametrize(
+    ("cel", "want"),
+    [
+        # = ANY(NULL || ['z']) is false on DuckDB: NOT made it true.
+        (
+            '!("y" in string_list + ["z"])',
+            "NOT (CASE WHEN string_list IS NOT NULL THEN 'y' = ANY(string_list || ['z']) END)",
+        ),
+        (
+            '!("y" in doc.labels + ["z"])',
+            "NOT (CASE WHEN (doc->'labels') IS NOT NULL THEN"
+            " 'y' = ANY(CAST(doc->'labels' AS VARCHAR[]) || ['z']) END)",
+        ),
+        # A literal list needs no guard.
+        ('!("y" in ["a"] + ["z"])', "NOT ('y' = ANY(['a'] || ['z']))"),
+    ],
+)
+def test_duckdb_membership_in_concatenation_is_guarded(cel: str, want: str) -> None:
+    assert _json_lists(cel, DuckDBDialect()) == want

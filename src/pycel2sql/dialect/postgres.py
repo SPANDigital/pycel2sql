@@ -122,6 +122,15 @@ class PostgresDialect(Dialect):
 
     # --- Arrays ---
 
+    def write_json_list_concat_operand(
+        self, w: StringIO, write_array: WriteFunc, *, is_jsonb: bool
+    ) -> None:
+        # No jsonb || text[]: the elements as a text[]. Over a NULL array it
+        # is the empty array, so the concatenation's NULL guard covers it.
+        w.write("ARRAY(SELECT ")
+        self.write_json_array_elements(w, is_jsonb, True, write_array)
+        w.write(")")
+
     def write_array_literal_open(self, w: StringIO) -> None:
         w.write("ARRAY[")
 

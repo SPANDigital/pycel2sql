@@ -1331,6 +1331,26 @@ class Converter(Interpreter[Token, None]):
             )
             self._w.write(" END")
             return
+        # So is membership in a concatenation there, with the NULL test of
+        # its lists: DuckDB's = ANY(l || ['z']) is false for a NULL l.
+        concat_test = (
+            self._list_null_test(rhs)
+            if not top
+            and self._dialect.list_column_membership_needs_guard()
+            and self._is_list_concatenation(self._unwrap(rhs))
+            else None
+        )
+        if concat_test is not None:
+            self._w.write("CASE WHEN ")
+            concat_test()
+            self._w.write(" THEN ")
+            self._dialect.write_array_membership(
+                self._w,
+                lambda: self._write_comparison_operand(lhs, rhs, bare_json=False),
+                lambda: self._visit_child(rhs),
+            )
+            self._w.write(" END")
+            return
         # x in [1, 2, 3] / x in arr -> x = ANY(ARRAY[...]) / x = ANY(arr).
         # The element is written first, as the left operand of a comparison.
         # It is the left operand of = ANY / IN, which a one-step JSON access
@@ -1733,8 +1753,19 @@ class Converter(Interpreter[Token, None]):
         conditional operand (conformance SPEC.md, "NULL lists in a
         concatenation"). Where the concatenation is a function call
         (``Dialect.list_concat_is_call``: MySQL), the operand is an argument
-        and takes no parentheses of its own."""
+        and takes no parentheses of its own.
+
+        A list held in JSON (a repeated JSON column, a list read from a JSON
+        key) is converted to the dialect's native list
+        (``Dialect.write_json_list_concat_operand``)."""
         node = self._unwrap(tree)
+        json_list = self._json_array_source(node, require_list=True)
+        if json_list is not None:
+            write_array, is_jsonb = json_list
+            self._dialect.write_json_list_concat_operand(
+                self._w, lambda: write_array(True), is_jsonb=is_jsonb
+            )
+            return
         in_place = self._dialect.guards_list_concat_operands_in_place()
         if in_place and isinstance(node, Tree) and node.data == "expr" and len(node.children) == 3:
             cond, when_true, when_false = node.children

@@ -13,6 +13,11 @@ empty concatenation.
     1   {"nums": [1, 10]}                 {"labels": ["a", "b"]}
     2   NULL                              NULL
     3   {"nums": [3]}                     {"labels": ["c"]}
+
+    id  notes (a repeated JSON column)
+    1   ["n"]
+    2   NULL
+    3   []
 """
 
 from __future__ import annotations
@@ -43,11 +48,16 @@ SCHEMAS = {
             FieldSchema("updated_at", type="timestamp"),
             FieldSchema("nums_doc", type="jsonb", is_json=True),
             FieldSchema("doc", type="jsonb", is_json=True),
+            FieldSchema(
+                "notes", type="jsonb", is_json=True, is_jsonb=True, repeated=True,
+                element_type="text",
+            ),
         ]
     )
 }
 JSON_VARIABLES = {"nums_doc": "list<int>", "doc": "list<string>"}
 _NUMS = ("'{\"nums\": [1, 10]}'", "NULL", "'{\"nums\": [3]}'")
+_NOTES = ("'[\"n\"]'", "NULL", "'[]'")
 _DOCS = ("'{\"labels\": [\"a\", \"b\"]}'", "NULL", "'{\"labels\": [\"c\"]}'")
 
 _TIMES = (
@@ -106,12 +116,13 @@ def fu_postgresql(pg_container) -> Iterator[_Db]:
         PostgresDialect(),
         [
             "CREATE TABLE fu_data (id INTEGER, string_list TEXT[], matrix TEXT[][],"
-            " created_at TIMESTAMP, updated_at TIMESTAMP, nums_doc JSONB, doc JSONB)",
+            " created_at TIMESTAMP, updated_at TIMESTAMP, nums_doc JSONB, doc JSONB, notes JSONB)",
             "INSERT INTO fu_data VALUES"
-            f" (1, ARRAY['unique'], ARRAY[ARRAY['a', 'b']], {_TIMES[0]}, {_NUMS[0]}, {_DOCS[0]}),"
-            f" (2, NULL, NULL, {_TIMES[1]}, NULL, NULL),"
+            f" (1, ARRAY['unique'], ARRAY[ARRAY['a', 'b']], {_TIMES[0]}, {_NUMS[0]}, {_DOCS[0]},"
+            f" {_NOTES[0]}),"
+            f" (2, NULL, NULL, {_TIMES[1]}, NULL, NULL, NULL),"
             f" (3, ARRAY['a', 'unique'], ARRAY[ARRAY['a', 'b'], ARRAY['c', 'd']], {_TIMES[2]},"
-            f" {_NUMS[2]}, {_DOCS[2]})",
+            f" {_NUMS[2]}, {_DOCS[2]}, {_NOTES[2]})",
         ],
     )
     conn.close()
@@ -136,13 +147,14 @@ def fu_mysql(mysql_container) -> Iterator[_Db]:
         MySQLDialect(),
         [
             "CREATE TABLE fu_data (id INTEGER, string_list JSON, matrix JSON,"
-            " created_at DATETIME, updated_at DATETIME, nums_doc JSON, doc JSON)",
+            " created_at DATETIME, updated_at DATETIME, nums_doc JSON, doc JSON, notes JSON)",
             "INSERT INTO fu_data VALUES"
             " (1, '[\"unique\"]', '[[\"a\", \"b\"]]', '2024-01-01 00:00:00', '2024-01-01 00:01:15',"
-            f" {_NUMS[0]}, {_DOCS[0]}),"
-            " (2, NULL, NULL, '2024-01-01 00:00:00', '2024-01-01 00:01:30', NULL, NULL),"
+            f" {_NUMS[0]}, {_DOCS[0]}, {_NOTES[0]}),"
+            " (2, NULL, NULL, '2024-01-01 00:00:00', '2024-01-01 00:01:30', NULL, NULL, NULL),"
             " (3, '[\"a\", \"unique\"]', '[[\"a\", \"b\"], [\"c\", \"d\"]]',"
-            f" '2024-01-01 00:00:00', '2024-01-01 00:00:30', {_NUMS[2]}, {_DOCS[2]})",
+            f" '2024-01-01 00:00:00', '2024-01-01 00:00:30', {_NUMS[2]}, {_DOCS[2]},"
+            f" {_NOTES[2]})",
         ],
     )
     conn.close()
@@ -159,13 +171,14 @@ def fu_sqlite() -> Iterator[_Db]:
         SQLiteDialect(),
         [
             "CREATE TABLE fu_data (id INTEGER, string_list TEXT, matrix TEXT,"
-            " created_at TEXT, updated_at TEXT, nums_doc TEXT, doc TEXT)",
+            " created_at TEXT, updated_at TEXT, nums_doc TEXT, doc TEXT, notes TEXT)",
             "INSERT INTO fu_data VALUES"
             " (1, '[\"unique\"]', '[[\"a\", \"b\"]]', '2024-01-01 00:00:00', '2024-01-01 00:01:15',"
-            f" {_NUMS[0]}, {_DOCS[0]}),"
-            " (2, NULL, NULL, '2024-01-01 00:00:00', '2024-01-01 00:01:30', NULL, NULL),"
+            f" {_NUMS[0]}, {_DOCS[0]}, {_NOTES[0]}),"
+            " (2, NULL, NULL, '2024-01-01 00:00:00', '2024-01-01 00:01:30', NULL, NULL, NULL),"
             " (3, '[\"a\", \"unique\"]', '[[\"a\", \"b\"], [\"c\", \"d\"]]',"
-            f" '2024-01-01 00:00:00', '2024-01-01 00:00:30', {_NUMS[2]}, {_DOCS[2]})",
+            f" '2024-01-01 00:00:00', '2024-01-01 00:00:30', {_NUMS[2]}, {_DOCS[2]},"
+            f" {_NOTES[2]})",
         ],
     )
     conn.close()
@@ -182,11 +195,12 @@ def fu_duckdb() -> Iterator[_Db]:
         DuckDBDialect(),
         [
             "CREATE TABLE fu_data (id INTEGER, string_list TEXT[], matrix TEXT[][],"
-            " created_at TIMESTAMP, updated_at TIMESTAMP, nums_doc JSON, doc JSON)",
+            " created_at TIMESTAMP, updated_at TIMESTAMP, nums_doc JSON, doc JSON, notes JSON)",
             "INSERT INTO fu_data VALUES"
-            f" (1, ['unique'], [['a', 'b']], {_TIMES[0]}, {_NUMS[0]}, {_DOCS[0]}),"
-            f" (2, NULL, NULL, {_TIMES[1]}, NULL, NULL),"
-            f" (3, ['a', 'unique'], [['a', 'b'], ['c', 'd']], {_TIMES[2]}, {_NUMS[2]}, {_DOCS[2]})",
+            f" (1, ['unique'], [['a', 'b']], {_TIMES[0]}, {_NUMS[0]}, {_DOCS[0]}, {_NOTES[0]}),"
+            f" (2, NULL, NULL, {_TIMES[1]}, NULL, NULL, NULL),"
+            f" (3, ['a', 'unique'], [['a', 'b'], ['c', 'd']], {_TIMES[2]}, {_NUMS[2]}, {_DOCS[2]},"
+            f" {_NOTES[2]})",
         ],
     )
     conn.close()
@@ -317,3 +331,25 @@ def test_membership_in_empty_concatenation_keeps_the_guard(
     db = _db(request, engine)
     assert db.values(cel) == expected
     assert db.values(cel.replace(" + []", "").replace("[] + ", "")) == expected
+
+
+# SQLite has no list concatenation.
+@pytest.mark.parametrize("engine", [_PG, _MY, _DUCK])
+@pytest.mark.parametrize(
+    ("cel", "expected"),
+    [
+        # PostgreSQL has no jsonb || text[]: the JSON list is made a text[].
+        ('size(fu_data.notes + ["x"])', [2, None, 1]),
+        ('size(["x"] + fu_data.notes) == 1', [False, None, True]),
+        ('!("n" in fu_data.notes + ["z"])', [False, None, True]),
+        ('size(doc.labels + ["x"])', [3, None, 2]),
+        ('!("y" in doc.labels + ["z"])', [True, None, True]),
+        ('!("c" in doc.labels + ["z"])', [True, None, False]),
+        # Away from the top, DuckDB's = ANY(NULL || ['z']) was false.
+        ('!("y" in string_list + ["z"])', [True, None, True]),
+        ('size(doc.labels + string_list)', [3, None, 3]),
+        ('size(fu_data.notes + doc.labels)', [3, None, 1]),
+    ],
+)
+def test_json_list_in_concatenation(request, engine: str, cel: str, expected: list[Any]) -> None:
+    assert _db(request, engine).values(cel) == expected
