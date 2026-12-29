@@ -5556,19 +5556,15 @@ class Converter(Interpreter[Token, None]):
         stores NULL lists (SPEC.md, "NULL list columns"), a repeated JSON
         column, or a split, which is NULL for a NULL string; the last two on
         BigQuery too, which stores no NULL array but may hold a NULL JSON
-        value or string; those two only for ``size()`` of ``map()`` or
-        ``filter()`` (``for_size``). SPEC.md now guards a repeated JSON column
-        under ``all()`` and ``exists()`` too, but its cases over
-        ``product.tags`` and ``product.items``, declared as ``product.notes``
-        is, expect no guard (see conformance/gaps.yaml). None otherwise."""
+        value or string; a split only for ``size()`` of ``map()`` or
+        ``filter()`` (``for_size``). None otherwise."""
         key_list = self._json_key_list(source)
         if key_list is not None:
             return lambda: self._write_json_key_list_guard(key_list)
         if (
             self._is_native_list_column(source) and self._dialect.list_columns_can_be_null()
-        ) or (
-            for_size
-            and (self._is_repeated_json_column(source) or self._is_split_call(source))
+        ) or self._is_repeated_json_column(source) or (
+            for_size and self._is_split_call(source)
         ):
             def write_guard() -> None:
                 self._visit_child(source)

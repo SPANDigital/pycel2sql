@@ -269,12 +269,12 @@ class TestNullListColumns:
         )
         assert _t('t.arr.all(x, x == "a")', BQ).startswith("NOT EXISTS")
 
-    def test_repeated_json_column_is_not_guarded(self) -> None:
+    def test_repeated_json_column_is_guarded(self) -> None:
         schemas = {
             "p": Schema([FieldSchema("tags", type="jsonb", repeated=True, is_json=True, is_jsonb=True)])
         }
         got = convert('p.tags.all(t, t != "x")', dialect=PG, schemas=schemas)
-        assert got.startswith("NOT EXISTS")
+        assert got.startswith("CASE WHEN p.tags IS NOT NULL THEN NOT EXISTS")
 
     def test_opensearch_negated_exists_fails(self) -> None:
         with pytest.raises(UnsupportedDialectFeatureError):

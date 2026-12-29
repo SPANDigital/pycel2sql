@@ -112,10 +112,11 @@ class TestJsonObjectElements:
 
     def test_all_json_column(self):
         # all() over a list of objects reading a field of the element
-        # (conformance SPEC.md, "Missing keys and JSON null").
+        # (conformance SPEC.md, "Missing keys and JSON null"), guarded as a
+        # repeated JSON column ("NULL list columns").
         assert _convert("t.parts.all(p, has(p.sku.code))", PG) == (
-            "FALSE NOT IN (SELECT p->'sku'->'code' IS NOT NULL"
-            " FROM json_array_elements(t.parts) AS p)"
+            "CASE WHEN t.parts IS NOT NULL THEN FALSE NOT IN (SELECT"
+            " p->'sku'->'code' IS NOT NULL FROM json_array_elements(t.parts) AS p) END"
         )
 
     def test_spark_elements_stay_strings(self):

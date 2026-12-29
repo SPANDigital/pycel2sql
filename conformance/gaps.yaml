@@ -60,22 +60,4 @@
 # This file belongs to this repository. scripts/sync-conformance.sh never
 # touches it.
 
-- id: json/json_repeated_list_all_null
-  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
-  reason: >-
-    Real defect: all() over the repeated JSON field product.notes has no
-    NULL-list guard, so rows 4 to 7 (notes NULL) are selected where CEL
-    fails. Not fixed because the suite contradicts itself: product.tags and
-    product.items are declared exactly as product.notes is (jsonb, json,
-    repeated, element_type text), and 21 cases over them (20 json/json_array_*
-    cases, all() and exists() away from the top, and
-    json/json_dyn_list_exists_all_outer_element_conditional), 105 units, still
-    expect no guard. Guarding notes would fail those; the suite needs to decide.
-- id: json/json_repeated_list_exists_negated_null
-  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
-  reason: >-
-    Real defect: exists() under NOT over the repeated JSON field
-    product.notes has no NULL-list guard (rows 4 to 7). Not fixed for the
-    reason given for json/json_repeated_list_all_null: the json/json_array_*
-    cases over product.tags and product.items, declared the same, expect no
-    guard.
+[]

@@ -218,10 +218,11 @@ class TestDuckDBComprehensionConditionIsWhole:
 
     def test_all_like(self):
         # all() over a list of objects selects its predicate, which is then a
-        # value, not a whole condition: the access is parenthesized.
+        # value, not a whole condition: the access is parenthesized. The
+        # repeated JSON column is guarded (SPEC.md, "NULL list columns").
         assert _convert('t.items.all(i, i.name.startsWith("a"))', DU) == (
-            "FALSE NOT IN (SELECT (i->>'name') LIKE 'a%' ESCAPE '\\'"
-            " FROM UNNEST(CAST(t.items AS JSON[])) AS _t(i))"
+            "CASE WHEN t.items IS NOT NULL THEN FALSE NOT IN (SELECT (i->>'name') LIKE 'a%'"
+            " ESCAPE '\\' FROM UNNEST(CAST(t.items AS JSON[])) AS _t(i)) END"
         )
 
     def test_compound_condition_keeps_parentheses(self):
