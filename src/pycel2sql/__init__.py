@@ -61,10 +61,19 @@ __all__ = [
 _parser = CELParser()
 
 
+# Brackets a source may nest before it is parsed, whatever max_depth is
+# below it: parentheses are no node of CEL's syntax tree and do not count
+# toward max_depth, but the parser recurses on them, so a source nested
+# deeper than this, or than max_depth if that is higher, is refused before it
+# is parsed (conformance SPEC.md, "Limits": only beyond 150 pairs).
+_BRACKET_CAP = 150
+
+
 def _parse(cel_expr: str, max_depth: int | None) -> Any:
     """Parse ``cel_expr``, first refusing a source whose brackets nest deeper
-    than ``max_depth`` (conformance SPEC.md, "Limits")."""
-    limit = DEFAULT_MAX_RECURSION_DEPTH if max_depth is None else max_depth
+    than 150 or ``max_depth``, whichever is higher (conformance SPEC.md,
+    "Limits"). The expression's own depth is checked after parsing."""
+    limit = max(DEFAULT_MAX_RECURSION_DEPTH if max_depth is None else max_depth, _BRACKET_CAP)
     depth = bracket_depth(cel_expr)
     if depth > limit:
         raise MaxDepthExceededError(

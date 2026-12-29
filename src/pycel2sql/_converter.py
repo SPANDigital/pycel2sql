@@ -185,6 +185,46 @@ def _has_top_level_operator(sql: str) -> bool:
     return False
 
 
+# The text family (conformance SPEC.md, "Addition and concatenation"): a
+# column declared with one of these names is a string.
+_TEXT_FAMILY = frozenset(
+    {
+        "string", "text", "varchar", "char", "character", "character varying",
+        "bpchar", "tinytext", "mediumtext", "longtext", "keyword",
+    }
+)
+_INT_FAMILY = frozenset(
+    {"int", "integer", "bigint", "smallint", "tinyint", "int64", "int32", "long"}
+)
+_DOUBLE_FAMILY = frozenset({"double", "double precision", "float64", "float8"})
+
+
+def _normalize_type(declared: str) -> str:
+    """A declared type name, lower-cased, without an argument in parentheses
+    (``VARCHAR(255)`` is ``varchar``) and with single spaces."""
+    t = declared.strip().lower()
+    if not t.startswith(("list<", "map<", "object<")):
+        paren = t.find("(")
+        if paren >= 0 and t.endswith(")"):
+            t = t[:paren]
+        t = " ".join(t.split())
+    return t
+
+
+def _cel_element_type(declared: str) -> str:
+    """The CEL type a declared element type names: ``string`` for the text
+    family, ``int`` for an integer type (``bigint``), ``double`` for a
+    double, else the normalized name."""
+    t = _normalize_type(declared)
+    if t in _TEXT_FAMILY:
+        return "string"
+    if t in _INT_FAMILY:
+        return "int"
+    if t in _DOUBLE_FAMILY:
+        return "double"
+    return t
+
+
 def _is_string_token(token: Token) -> bool:
     return token.type in ("STRING_LIT", "MLSTRING_LIT")
 
@@ -382,9 +422,11 @@ _LIST_RULES = frozenset({"exprlist", "fieldinits", "mapinits"})
 def _is_cel_node(node: Tree[Token]) -> bool:
     """Whether the parse-tree node ``node`` is a node of the CEL expression
     (an operator, a call, a selection, an index, a literal, an identifier,
-    a list or map, or a pair of parentheses), counted against ``max_depth``."""
+    a list or map), counted against ``max_depth``. A pair of parentheses is
+    none: CEL's syntax tree has no node for it (conformance SPEC.md,
+    "Limits")."""
     data = node.data
-    if data in _LIST_RULES:
+    if data in _LIST_RULES or data == "paren_expr":
         return False
     if data in _PRECEDENCE_RULES:
         return len(node.children) != 1
@@ -534,6 +576,10 @@ class Converter(Interpreter[Token, None]):
         # the comprehension, one per nesting: a comprehension's list is read
         # in that scope, and it is restored when the comprehension ends.
         self._outer_bindings: dict[str, list[_Binding]] = {}
+        # The tree convert() was given, and the names of the form of a Spark
+        # filter() accumulator in it (see _accumulator_name), read once.
+        self._root_tree: Branch | None = None
+        self._accumulator_like_names: set[str] | None = None
         self._validate_schema = validate_schema
         self._json_variables: frozenset[str] = frozenset(json_variables or ())
         # The CEL type of each JSON variable's values, where the caller gave it.
@@ -653,6 +699,8 @@ class Converter(Interpreter[Token, None]):
         (conformance SPEC.md, "Limits"). Parameterized, the text and bytes
         bound to it count as they would written inline."""
         tree_depth = self.check_nesting(tree)
+        self._root_tree = tree
+        self._accumulator_like_names = None
         with recursion_room(tree_depth):
             self.visit(tree)
         result = self.result
@@ -2083,11 +2131,10 @@ class Converter(Interpreter[Token, None]):
         value (``doc.labels`` for ``doc: map<string,list<string>>``)."""
         found = self._list_field(node)
         if found is not None and found.repeated:
-            element = found.element_type.strip().lower()
+            element = _cel_element_type(found.element_type)
             if element:
-                element = "string" if element in self._STRING_COLUMN_TYPES else element
                 return f"list<{element}>"
-            declared = found.type.strip().lower()
+            declared = _normalize_type(found.type)
             if declared.startswith("list<"):
                 return declared
             if declared in self._STRING_COLUMN_TYPES:
@@ -2298,15 +2345,18 @@ class Converter(Interpreter[Token, None]):
         if json_list is not None:
             write_json, is_jsonb, element_type = json_list
             makes_text = self._dialect.json_list_concat_makes_text_elements()
-            if makes_text and self._is_dyn_json_variable(node):
-                # A dyn variable's list has no type for a native array
-                # (conformance SPEC.md, "JSON lists", JSON lists of numbers).
+            if makes_text and (
+                self._is_dyn_json_variable(node) or self._is_untyped_json_column(node)
+            ):
+                # A dyn variable's list, or a repeated JSON column's with no
+                # element_type, has no type for a native array (conformance
+                # SPEC.md, "JSON lists", JSON lists of numbers).
                 raise UnsupportedDialectFeatureError(
                     "a JSON list whose element type is not declared cannot be"
                     " concatenated",
                     f"{type(self._dialect).__name__} reads a JSON list in a"
-                    " concatenation as a native array, and a dyn variable's"
-                    " elements have no declared type",
+                    " concatenation as a native array, and its elements have no"
+                    " declared type",
                 )
             native = element_type in self._dialect.json_list_native_element_types()
             if makes_text and not native and element_type not in ("string", "dyn"):
@@ -2377,9 +2427,7 @@ class Converter(Interpreter[Token, None]):
         if test is not None:
             self._w.write(" END")
 
-    _STRING_COLUMN_TYPES = frozenset(
-        {"text", "string", "varchar", "char", "character varying", "character"}
-    )
+    _STRING_COLUMN_TYPES = _TEXT_FAMILY
     _JSON_COLUMN_TYPES = frozenset({"", "json", "jsonb", "dyn"})
 
     def _concat_json_list(
@@ -2432,13 +2480,25 @@ class Converter(Interpreter[Token, None]):
                 element_type = self._column_element_type(column)
         return lambda: write_array(True), is_jsonb, element_type
 
+    def _is_untyped_json_column(self, node: Branch) -> bool:
+        """Whether ``node`` names a repeated JSON column (``keywords``,
+        ``product.keywords``) whose schema gives no ``element_type``."""
+        if not isinstance(node, Tree) or node.data not in ("ident", "member_dot"):
+            return False
+        found = self._list_field(node)
+        return (
+            found is not None
+            and found.repeated
+            and (found.is_json or found.is_jsonb)
+            and not found.element_type.strip()
+            and not found.schema
+        )
+
     def _column_element_type(self, field: FieldSchema) -> str:
         """The CEL type of an element of a repeated JSON column, read from its
         ``element_type``: ``string`` for a text type, ``dyn`` for none or a
         JSON type, else the declared type."""
-        element = field.element_type.strip().lower()
-        if element in self._STRING_COLUMN_TYPES:
-            return "string"
+        element = _cel_element_type(field.element_type)
         if element in self._JSON_COLUMN_TYPES:
             return "dyn"
         return element
@@ -4404,7 +4464,7 @@ class Converter(Interpreter[Token, None]):
             for schema in self._schemas.values():
                 found = schema.find_field(name)
                 if found is not None:
-                    return found.type.strip().lower()
+                    return _normalize_type(found.type)
             return None
         if node.data == "member_dot" and self._obj_is_bare_root(node.children[0]):
             table = self._get_root_ident(node.children[0])
@@ -4414,7 +4474,7 @@ class Converter(Interpreter[Token, None]):
                     table_schema.find_field(str(node.children[1])) if table_schema else None
                 )
                 if found is not None and not found.repeated:
-                    return found.type.strip().lower()
+                    return _normalize_type(found.type)
         return None
 
     @classmethod
@@ -4496,7 +4556,7 @@ class Converter(Interpreter[Token, None]):
         found = self._object_path_field(node)
         if found is None or found.repeated:
             return None
-        return found.type.strip().lower()
+        return _normalize_type(found.type)
 
     def _object_path_field(self, node: Branch) -> FieldSchema | None:
         """The field that ``table.a.b...`` names, through object fields
@@ -5348,12 +5408,55 @@ class Converter(Interpreter[Token, None]):
             # An empty array of the list's own type, where its element type
             # cannot be named (a list of rows).
             self._w.write(f"slice({list_sql}, 1, 0)")
+        acc = self._accumulator_name(iter_var, (source, args[1]))
         self._w.write(
-            f", (__result__, {iter_var}) -> CASE {predicate_sql}"
-            f" WHEN TRUE THEN concat(__result__, array({iter_var}))"
-            " WHEN FALSE THEN __result__ END)"
+            f", ({acc}, {iter_var}) -> CASE {predicate_sql}"
+            f" WHEN TRUE THEN concat({acc}, array({iter_var}))"
+            f" WHEN FALSE THEN {acc} END)"
         )
         self._check_limits()
+
+    def _accumulator_name(self, iter_var: str, parts: Sequence[Branch]) -> str:
+        """The name of a Spark ``filter()`` accumulator: ``__result__``, or
+        the first of ``__result_1__``, ``__result_2__``, ... that is not
+        taken. A name is taken by the iteration variable, by an identifier
+        the list or the predicate (``parts``) references (a column, a field
+        of a row), or by an enclosing iteration variable, a parameter of a
+        lambda around the ``aggregate()``. A lambda inside the parts binds
+        its own accumulator, which does not count (conformance SPEC.md,
+        "Comprehensions on Spark"). Names of that form are rare, so the
+        parts are read only where the expression has one."""
+        if self._accumulator_like_names is None and self._root_tree is not None:
+            self._accumulator_like_names = self._names_like_accumulator(self._root_tree)
+        taken = {iter_var, *self._comprehension_vars}
+        if self._accumulator_like_names is None or self._accumulator_like_names:
+            for part in parts:
+                taken |= self._names_like_accumulator(part)
+        name, n = "__result__", 0
+        while name in taken:
+            n += 1
+            name = f"__result_{n}__"
+        return name
+
+    def _names_like_accumulator(self, tree: Branch | None) -> set[str]:
+        """The identifiers and field names in ``tree``, as the SQL names them
+        (column aliases resolved), of the form ``__result...__``.
+        Iterative."""
+        found: set[str] = set()
+        pending: list[Branch] = [tree] if isinstance(tree, Tree) else []
+        while pending:
+            node = pending.pop()
+            if not isinstance(node, Tree):
+                continue
+            for child in node.children:
+                if isinstance(child, Tree):
+                    pending.append(child)
+                elif isinstance(child, Token) and child.type == "IDENT":
+                    name = str(child)
+                    for candidate in (name, self._column_aliases.get(name, name)):
+                        if candidate.startswith("__result") and candidate.endswith("__"):
+                            found.add(candidate)
+        return found
 
     def _lambda_element_type(self, source: Branch) -> str | None:
         """The CEL type of an element of the list ``source`` of a Spark
@@ -5365,7 +5468,21 @@ class Converter(Interpreter[Token, None]):
         node = self._unwrap(source)
         while isinstance(node, Tree):
             if self._json_array_source(node) is not None:
-                # from_json(L, 'ARRAY<STRING>').
+                # from_json(L, 'ARRAY<STRING>'), where the element type is
+                # declared; a dyn variable, a dyn list under a JSON column and
+                # a repeated JSON column with no element_type have none, and
+                # take slice(L, 1, 0).
+                json_list = self._concat_json_list(node)
+                if json_list is not None and json_list[2] == "dyn":
+                    found = (
+                        self._list_field(node)
+                        if node.data in ("ident", "member_dot")
+                        else None
+                    )
+                    # A column of JSON objects (element_type json) is read
+                    # as strings too.
+                    if found is None or not found.repeated or not found.element_type.strip():
+                        return None
                 return "string"
             if node.data == "member_dot_arg" and len(node.children) > 1:
                 method = str(node.children[1])
@@ -5395,8 +5512,8 @@ class Converter(Interpreter[Token, None]):
                     element = self._column_element_type(found)
                     if not found.element_type.strip() and not (found.is_json or found.is_jsonb):
                         # A repeated column's type is its element's.
-                        declared = found.type.strip().lower()
-                        if declared in self._STRING_COLUMN_TYPES:
+                        declared = _cel_element_type(found.type)
+                        if declared == "string":
                             return "string"
                         element = "" if declared.startswith("list<") else declared
                     return element if element and element != "dyn" else None
@@ -5629,7 +5746,7 @@ class Converter(Interpreter[Token, None]):
                 found = table_schema.find_field(str(node.children[1])) if table_schema else None
         if found is None:
             return None
-        element_type = found.element_type.strip().lower()
+        element_type = _normalize_type(found.element_type)
         if element_type in ("json", "jsonb", "nested") or found.schema:
             return "object" if found.repeated else "none"
         if found.is_json or found.is_jsonb:
@@ -5670,11 +5787,11 @@ class Converter(Interpreter[Token, None]):
         json_source = self._json_array_source(source)
         if json_source is not None:
             write_array, is_jsonb = json_source
-            # On PostgreSQL an alias that hides a variable names the column
-            # too: AS page(page).
+            # On PostgreSQL an alias that hides a name of the scope around it
+            # names the column too: AS page(page) (conformance SPEC.md, "JSON
+            # lists", an iteration variable with the name of a variable).
             alias = self._dialect.json_comprehension_alias(
-                iter_var,
-                shadows_variable=iter_var in self._json_variables or iter_var in self._schemas,
+                iter_var, shadows_variable=self._iter_var_hides_name(iter_var)
             )
             if elements_as_json:
                 self._dialect.write_json_array_comprehension_source(
@@ -5744,6 +5861,20 @@ class Converter(Interpreter[Token, None]):
         if top:
             self._mark_top(pred)
         self._visit_predicate(pred)
+
+    def _iter_var_hides_name(self, iter_var: str) -> bool:
+        """Whether the iteration variable ``iter_var`` has the name of
+        something the scope around its comprehension can name: a variable of
+        the environment (a JSON variable, a table, a column of any schema),
+        whether the condition uses it or not, or an enclosing iteration
+        variable. Read in the scope around the comprehension
+        (``_outer_scope``)."""
+        if iter_var in self._json_variables or iter_var in self._schemas:
+            return True
+        if any(schema.find_field(iter_var) is not None for schema in self._schemas.values()):
+            return True
+        stack = self._outer_bindings.get(iter_var)
+        return bool(stack) and stack[-1][0]
 
     def _binding(self, name: str) -> _Binding:
         """The binding of ``name`` as an iteration variable, as it stands."""

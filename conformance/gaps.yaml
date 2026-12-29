@@ -64,14 +64,6 @@
   dialects: [duckdb, mysql, postgresql, sqlite]
   reason: >-
     Real defect: all() over map() of a NULL list is not guarded, so it is true for a NULL list.
-- id: json/filter_accumulator_name_taken
-  dialects: [spark]
-  reason: >-
-    Real defect: the Spark filter() accumulator __result__ captures the column product.__result__.
-- id: json/json_dyn_variable_filter_not_equals_missing_key
-  dialects: [spark]
-  reason: >-
-    Text only: Spark filter() start is CAST(array() AS ARRAY<STRING>), where the suite pins slice(L, 1, 0); the types agree here.
 - id: json/json_dyn_variable_list_index_null_element_equals_negated
   dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
   reason: >-
@@ -96,46 +88,3 @@
   dialects: [bigquery, duckdb, mysql, postgresql, sqlite]
   reason: >-
     Real defect: a negated exists() over filter(map()) of a NULL dyn list is not guarded, so it is true for a NULL list.
-- id: json/json_typed_int_repeated_list_concatenation_membership_negated
-  dialects: [bigquery, duckdb, postgresql, spark]
-  reason: >-
-    Real defect: element_type bigint is not read as int, so the concatenation is refused.
-- id: json/json_typed_int_repeated_list_concatenation_size
-  dialects: [bigquery, duckdb, postgresql, spark]
-  reason: >-
-    Real defect: element_type bigint is not read as int, so the concatenation is refused.
-- id: json/json_untyped_repeated_list_concatenation_membership
-  dialects: [bigquery, duckdb, postgresql, spark]
-  reason: >-
-    Real defect: converts as a text array where the suite expects unsupported-dialect-feature.
-- id: json/json_untyped_repeated_list_concatenation
-  dialects: [bigquery, duckdb, postgresql, spark]
-  reason: >-
-    Real defect: converts as a text array where the suite expects unsupported-dialect-feature.
-- id: json/loop_variable_shadows_unused_variable
-  dialects: [postgresql]
-  reason: >-
-    Real defect: PostgreSQL AS age without a column name, so age is the int column (invalid input syntax for type bigint).
-- id: json/loop_variable_shadows_variable_used_outside
-  dialects: [postgresql]
-  reason: >-
-    Real defect: PostgreSQL AS name without a column name, so name is the outer column.
-- id: json/nested_loop_variable_reused_all
-  dialects: [postgresql]
-  reason: >-
-    Real defect: PostgreSQL AS x without a column name, so x is the outer iteration variable.
-- id: json/nested_loop_variable_reused_exists
-  dialects: [postgresql]
-  reason: >-
-    Real defect: PostgreSQL AS x without a column name, so x is the outer iteration variable.
-- id: json/nested_loop_variable_reused_filter
-  dialects: [postgresql]
-  reason: >-
-    Real defect: PostgreSQL AS x without a column name, so x is the outer iteration variable.
-- id: json/nested_loop_variable_reused_map
-  dialects: [postgresql]
-  reason: >-
-    Real defect: PostgreSQL AS x without a column name, so x is the outer iteration variable.
-- id: limits/redundant_parentheses_beyond_depth_converts
-  reason: >-
-    Real defect: parentheses count toward depth, so 120 pairs are refused (bracket nesting 120 exceeds limit 100).

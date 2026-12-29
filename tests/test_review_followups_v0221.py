@@ -412,10 +412,9 @@ def test_repeated_json_column_in_concatenation(dialect, want: str) -> None:
 
 
 def test_json_column_of_json_type_in_concatenation() -> None:
-    assert _json_lists('size(["x"] + product.aliases) == 1', PostgresDialect()) == (
-        "CARDINALITY(CASE WHEN product.aliases IS NOT NULL THEN ARRAY['x'] || ARRAY(SELECT"
-        " json_array_elements_text(product.aliases)) END) = 1"
-    )
+    # No element_type: refused like a dyn variable since v0.24.0.
+    with pytest.raises(UnsupportedDialectFeatureError):
+        _json_lists('size(["x"] + product.aliases) == 1', PostgresDialect())
 
 
 @pytest.mark.parametrize(
@@ -493,16 +492,16 @@ def _numbers(cel: str, dialect) -> str:
 @pytest.mark.parametrize(
     "cel",
     [
-        # A repeated JSON column of numbers: text[] || integer[] on
-        # PostgreSQL; STRING and INT64 arrays on BigQuery. (A JSON variable's
-        # list of numbers is a typed array since v0.23.0.)
+        # A repeated JSON column of numbers (element_type bigint) is a typed
+        # native array since v0.24.0, as a JSON variable's list of numbers is
+        # since v0.23.0.
         "size(ids + [1]) == 2",
         "size(t.ids + [1]) == 2",
     ],
 )
-def test_json_list_of_numbers_in_concatenation_is_refused(dialect, cel: str) -> None:
-    with pytest.raises(UnsupportedDialectFeatureError):
-        _numbers(cel, dialect)
+def test_json_list_of_numbers_in_concatenation_is_typed(dialect, cel: str) -> None:
+    sql = _numbers(cel, dialect)
+    assert any(t in sql for t in ("BIGINT[]", "INT64", "ARRAY<BIGINT>")), sql
 
 
 def test_mysql_keeps_json_lists_of_numbers() -> None:
@@ -516,11 +515,16 @@ def test_mysql_keeps_json_lists_of_numbers() -> None:
     [
         'size(doc.labels + ["x"]) == 2',
         'size(notes + ["x"]) == 2',
-        'size(items + ["x"]) == 2',  # no element type: dyn
     ],
 )
-def test_json_lists_of_strings_and_dyn_are_converted(cel: str) -> None:
+def test_json_lists_of_strings_are_converted(cel: str) -> None:
     assert "ARRAY(SELECT jsonb_array_elements_text(" in _numbers(cel, PostgresDialect())
+
+
+def test_untyped_repeated_json_column_in_concatenation_is_refused() -> None:
+    # No element type: refused like a dyn variable since v0.24.0.
+    with pytest.raises(UnsupportedDialectFeatureError):
+        _numbers('size(items + ["x"]) == 2', PostgresDialect())
 
 
 # ---- A repeated JSON column named by itself ----
