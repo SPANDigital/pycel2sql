@@ -344,6 +344,15 @@ class BigQueryDialect(Dialect):
         write_dur()
         w.write(")")
 
+    def write_timestamp_conditional_move(
+        self, w: StringIO, op: str, write_value: WriteFunc, write_case: WriteFunc
+    ) -> None:
+        # TIMESTAMP_ADD takes only INTERVAL n unit with an INT64 n; a CASE of
+        # intervals takes the TIMESTAMP + INTERVAL operator.
+        write_value()
+        w.write(f" {op} ")
+        write_case()
+
     def write_date_arithmetic(
         self,
         w: StringIO,

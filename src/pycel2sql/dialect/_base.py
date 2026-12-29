@@ -781,6 +781,17 @@ class Dialect(ABC):
         w.write(" - ")
         write_rhs()
 
+    def write_timestamp_conditional_move(
+        self, w: StringIO, op: str, write_value: WriteFunc, write_case: WriteFunc
+    ) -> None:
+        """A timestamp moved by a conditional of durations, ``write_case``
+        writing the parenthesized ``CASE`` whose branches are durations
+        (conformance SPEC.md, "A timestamp moved by a computed duration").
+        Default: as a move by one duration (``write_temporal_arithmetic``).
+        BigQuery uses the ``TIMESTAMP + INTERVAL`` operator; MySQL, which has
+        no interval value, refuses it."""
+        self.write_temporal_arithmetic(w, op, "timestamp", write_value, write_case)
+
     def supports_duration_values(self) -> bool:
         """Whether a duration outside timestamp arithmetic (either side of
         ``duration("10s") > duration("9s")``, or ``ts1 - ts2``) is a value

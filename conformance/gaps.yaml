@@ -92,44 +92,6 @@
     compared with an operand that CEL can reject is written x != get_json_object(page, '$.title');
     the suite expects CASE WHEN F(e) THEN x <=> e END (NOT (x <=> e) for !=), so a NULL operand
     still gives a value.
-- id: durations/duration_in_list
-  dialects: [mysql, sqlite, opensearch]
-  reason: >-
-    Real defect. A duration in `in` is converted; the suite expects unsupported-dialect-feature (a
-    duration outside timestamp arithmetic; on SQLite '+60 minutes' is not '+1 hours' as text).
-- id: durations/timestamp_minus_duration_sum
-  dialects: [postgresql, duckdb, spark]
-  reason: >-
-    Text only. created_at - (INTERVAL '1 HOUR' + INTERVAL '1 MINUTE'); the suite expects created_at
-    - INTERVAL '1 HOUR' - INTERVAL '1 MINUTE'.
-- id: durations/timestamp_minus_duration_sum
-  dialects: [mysql, sqlite, bigquery, opensearch]
-  reason: >-
-    Real defect. As timestamp_plus_duration_sum: MySQL parentheses are a syntax error, SQLite
-    REPLACE(strftime(...)) is NULL, BigQuery/OpenSearch TIMESTAMP_SUB/DATE_SUB of
-    TIMESTAMP_ADD/DATE_ADD(INTERVAL, INTERVAL) is invalid.
-- id: durations/timestamp_plus_conditional_duration
-  dialects: [mysql]
-  reason: >-
-    Real defect. Converted to created_at + (CASE ... THEN INTERVAL 1 HOUR ... END), a syntax error
-    on MySQL; the suite expects unsupported-dialect-feature.
-- id: durations/timestamp_plus_conditional_duration
-  dialects: [bigquery]
-  reason: >-
-    Real defect. TIMESTAMP_ADD(created_at, (CASE ... END)) is invalid; the suite expects created_at
-    + (CASE ... END).
-- id: durations/timestamp_plus_duration_sum
-  dialects: [postgresql, duckdb, spark]
-  reason: >-
-    Text only. created_at + (INTERVAL '1 HOUR' + INTERVAL '1 MINUTE'); the suite expects the steps
-    flat: created_at + INTERVAL '1 HOUR' + INTERVAL '1 MINUTE'.
-- id: durations/timestamp_plus_duration_sum
-  dialects: [mysql, sqlite, bigquery, opensearch]
-  reason: >-
-    Real defect. A sum of durations is one parenthesised operand: MySQL created_at + (INTERVAL 1
-    HOUR + INTERVAL 1 MINUTE) is a syntax error; SQLite julianday(created_at, (strftime(..., '+1
-    hours', '+1 minutes'))) is NULL; BigQuery/OpenSearch TIMESTAMP_ADD/DATE_ADD of two intervals is
-    invalid. The suite moves the timestamp step by step.
 - id: json/json_dyn_list_exists_negated_concat
   dialects: [spark]
   reason: >-

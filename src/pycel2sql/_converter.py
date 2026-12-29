@@ -1011,6 +1011,15 @@ class Converter(Interpreter[Token, None]):
         # is a condition at the top, _visit_predicate has written it already.
         # Away from the top a JSON value that may be missing is not: CEL
         # fails on it ("Missing keys and JSON null").
+        # A duration in a list is a duration outside timestamp arithmetic,
+        # which has no value that compares on MySQL, SQLite and OpenSearch
+        # (conformance SPEC.md, "Durations outside timestamp arithmetic").
+        if not self._dialect.supports_duration_values() and self._is_duration_value(lhs):
+            raise UnsupportedDialectFeatureError(
+                "a duration outside timestamp arithmetic is not supported",
+                f"{type(self._dialect).__name__} has no interval value to test "
+                "membership by length",
+            )
         if _is_empty_list_literal(rhs):
             if not top and self._is_json_value(lhs):
                 self._w.write("CASE WHEN ")
@@ -5134,13 +5143,103 @@ class Converter(Interpreter[Token, None]):
             )
         return self._is_duration_call(node)
 
+    def _duration_terms(self, op: str, duration: Branch) -> list[tuple[str, Branch]]:
+        """``duration`` as the signed durations a timestamp is moved by, in
+        order: a sum or difference of ``duration()`` calls is each in turn,
+        with the sign it has in the whole, so ``x - (d1 + d2)`` is ``x - d1 -
+        d2`` and ``x - (d1 - d2)`` is ``x - d1 + d2`` (conformance SPEC.md,
+        "A timestamp moved by a computed duration"). Anything else is the one
+        term ``(op, duration)``. Each node is read once."""
+        flip = {"+": "-", "-": "+"}
+        terms: list[tuple[str, Branch]] = []
+
+        def walk(sign: str, tree: Branch) -> bool:
+            node = self._unwrap(tree)
+            if (
+                isinstance(node, Tree)
+                and node.data == "addition"
+                and len(node.children) == 2
+                and isinstance(node.children[0], Tree)
+                and node.children[0].data in ("addition_add", "addition_sub")
+                and node.children[0].children
+            ):
+                op_node, rhs = node.children
+                assert isinstance(op_node, Tree)
+                inner = sign if op_node.data == "addition_add" else flip[sign]
+                return walk(sign, op_node.children[0]) and walk(inner, rhs)
+            if self._is_duration_call(node):
+                terms.append((sign, tree))
+                return True
+            return False
+
+        if walk(op, duration) and len(terms) > 1:
+            return terms
+        return [(op, duration)]
+
     def _write_temporal_arithmetic(self, op: str, value: Branch, duration: Branch) -> None:
         """``value <op> duration``, where ``value`` is a timestamp, date,
-        datetime or time."""
-        kind = self._date_kind(value) or "timestamp"
-        write_value = lambda: self._visit_child(value)  # noqa: E731
+        datetime or time. A sum of durations moves it by each in turn
+        (``_duration_terms``): ``TIMESTAMP_ADD(TIMESTAMP_ADD(x, d1), d2)``."""
+        terms = self._duration_terms(op, duration)
+        if len(terms) > 1:
+            kind = self._date_kind(value) or "timestamp"
+
+            def mover(i: int) -> Callable[[], None]:
+                if i < 0:
+                    return lambda: self._visit_child(value)
+                term_op, term = terms[i]
+                return lambda: self._write_one_move(kind, term_op, mover(i - 1), term)
+
+            mover(len(terms) - 1)()
+            return
+        self._write_move(self._date_kind(value) or "timestamp", op, None, duration, value)
+
+    def _write_one_move(
+        self,
+        kind: str,
+        op: str,
+        write_moved: Callable[[], None] | None,
+        duration: Branch,
+        value: Branch | None = None,
+    ) -> None:
+        """One move of a timestamp, date, datetime or time by a duration or
+        an interval: ``value`` written by ``write_moved`` if given, else the
+        node ``value``."""
+        self._depth += 1
+        try:
+            self._check_limits()
+            self._write_move(kind, op, write_moved, duration, value)
+        finally:
+            self._depth -= 1
+
+    def _write_move(
+        self,
+        kind: str,
+        op: str,
+        write_moved: Callable[[], None] | None,
+        duration: Branch,
+        value: Branch | None,
+    ) -> None:
+        if write_moved is None:
+            assert value is not None
+            moved_value: Branch = value
+            write_value = lambda: self._visit_child(moved_value)  # noqa: E731
+        else:
+            write_value = write_moved
         write_dur = lambda: self._visit_child(duration)  # noqa: E731
         node = self._unwrap(duration)
+        if (
+            kind == "timestamp"
+            and isinstance(node, Tree)
+            and node.data == "expr"
+            and len(node.children) == 3
+        ):
+            # A conditional of durations (conformance SPEC.md, "A timestamp
+            # moved by a computed duration").
+            self._dialect.write_timestamp_conditional_move(
+                self._w, op, write_value, write_dur
+            )
+            return
         if (
             kind == "timestamp"
             and isinstance(node, Tree)
@@ -5259,13 +5358,13 @@ class Converter(Interpreter[Token, None]):
         # its shifts made a chain of n shifts take 2^n calls.
         base, shifts = self._timestamp_shifts(value)
         if shifts:
-            return base, [*shifts, (op, duration)]
+            return base, [*shifts, *self._duration_terms(op, duration)]
         value_node = self._unwrap(value)
         if isinstance(value_node, Tree) and value_node.data == "addition":
             return tree, []
         if not self._is_timestamp_expression(value):
             return tree, []
-        return value, [(op, duration)]
+        return value, self._duration_terms(op, duration)
 
     def _write_julian_day_operand(self, tree: Branch) -> None:
         """An operand of a comparison of two timestamps on SQLite, through

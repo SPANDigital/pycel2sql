@@ -398,6 +398,17 @@ class MySQLDialect(Dialect):
     # --- Timestamps ---
     # write_duration / write_interval: inherit the base `INTERVAL <n> <unit>` defaults.
 
+    def write_timestamp_conditional_move(
+        self, w: StringIO, op: str, write_value: WriteFunc, write_case: WriteFunc
+    ) -> None:
+        # CASE ... THEN INTERVAL 1 HOUR ... is a syntax error: there is no
+        # interval value (conformance SPEC.md, "A timestamp moved by a
+        # computed duration").
+        raise UnsupportedDialectFeatureError(
+            "a conditional duration is not supported",
+            "MySQL has no interval value for CASE ... THEN INTERVAL ... END",
+        )
+
     def supports_duration_values(self) -> bool:
         return False
 
