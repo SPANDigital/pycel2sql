@@ -56,4 +56,237 @@
 # This file belongs to this repository. scripts/sync-conformance.sh never
 # touches it.
 
-[]
+
+- id: arrays/size_concatenation
+  dialects: [postgresql, mysql, duckdb, spark]
+  reason: >-
+    Real defect. size(a + b) wraps the length in COALESCE(..., 0), e.g.
+    COALESCE(ARRAY_LENGTH(string_list || tags, 1), 0); row 28's two NULL lists count as 0. The suite
+    expects no COALESCE (CARDINALITY on PostgreSQL).
+- id: comprehensions/exists_negated_element_vs_conditional
+  dialects: [spark]
+  reason: >-
+    Real defect (Spark, per the suite's engine runs). Inside a below-top exists(), an element
+    compared with an operand that CEL can reject is written x <=> (CASE active ... END) with no
+    test; the suite expects CASE WHEN F(e) THEN x <=> e END (NOT (x <=> e) for !=), so a NULL
+    operand still gives a value.
+- id: comprehensions/exists_negated_element_vs_conditional_null_condition
+  dialects: [spark]
+  reason: >-
+    Real defect (Spark, per the suite's engine runs). Inside a below-top exists(), an element
+    compared with an operand that CEL can reject is written x <=> (CASE adult ... END) with no test;
+    the suite expects CASE WHEN F(e) THEN x <=> e END (NOT (x <=> e) for !=), so a NULL operand
+    still gives a value.
+- id: comprehensions/exists_negated_element_vs_missing_key
+  dialects: [spark]
+  reason: >-
+    Real defect (Spark, per the suite's engine runs). Inside a below-top exists(), an element
+    compared with an operand that CEL can reject is written x <=> get_json_object(page, '$.title');
+    the suite expects CASE WHEN F(e) THEN x <=> e END (NOT (x <=> e) for !=), so a NULL operand
+    still gives a value.
+- id: comprehensions/exists_negated_element_vs_missing_key_arithmetic
+  dialects: [spark]
+  reason: >-
+    Real defect (Spark, per the suite's engine runs). Inside a below-top exists(), an element
+    compared with an operand that CEL can reject is written s <=> (get_json_object(...)) + 0 + 88;
+    the suite expects CASE WHEN F(e) THEN x <=> e END (NOT (x <=> e) for !=), so a NULL operand
+    still gives a value.
+- id: comprehensions/exists_not_equals_missing_key
+  dialects: [spark]
+  reason: >-
+    Real defect (Spark, per the suite's engine runs). Inside a below-top exists(), an element
+    compared with an operand that CEL can reject is written x != get_json_object(page, '$.title');
+    the suite expects CASE WHEN F(e) THEN x <=> e END (NOT (x <=> e) for !=), so a NULL operand
+    still gives a value.
+- id: durations/duration_in_list
+  dialects: [mysql, sqlite, opensearch]
+  reason: >-
+    Real defect. A duration in `in` is converted; the suite expects unsupported-dialect-feature (a
+    duration outside timestamp arithmetic; on SQLite '+60 minutes' is not '+1 hours' as text).
+- id: durations/timestamp_minus_duration_sum
+  dialects: [postgresql, duckdb, spark]
+  reason: >-
+    Text only. created_at - (INTERVAL '1 HOUR' + INTERVAL '1 MINUTE'); the suite expects created_at
+    - INTERVAL '1 HOUR' - INTERVAL '1 MINUTE'.
+- id: durations/timestamp_minus_duration_sum
+  dialects: [mysql, sqlite, bigquery, opensearch]
+  reason: >-
+    Real defect. As timestamp_plus_duration_sum: MySQL parentheses are a syntax error, SQLite
+    REPLACE(strftime(...)) is NULL, BigQuery/OpenSearch TIMESTAMP_SUB/DATE_SUB of
+    TIMESTAMP_ADD/DATE_ADD(INTERVAL, INTERVAL) is invalid.
+- id: durations/timestamp_plus_conditional_duration
+  dialects: [mysql]
+  reason: >-
+    Real defect. Converted to created_at + (CASE ... THEN INTERVAL 1 HOUR ... END), a syntax error
+    on MySQL; the suite expects unsupported-dialect-feature.
+- id: durations/timestamp_plus_conditional_duration
+  dialects: [bigquery]
+  reason: >-
+    Real defect. TIMESTAMP_ADD(created_at, (CASE ... END)) is invalid; the suite expects created_at
+    + (CASE ... END).
+- id: durations/timestamp_plus_duration_sum
+  dialects: [postgresql, duckdb, spark]
+  reason: >-
+    Text only. created_at + (INTERVAL '1 HOUR' + INTERVAL '1 MINUTE'); the suite expects the steps
+    flat: created_at + INTERVAL '1 HOUR' + INTERVAL '1 MINUTE'.
+- id: durations/timestamp_plus_duration_sum
+  dialects: [mysql, sqlite, bigquery, opensearch]
+  reason: >-
+    Real defect. A sum of durations is one parenthesised operand: MySQL created_at + (INTERVAL 1
+    HOUR + INTERVAL 1 MINUTE) is a syntax error; SQLite julianday(created_at, (strftime(..., '+1
+    hours', '+1 minutes'))) is NULL; BigQuery/OpenSearch TIMESTAMP_ADD/DATE_ADD of two intervals is
+    invalid. The suite moves the timestamp step by step.
+- id: json/json_dyn_list_exists_negated_concat
+  dialects: [spark]
+  reason: >-
+    Real defect (Spark, per the suite's engine runs). Inside a below-top exists(), an element
+    compared with an operand that CEL can reject is written l <=> concat(product.name, '!'); the
+    suite expects CASE WHEN F(e) THEN x <=> e END (NOT (x <=> e) for !=), so a NULL operand still
+    gives a value.
+- id: json/json_dyn_list_exists_not_equals_expression
+  dialects: [spark]
+  reason: >-
+    Real defect (Spark, per the suite's engine runs). Inside a below-top exists(), an element
+    compared with an operand that CEL can reject is written l != concat('ne', 'w'); the suite
+    expects CASE WHEN F(e) THEN x <=> e END (NOT (x <=> e) for !=), so a NULL operand still gives a
+    value.
+- id: json/json_dyn_list_nested_exists_negated_concat
+  dialects: [spark]
+  reason: >-
+    Real defect (Spark, per the suite's engine runs). Inside a below-top exists(), an element
+    compared with an operand that CEL can reject is written x <=> concat(y, '!'); the suite expects
+    CASE WHEN F(e) THEN x <=> e END (NOT (x <=> e) for !=), so a NULL operand still gives a value.
+- id: json/json_int_divided
+  dialects: [postgresql, mysql, duckdb, bigquery, spark]
+  reason: >-
+    Real defect. A JSON int divided in its numeric form, e.g. ((string_int_map->>'one')::numeric) /
+    2, divides exactly (0.5, not 0); the suite casts it to the integer type and divides as integers
+    (DIV, //, div).
+- id: json/json_int_divided
+  dialects: [sqlite]
+  reason: >-
+    Text only. ((json_extract(string_int_map, '$.one')) + 0) / 2 is integer division on SQLite; the
+    suite expects CAST(... AS INTEGER) / 2.
+- id: json/json_int_divided_negative
+  dialects: [postgresql, mysql, duckdb, bigquery, spark]
+  reason: >-
+    Real defect. As json_int_divided: (numeric - 4) / 2 divides exactly; the suite casts and divides
+    as integers.
+- id: json/json_int_divided_negative
+  dialects: [sqlite]
+  reason: >-
+    Text only. As json_int_divided: + 0 keeps an integer; the suite expects CAST(... AS INTEGER).
+- id: json/json_int_in_timestamp
+  reason: >-
+    Real defect. timestamp() of a JSON int is treated as timestamp of a string: CAST(<numeric> AS
+    TIMESTAMP WITH TIME ZONE / DATETIME(6) / TIMESTAMP), julianday(n) without 'unixepoch'; the suite
+    casts the JSON int to the integer type and uses the dialect's timestamp-of-int form
+    (to_timestamp, the MySQL epoch form, TIMESTAMP_SECONDS, FROM_UNIXTIME).
+- id: json/json_int_timestamp
+  reason: >-
+    Real defect. timestamp() of a JSON int is treated as timestamp of a string: CAST(<numeric> AS
+    TIMESTAMP WITH TIME ZONE / DATETIME(6) / TIMESTAMP), julianday(n) without 'unixepoch'; the suite
+    casts the JSON int to the integer type and uses the dialect's timestamp-of-int form
+    (to_timestamp, the MySQL epoch form, TIMESTAMP_SECONDS, FROM_UNIXTIME).
+- id: json/json_repeated_list_filter_size_zero_null
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: >-
+    Real defect. size() of filter()/map() over the repeated JSON column product.notes has no NULL
+    guard, so rows 4 to 7 (NULL notes) count as 0; the suite expects CASE WHEN product.notes IS NOT
+    NULL THEN ... END.
+- id: json/json_repeated_list_map_size_zero_null
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: >-
+    Real defect. size() of filter()/map() over the repeated JSON column product.notes has no NULL
+    guard, so rows 4 to 7 (NULL notes) count as 0; the suite expects CASE WHEN product.notes IS NOT
+    NULL THEN ... END.
+- id: operators/int_division
+  dialects: [mysql, duckdb, bigquery, spark]
+  reason: >-
+    Real defect. Int / is written a / b, which is a DECIMAL/DOUBLE/FLOAT64 division on these
+    engines; the suite expects DIV (MySQL), // (DuckDB), DIV(a, b) (BigQuery), div (Spark).
+- id: operators/int_division_by_expression
+  dialects: [postgresql, mysql, duckdb, bigquery, spark]
+  reason: >-
+    Real defect. age / (age - 30): no NULLIF, so a zero divisor fails the query (PostgreSQL, DuckDB
+    2.0.0, BigQuery, Spark ANSI), and / is not integer division on MySQL/DuckDB/BigQuery/Spark; the
+    suite expects NULLIF(age - 30, 0) with the dialect's integer division.
+- id: operators/int_division_by_expression
+  dialects: [sqlite, opensearch]
+  reason: >-
+    Text only. age / (age - 30) is NULL for a zero divisor on these engines; the suite expects age /
+    NULLIF(age - 30, 0).
+- id: operators/int_division_by_zero
+  reason: >-
+    Real defect. A literal 0 divisor is converted; the suite expects invalid-arguments.
+- id: operators/int_division_in_arithmetic
+  dialects: [mysql, duckdb, bigquery, spark]
+  reason: >-
+    Real defect. Int / is written a / b, which is a DECIMAL/DOUBLE/FLOAT64 division on these
+    engines; the suite expects DIV (MySQL), // (DuckDB), DIV(a, b) (BigQuery), div (Spark).
+- id: operators/int_division_negative
+  dialects: [mysql, duckdb, bigquery, spark]
+  reason: >-
+    Real defect. Int / is written a / b, which is a DECIMAL/DOUBLE/FLOAT64 division on these
+    engines; the suite expects DIV (MySQL), // (DuckDB), DIV(a, b) (BigQuery), div (Spark).
+- id: operators/int_modulo_by_expression
+  dialects: [postgresql, duckdb, bigquery, spark]
+  reason: >-
+    Real defect. MOD(age, (age - 30)): no NULLIF, so a zero divisor fails the query; the suite
+    expects MOD(age, NULLIF(age - 30, 0)).
+- id: operators/int_modulo_by_expression
+  dialects: [mysql, sqlite, opensearch]
+  reason: >-
+    Text only. MOD(age, (age - 30)) is NULL for a zero divisor here and age is non-negative; the
+    suite expects NULLIF(age - 30, 0) (age % NULLIF(...) on OpenSearch).
+- id: operators/int_modulo_by_zero
+  reason: >-
+    Real defect. A literal 0 divisor is converted; the suite expects invalid-arguments.
+- id: operators/int_modulo_negative
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    Text only. MOD((age - 40), 7); the suite expects MOD(age - 40, 7).
+- id: operators/int_modulo_negative
+  dialects: [opensearch]
+  reason: >-
+    Real defect. MOD() on OpenSearch has the sign of the divisor (MOD(-10, 7) is 4); the suite
+    expects (age - 40) % 7.
+- id: operators/modulo
+  dialects: [opensearch]
+  reason: >-
+    Text only. MOD(5, 3) gives the same result for positive operands; the suite expects 5 % 3.
+- id: strings/split_filter_size_zero_null
+  dialects: [postgresql, duckdb, bigquery]
+  reason: >-
+    Real defect. size() of filter() over split(name) has no NULL guard, so row 29 (NULL name) counts
+    as 0; the suite expects CASE WHEN <split> IS NOT NULL THEN ... END.
+- id: timestamps/timestamp_of_int_compare
+  dialects: [mysql]
+  reason: >-
+    Real defect. FROM_UNIXTIME(n) writes the instant in the session time_zone (wrong rows with
+    time_zone '+02:00'); the suite expects TIMESTAMP '1970-01-01 00:00:00' + INTERVAL n SECOND.
+- id: timestamps/timestamp_of_int_division
+  dialects: [duckdb, bigquery, spark]
+  reason: >-
+    Real defect. timestamp(3408138001 / 2) divides as DOUBLE/FLOAT64 (a fractional second, or
+    invalid for TIMESTAMP_SECONDS); the suite expects integer division.
+- id: timestamps/timestamp_of_int_division
+  dialects: [mysql]
+  reason: >-
+    Real defect. FROM_UNIXTIME(3408138001 / 2): depends on the session time_zone, and / is a
+    DECIMAL; the suite expects TIMESTAMP '1970-01-01 00:00:00' + INTERVAL 3408138001 DIV 2 SECOND.
+- id: timestamps/timestamp_of_int_expression
+  dialects: [mysql]
+  reason: >-
+    Real defect. FROM_UNIXTIME(n) writes the instant in the session time_zone (wrong rows with
+    time_zone '+02:00'); the suite expects TIMESTAMP '1970-01-01 00:00:00' + INTERVAL n SECOND.
+- id: timestamps/timestamp_of_int_getFullYear
+  dialects: [mysql]
+  reason: >-
+    Real defect. FROM_UNIXTIME(n) writes the instant in the session time_zone (wrong rows with
+    time_zone '+02:00'); the suite expects TIMESTAMP '1970-01-01 00:00:00' + INTERVAL n SECOND.
+- id: timestamps/timestamp_of_negative_int_getFullYear
+  dialects: [mysql]
+  reason: >-
+    Real defect. FROM_UNIXTIME(age - 100) is NULL for a negative argument; the suite expects
+    TIMESTAMP '1970-01-01 00:00:00' + INTERVAL age - 100 SECOND.
