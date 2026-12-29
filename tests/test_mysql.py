@@ -82,10 +82,13 @@ class TestMySQLArrays:
         assert convert(cel, dialect=d, schemas=schemas, json_variables=["ctx"]) == want
 
     def test_array_index_const(self, d):
-        schemas = {"t": Schema([FieldSchema("arr", repeated=True)])}
+        schemas = {"t": Schema([FieldSchema("arr", type="text", repeated=True)])}
         result = convert("t.arr[0]", dialect=d, schemas=schemas)
         # A text list's element is read as text (conformance v0.23.0).
         assert result == "t.arr->>'$[0]'"
+        # A list with no declared type says nothing of its elements.
+        untyped = {"t": Schema([FieldSchema("arr", repeated=True)])}
+        assert convert("t.arr[0]", dialect=d, schemas=untyped) == "JSON_EXTRACT(t.arr, '$[0]')"
         ints = {"t": Schema([FieldSchema("arr", type="int", repeated=True)])}
         assert convert("t.arr[0]", dialect=d, schemas=ints) == "JSON_EXTRACT(t.arr, '$[0]')"
 

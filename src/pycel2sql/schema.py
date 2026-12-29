@@ -10,7 +10,11 @@ class FieldSchema:
     """Schema for a single field/column."""
 
     name: str
-    type: str = "text"
+    # The declared SQL type (``text``, ``bigint``, ``jsonb``, ...), or None
+    # where the schema does not say. A text-family type makes ``+`` a string
+    # concatenation (conformance SPEC.md, "Addition and concatenation"), so
+    # an undeclared column is not taken as text.
+    type: str | None = None
     repeated: bool = False
     dimensions: int = 0
     schema: list[FieldSchema] = field(default_factory=list)
