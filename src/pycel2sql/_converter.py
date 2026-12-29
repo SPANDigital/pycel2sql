@@ -2318,7 +2318,11 @@ class Converter(Interpreter[Token, None]):
         if self._is_conditional_list(obj):
             self._write_conditional_list_size(obj)
             return
-        if self._is_native_list_column(obj) or self._is_lambda_comprehension_result(obj):
+        if (
+            self._is_native_list_column(obj)
+            or self._is_lambda_comprehension_result(obj)
+            or self._is_list_concatenation(obj)
+        ):
             # NULL for a NULL list, as CEL fails on size(null) (SPEC.md, "NULL
             # list columns"); so is transform() or filter() of one.
             self._dialect.write_list_column_length(self._w, lambda: self._visit_child(obj))
@@ -2327,6 +2331,21 @@ class Converter(Interpreter[Token, None]):
             self._write_array_length_guarded(obj)
             return
         self._write_length(obj)
+
+    def _is_list_concatenation(self, tree: Branch) -> bool:
+        """``a + b`` of lists. Its length takes no ``COALESCE(..., 0)``: two
+        NULL lists concatenate to NULL, where CEL fails (conformance SPEC.md,
+        "NULL list columns")."""
+        node = self._unwrap(tree)
+        if not (isinstance(node, Tree) and node.data == "addition" and len(node.children) == 2):
+            return False
+        op_node, rhs = node.children
+        return (
+            isinstance(op_node, Tree)
+            and op_node.data == "addition_add"
+            and bool(op_node.children)
+            and (self._is_array_expression(op_node.children[0]) or self._is_array_expression(rhs))
+        )
 
     def _is_conditional_list(self, tree: Branch) -> bool:
         """``c ? a : b`` where a branch is a list. Its length is the list
@@ -2439,7 +2458,7 @@ class Converter(Interpreter[Token, None]):
         ):
             source = node = self._unwrap(node.children[0])
         if source is not None:
-            guard = self._null_list_guard(source)
+            guard = self._null_list_guard(source, for_size=True)
         if guard is not None:
             self._w.write("CASE WHEN ")
             guard()
@@ -2485,7 +2504,11 @@ class Converter(Interpreter[Token, None]):
         if self._is_conditional_list(arg):
             self._write_conditional_list_size(arg)
             return
-        if self._is_native_list_column(arg) or self._is_lambda_comprehension_result(arg):
+        if (
+            self._is_native_list_column(arg)
+            or self._is_lambda_comprehension_result(arg)
+            or self._is_list_concatenation(arg)
+        ):
             # NULL for a NULL list, as CEL fails on size(null) (SPEC.md, "NULL
             # list columns"); so is transform() or filter() of one.
             self._dialect.write_list_column_length(self._w, lambda: self._visit_child(arg))
@@ -4834,21 +4857,56 @@ class Converter(Interpreter[Token, None]):
             found is not None and found.repeated and not (found.is_json or found.is_jsonb)
         )
 
-    def _null_list_guard(self, source: Branch) -> Callable[[], None] | None:
+    def _null_list_guard(
+        self, source: Branch, *, for_size: bool = False
+    ) -> Callable[[], None] | None:
         """A function that writes ``<list> IS NOT NULL`` for a list that is
         NULL where CEL fails: a list read from a JSON key (SPEC.md, "Missing
         keys and JSON null"), or a native list column where the dialect
-        stores NULL lists (SPEC.md, "NULL list columns"). None otherwise."""
+        stores NULL lists (SPEC.md, "NULL list columns"), a repeated JSON
+        column, or a split, which is NULL for a NULL string; the last two on
+        BigQuery too, which stores no NULL array but may hold a NULL JSON
+        value or string; those two only for ``size()`` of ``map()`` or
+        ``filter()`` (``for_size``), the one place SPEC.md guards them. None
+        otherwise."""
         key_list = self._json_key_list(source)
         if key_list is not None:
             return lambda: self._write_json_key_list_guard(key_list)
-        if self._is_native_list_column(source) and self._dialect.list_columns_can_be_null():
+        if (
+            self._is_native_list_column(source) and self._dialect.list_columns_can_be_null()
+        ) or (
+            for_size
+            and (self._is_repeated_json_column(source) or self._is_split_call(source))
+        ):
             def write_guard() -> None:
                 self._visit_child(source)
                 self._w.write(" IS NOT NULL")
 
             return write_guard
         return None
+
+    def _is_repeated_json_column(self, tree: Branch) -> bool:
+        """Whether ``tree`` is a column that a schema declares repeated and
+        JSON (``product.notes``), which may be NULL."""
+        node = self._unwrap(tree)
+        if not isinstance(node, Tree):
+            return False
+        found: FieldSchema | None = None
+        if node.data == "ident":
+            name = str(node.children[0])
+            if self._is_comprehension_var(name) or name in self._json_variables:
+                return False
+            for schema in self._schemas.values():
+                found = schema.find_field(name)
+                if found is not None:
+                    break
+        elif node.data == "member_dot" and self._obj_is_bare_root(node.children[0]):
+            table = self._get_root_ident(node.children[0])
+            if table and not self._is_comprehension_var(table):
+                table_schema = self._schemas.get(table)
+                if table_schema is not None:
+                    found = table_schema.find_field(str(node.children[1]))
+        return found is not None and found.repeated and (found.is_json or found.is_jsonb)
 
     def _is_member_dot_array_field(self, tree: Branch) -> bool:
         """Check if a tree represents an array field via schema."""
