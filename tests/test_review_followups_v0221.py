@@ -10,6 +10,7 @@ of a membership test."""
 import pytest
 
 from pycel2sql import convert, convert_parameterized
+from pycel2sql._errors import UnsupportedDialectFeatureError
 from pycel2sql.dialect.bigquery import BigQueryDialect
 from pycel2sql.dialect.duckdb import DuckDBDialect
 from pycel2sql.dialect.mysql import MySQLDialect
@@ -440,3 +441,99 @@ def test_json_key_list_in_concatenation(dialect, want: str) -> None:
 )
 def test_duckdb_membership_in_concatenation_is_guarded(cel: str, want: str) -> None:
     assert _json_lists(cel, DuckDBDialect()) == want
+
+
+# ---- JSON lists of numbers are refused in a concatenation ----
+
+_NUMBER_LISTS = {
+    "t": Schema(
+        [
+            FieldSchema(
+                name="notes", type="jsonb", is_json=True, is_jsonb=True, repeated=True,
+                element_type="text",
+            ),
+            FieldSchema(
+                name="ids", type="jsonb", is_json=True, is_jsonb=True, repeated=True,
+                element_type="bigint",
+            ),
+            FieldSchema(name="items", type="jsonb", is_json=True, is_jsonb=True, repeated=True),
+        ]
+    )
+}
+_NUMBER_VARS = {"nums_doc": "list<int>", "ratios": "list<double>", "doc": "list<string>"}
+
+
+def _numbers(cel: str, dialect) -> str:
+    return convert(cel, dialect=dialect, schemas=_NUMBER_LISTS, json_variables=_NUMBER_VARS)
+
+
+@pytest.mark.parametrize(
+    "dialect", [PostgresDialect(), DuckDBDialect(), BigQueryDialect(), SparkDialect()]
+)
+@pytest.mark.parametrize(
+    "cel",
+    [
+        # text[] || integer[] on PostgreSQL; STRING and INT64 arrays on BigQuery.
+        "size(nums_doc.nums + [1]) == 2",
+        "size([1] + nums_doc.nums) == 2",
+        "size(ratios.r + [0.5]) == 2",
+        "size(ids + [1]) == 2",
+        "size(t.ids + [1]) == 2",
+    ],
+)
+def test_json_list_of_numbers_in_concatenation_is_refused(dialect, cel: str) -> None:
+    with pytest.raises(UnsupportedDialectFeatureError):
+        _numbers(cel, dialect)
+
+
+def test_mysql_keeps_json_lists_of_numbers() -> None:
+    assert _numbers("size(nums_doc.nums + [1]) == 2", MySQLDialect()) == (
+        "JSON_LENGTH(JSON_MERGE_PRESERVE(nums_doc->'$.nums', JSON_ARRAY(1))) = 2"
+    )
+
+
+@pytest.mark.parametrize(
+    "cel",
+    [
+        'size(doc.labels + ["x"]) == 2',
+        'size(notes + ["x"]) == 2',
+        'size(items + ["x"]) == 2',  # no element type: dyn
+    ],
+)
+def test_json_lists_of_strings_and_dyn_are_converted(cel: str) -> None:
+    assert "ARRAY(SELECT jsonb_array_elements_text(" in _numbers(cel, PostgresDialect())
+
+
+# ---- A repeated JSON column named by itself ----
+
+
+@pytest.mark.parametrize(
+    ("dialect", "cel", "want"),
+    [
+        (
+            PostgresDialect(),
+            'size(notes + ["x"]) == 1',
+            "CARDINALITY(CASE WHEN notes IS NOT NULL THEN ARRAY(SELECT"
+            " jsonb_array_elements_text(notes)) || ARRAY['x'] END) = 1",
+        ),
+        (
+            PostgresDialect(),
+            '"y" in ["z"] + notes',
+            "'y' = ANY(CASE WHEN notes IS NOT NULL THEN ARRAY['z'] || ARRAY(SELECT"
+            " jsonb_array_elements_text(notes)) END)",
+        ),
+        (DuckDBDialect(), 'size(notes + ["x"]) == 1', "array_length(CAST(notes AS VARCHAR[]) || ['x']) = 1"),
+        (
+            DuckDBDialect(),
+            '!("y" in notes + ["z"])',
+            "NOT (CASE WHEN notes IS NOT NULL THEN 'y' = ANY(CAST(notes AS VARCHAR[]) || ['z']) END)",
+        ),
+        (
+            MySQLDialect(),
+            'size(notes + ["x"]) == 1',
+            "JSON_LENGTH(JSON_MERGE_PRESERVE(notes, JSON_ARRAY('x'))) = 1",
+        ),
+    ],
+)
+def test_bare_repeated_json_column_in_concatenation(dialect, cel: str, want: str) -> None:
+    assert _numbers(cel, dialect) == want

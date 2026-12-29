@@ -1285,6 +1285,14 @@ class Dialect(ABC):
         False."""
         return False
 
+    def json_list_concat_makes_text_elements(self) -> bool:
+        """Whether ``write_json_list_concat_operand`` gives a native list of
+        text: then a JSON list whose elements are not strings (or ``dyn``)
+        cannot be concatenated and fails with
+        ``unsupported-dialect-feature``. False for MySQL, whose lists stay
+        JSON arrays; True for PostgreSQL, DuckDB, BigQuery and Spark."""
+        return False
+
     def write_json_list_concat_operand(
         self, w: StringIO, write_array: WriteFunc, *, is_jsonb: bool
     ) -> None:

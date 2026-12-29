@@ -349,6 +349,9 @@ def test_membership_in_empty_concatenation_keeps_the_guard(
         ('!("y" in string_list + ["z"])', [True, None, True]),
         ('size(doc.labels + string_list)', [3, None, 3]),
         ('size(fu_data.notes + doc.labels)', [3, None, 1]),
+        # The column named by itself, as fu_data.notes.
+        ('size(notes + ["x"])', [2, None, 1]),
+        ('!("n" in notes + ["z"])', [False, None, True]),
     ],
 )
 def test_json_list_in_concatenation(request, engine: str, cel: str, expected: list[Any]) -> None:

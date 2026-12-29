@@ -1759,11 +1759,23 @@ class Converter(Interpreter[Token, None]):
         key) is converted to the dialect's native list
         (``Dialect.write_json_list_concat_operand``)."""
         node = self._unwrap(tree)
-        json_list = self._json_array_source(node, require_list=True)
+        json_list = self._concat_json_list(node)
         if json_list is not None:
-            write_array, is_jsonb = json_list
+            write_json, is_jsonb, element_type = json_list
+            if (
+                self._dialect.json_list_concat_makes_text_elements()
+                and element_type not in ("string", "dyn")
+            ):
+                # The elements come out as text, which joins no list of
+                # numbers (text[] || integer[] on PostgreSQL).
+                raise UnsupportedDialectFeatureError(
+                    "a list held in JSON whose elements are not strings cannot be"
+                    " concatenated",
+                    f"{type(self._dialect).__name__} reads the elements of a JSON list"
+                    f" as text; its elements are {element_type}",
+                )
             self._dialect.write_json_list_concat_operand(
-                self._w, lambda: write_array(True), is_jsonb=is_jsonb
+                self._w, write_json, is_jsonb=is_jsonb
             )
             return
         in_place = self._dialect.guards_list_concat_operands_in_place()
@@ -1807,6 +1819,67 @@ class Converter(Interpreter[Token, None]):
         self._dialect.write_empty_list_result(self._w, lambda: self._visit_child(tree))
         if test is not None:
             self._w.write(" END")
+
+    _STRING_COLUMN_TYPES = frozenset(
+        {"text", "string", "varchar", "char", "character varying", "character"}
+    )
+    _JSON_COLUMN_TYPES = frozenset({"", "json", "jsonb", "dyn"})
+
+    def _concat_json_list(
+        self, node: Branch
+    ) -> tuple[Callable[[], None], bool, str] | None:
+        """For a list held in JSON (``node`` unwrapped) as an operand of list
+        concatenation: a function that writes it as JSON, whether it is jsonb
+        on PostgreSQL, and the CEL type of its elements (``string``, ``dyn``,
+        ``int`` ...). A repeated JSON column named by itself (``notes``) is
+        one, as ``table.notes`` is. None for anything else."""
+        if isinstance(node, Tree) and node.data == "ident":
+            name = str(node.children[0])
+            if self._is_comprehension_var(name) or name in self._json_variables:
+                return None
+            found: FieldSchema | None = None
+            for schema in self._schemas.values():
+                found = schema.find_field(name)
+                if found is not None:
+                    break
+            if found is None or not found.repeated or not (found.is_json or found.is_jsonb):
+                return None
+            field = found
+
+            def write_ident() -> None:
+                self._visit_child(node)
+
+            is_jsonb = field.is_jsonb
+            return write_ident, is_jsonb, self._column_element_type(field)
+        source = self._json_array_source(node, require_list=True)
+        if source is None:
+            return None
+        write_array, is_jsonb = source
+        assert isinstance(node, Tree)
+        root_node, parts = self._collect_json_chain(node)
+        root = self._get_root_ident(root_node)
+        element_type = "dyn"
+        if root is not None and self._is_json_variable_root(root):
+            value_type = (self._json_value_type(root, parts) or "dyn").replace(" ", "")
+            if value_type.startswith("list<") and value_type.endswith(">"):
+                element_type = value_type[len("list<"):-1]
+        elif root is not None and len(parts) == 1:
+            field_schema = self._schemas.get(root)
+            column = field_schema.find_field(parts[0]) if field_schema else None
+            if column is not None:
+                element_type = self._column_element_type(column)
+        return lambda: write_array(True), is_jsonb, element_type
+
+    def _column_element_type(self, field: FieldSchema) -> str:
+        """The CEL type of an element of a repeated JSON column, read from its
+        ``element_type``: ``string`` for a text type, ``dyn`` for none or a
+        JSON type, else the declared type."""
+        element = field.element_type.strip().lower()
+        if element in self._STRING_COLUMN_TYPES:
+            return "string"
+        if element in self._JSON_COLUMN_TYPES:
+            return "dyn"
+        return element
 
     def _write_concat_right_operand(self, rhs: Branch) -> None:
         """The right operand of string concatenation. A JSON access there is

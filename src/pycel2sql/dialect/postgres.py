@@ -122,6 +122,9 @@ class PostgresDialect(Dialect):
 
     # --- Arrays ---
 
+    def json_list_concat_makes_text_elements(self) -> bool:
+        return True
+
     def write_json_list_concat_operand(
         self, w: StringIO, write_array: WriteFunc, *, is_jsonb: bool
     ) -> None:
