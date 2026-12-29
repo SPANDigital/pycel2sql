@@ -7,7 +7,7 @@ try:
 except ModuleNotFoundError:  # editable install without VCS metadata
     __version__ = "0.0.0.dev0"
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -106,6 +106,7 @@ def convert(
     validate_schema: bool = False,
     json_variables: JsonVariables | None = None,
     column_aliases: dict[str, str] | None = None,
+    variables: Iterable[str] | None = None,
 ) -> str:
     """Convert a CEL expression to an inline SQL WHERE clause string.
 
@@ -128,6 +129,12 @@ def convert(
         column_aliases: Map CEL identifier names to SQL column names. When a
             CEL identifier matches a key, the alias is emitted (and validated
             against the dialect's identifier rules).
+        variables: The names of the variables the CEL environment declares,
+            used or not. On PostgreSQL an iteration variable over a JSON list
+            that has the name of one names its column too (``AS x(x)``).
+            Without it, the names the expression uses freely count, with the
+            JSON variables, the tables and columns of ``schemas`` and the
+            enclosing iteration variables.
 
     Returns:
         The SQL WHERE clause string.
@@ -148,6 +155,7 @@ def convert(
         validate_schema=validate_schema,
         json_variables=json_variables,
         column_aliases=column_aliases,
+        variables=variables,
     )
 
     converter = Converter(dialect, **kwargs)
@@ -165,6 +173,7 @@ def _build_kwargs(
     validate_schema: bool = False,
     json_variables: JsonVariables | None = None,
     column_aliases: dict[str, str] | None = None,
+    variables: Iterable[str] | None = None,
     param_start_index: int | None = None,
 ) -> dict[str, Any]:
     kwargs: dict[str, Any] = {}
@@ -184,6 +193,8 @@ def _build_kwargs(
         )
     if column_aliases is not None:
         kwargs["column_aliases"] = dict(column_aliases)
+    if variables is not None:
+        kwargs["variables"] = frozenset(variables)
     if param_start_index is not None:
         kwargs["param_start_index"] = max(1, param_start_index)
     return kwargs
@@ -199,6 +210,7 @@ def convert_parameterized(
     validate_schema: bool = False,
     json_variables: JsonVariables | None = None,
     column_aliases: dict[str, str] | None = None,
+    variables: Iterable[str] | None = None,
     param_start_index: int | None = None,
 ) -> Result:
     """Convert a CEL expression to a parameterized SQL WHERE clause.
@@ -221,6 +233,12 @@ def convert_parameterized(
         json_variables: CEL variable names that correspond to flat JSONB columns,
             or a mapping from name to the CEL type of the values (see ``convert``).
         column_aliases: Map CEL identifier names to SQL column names.
+        variables: The names of the variables the CEL environment declares,
+            used or not. On PostgreSQL an iteration variable over a JSON list
+            that has the name of one names its column too (``AS x(x)``).
+            Without it, the names the expression uses freely count, with the
+            JSON variables, the tables and columns of ``schemas`` and the
+            enclosing iteration variables.
         param_start_index: First placeholder index. Defaults to 1. Useful when
             embedding the generated fragment in a larger parameterized query.
             Values less than 1 are clamped to 1.
@@ -244,6 +262,7 @@ def convert_parameterized(
         validate_schema=validate_schema,
         json_variables=json_variables,
         column_aliases=column_aliases,
+        variables=variables,
         param_start_index=param_start_index,
     )
     kwargs["parameterize"] = True
@@ -274,6 +293,7 @@ def analyze(
     validate_schema: bool = False,
     json_variables: JsonVariables | None = None,
     column_aliases: dict[str, str] | None = None,
+    variables: Iterable[str] | None = None,
 ) -> AnalysisResult:
     """Analyze a CEL expression for SQL conversion and index recommendations.
 
@@ -288,6 +308,12 @@ def analyze(
         json_variables: CEL variable names that correspond to flat JSONB columns,
             or a mapping from name to the CEL type of the values (see ``convert``).
         column_aliases: Map CEL identifier names to SQL column names.
+        variables: The names of the variables the CEL environment declares,
+            used or not. On PostgreSQL an iteration variable over a JSON list
+            that has the name of one names its column too (``AS x(x)``).
+            Without it, the names the expression uses freely count, with the
+            JSON variables, the tables and columns of ``schemas`` and the
+            enclosing iteration variables.
 
     Returns:
         AnalysisResult with SQL and index recommendations.
@@ -311,6 +337,7 @@ def analyze(
         validate_schema=validate_schema,
         json_variables=json_variables,
         column_aliases=column_aliases,
+        variables=variables,
     )
 
     converter = Converter(dialect, **kwargs)

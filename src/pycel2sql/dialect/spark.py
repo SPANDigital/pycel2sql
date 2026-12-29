@@ -518,6 +518,15 @@ class SparkDialect(Dialect):
         write_base()
         w.write(f"), '$.{path}'))")
 
+    def write_json_list_index_null_test(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], index: int, is_jsonb: bool
+    ) -> None:
+        # Spark 4.0 or later, as write_json_null_test.
+        path = "".join("." + key.replace("'", "''") for key in keys)
+        w.write("is_variant_null(variant_get(parse_json(")
+        write_base()
+        w.write(f"), '${path}[{index}]'))")
+
     def json_array_membership_needs_coalesce(self) -> bool:
         # array_contains is NULL when the array or the value is NULL, and for
         # an array that holds a NULL and not the value: guarded, then

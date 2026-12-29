@@ -684,6 +684,22 @@ class Dialect(ABC):
             f"{type(self).__name__} has no test for a JSON null",
         )
 
+    def write_json_list_index_null_test(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], index: int, is_jsonb: bool
+    ) -> None:
+        """As ``write_json_null_test``, for the element ``index`` of the JSON
+        list at ``keys`` (none: ``write_base`` is the list) inside the JSON
+        value ``write_base``: true where the element is JSON null, and NULL
+        where it or the list is missing (conformance SPEC.md, "Missing keys
+        and JSON null": an index is a path step like a key). PostgreSQL
+        ``jsonb_typeof(slots->0) = 'null'``.
+
+        Default: raise ``UnsupportedDialectFeatureError`` (OpenSearch)."""
+        raise UnsupportedDialectFeatureError(
+            "comparing a JSON value that may be null is not supported by this dialect",
+            f"{type(self).__name__} has no test for a JSON null",
+        )
+
     def any_of_subquery_needs_truth_test(self) -> bool:
         """Whether ``TRUE IN (SELECT p FROM <JSON elements>)`` and ``FALSE NOT
         IN (...)`` (``exists()`` and ``all()`` over a list of objects) are

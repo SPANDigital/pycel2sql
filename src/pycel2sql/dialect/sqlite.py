@@ -398,6 +398,14 @@ class SQLiteDialect(Dialect):
             write_base()
         w.write(f", '$.{escaped}') = 'null'")
 
+    def write_json_list_index_null_test(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], index: int, is_jsonb: bool
+    ) -> None:
+        path = "".join("." + key.replace("'", "''") for key in keys)
+        w.write("json_type(")
+        write_base()
+        w.write(f", '${path}[{index}]') = 'null'")
+
     def write_json_array_membership(
         self, w: StringIO, json_func: str, write_elem: WriteFunc, write_array: WriteFunc
     ) -> None:

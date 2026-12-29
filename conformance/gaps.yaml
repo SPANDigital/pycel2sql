@@ -60,31 +60,4 @@
 # This file belongs to this repository. scripts/sync-conformance.sh never
 # touches it.
 
-- id: comprehensions/map_all_null_list
-  dialects: [duckdb, mysql, postgresql, sqlite]
-  reason: >-
-    Real defect: all() over map() of a NULL list is not guarded, so it is true for a NULL list.
-- id: json/json_dyn_variable_list_index_null_element_equals_negated
-  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
-  reason: >-
-    Real defect: the JSON-null test of a dyn-list index fails to convert (IndexError) or writes invalid SQL (MySQL, Spark).
-- id: json/json_dyn_variable_list_index_null_element_not_equals
-  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
-  reason: >-
-    Real defect: the JSON-null test of a dyn-list index fails to convert (IndexError) or writes invalid SQL (MySQL, Spark).
-- id: json/json_dyn_variable_list_index_null_element_out_of_range
-  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
-  reason: >-
-    Real defect: the JSON-null test of a dyn-list index fails to convert (IndexError) or writes invalid SQL (MySQL, Spark).
-- id: json/json_dyn_variable_map_all_null_list
-  dialects: [bigquery, duckdb, mysql, postgresql, sqlite]
-  reason: >-
-    Real defect: all() over map() of a NULL dyn list is not guarded, so it is true for a NULL list.
-- id: json/json_dyn_variable_map_exists_negated_null_list
-  dialects: [bigquery, duckdb, mysql, postgresql, sqlite]
-  reason: >-
-    Real defect: a negated exists() over map() of a NULL dyn list is not guarded, so it is true for a NULL list.
-- id: json/json_dyn_variable_map_filter_exists_negated_null_list
-  dialects: [bigquery, duckdb, mysql, postgresql, sqlite]
-  reason: >-
-    Real defect: a negated exists() over filter(map()) of a NULL dyn list is not guarded, so it is true for a NULL list.
+[]

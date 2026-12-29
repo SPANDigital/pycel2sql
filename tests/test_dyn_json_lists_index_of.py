@@ -199,11 +199,12 @@ class TestDynListOfObjects:
 
     def test_iteration_variable_scope_ends(self):
         # The outer variable reads no field, so its list stays text; the inner
-        # one does.
+        # one does. The l the second exists() reads is a variable, so on
+        # PostgreSQL the first names its column: AS l(l).
         assert _convert(
             't.meta.labels.exists(l, l == "a") && t.meta.variants.exists(v, v.color == l)', PG
         ) == (
-            "EXISTS (SELECT 1 FROM jsonb_array_elements_text(t.meta->'labels') AS l"
+            "EXISTS (SELECT 1 FROM jsonb_array_elements_text(t.meta->'labels') AS l(l)"
             " WHERE l = 'a') AND EXISTS (SELECT 1 FROM jsonb_array_elements(t.meta->'variants')"
             " AS v WHERE v->>'color' = l)"
         )
