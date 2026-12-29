@@ -61,6 +61,39 @@ def test_postgres_list_of_lists_size(cel: str, want: str) -> None:
     assert convert(cel, dialect=PostgresDialect(), schemas=_SCHEMAS) == want
 
 
+@pytest.mark.parametrize(
+    ("function_form", "method_form"),
+    [
+        ("size(grid) == 2", "grid.size() == 2"),
+        ("size(grid + grid) == 4", "(grid + grid).size() == 4"),
+        ("size(scores) == 2", "scores.size() == 2"),
+        ("size([[1, 2], [3, 4]] + [[5, 6]]) == 3", "([[1, 2], [3, 4]] + [[5, 6]]).size() == 3"),
+        (
+            "size((active ? [[1, 2]] : [[3, 4]]) + (active ? [[5, 6]] : [[7, 8]])) == 2",
+            "((active ? [[1, 2]] : [[3, 4]]) + (active ? [[5, 6]] : [[7, 8]])).size() == 2",
+        ),
+    ],
+)
+def test_size_method_counts_as_size_function(function_form: str, method_form: str) -> None:
+    """x.size() is written as size(x) is (the method form keeps CEL's
+    parentheses around x, which change nothing)."""
+    function_sql = convert(function_form, dialect=PostgresDialect(), schemas=_SCHEMAS)
+    method_sql = convert(method_form, dialect=PostgresDialect(), schemas=_SCHEMAS)
+    nested = "[[" in function_form or "grid" in function_form
+    assert ("ARRAY_LENGTH(" in method_sql) == nested, method_sql
+    assert ("ARRAY_LENGTH(" in function_sql) == nested, function_sql
+
+
+def test_list_of_lists_in_conditional_branches() -> None:
+    cel = "size((active ? [[1, 2]] : [[3, 4]]) + (active ? [[5, 6]] : [[7, 8]])) == 2"
+    sql = convert(cel, dialect=PostgresDialect(), schemas=_SCHEMAS)
+    assert sql.startswith("COALESCE(ARRAY_LENGTH((CASE active WHEN TRUE THEN ARRAY[ARRAY[1, 2]]")
+    assert "CARDINALITY((CASE active" in sql
+    # One branch a list of lists is enough.
+    one = convert("size(active ? grid : grid) == 2", dialect=PostgresDialect(), schemas=_SCHEMAS)
+    assert "ARRAY_LENGTH(grid, 1)" in one
+
+
 def test_list_of_lists_size_elsewhere_unchanged() -> None:
     assert (
         convert("size(grid + grid) == 4", dialect=DuckDBDialect(), schemas=_SCHEMAS)

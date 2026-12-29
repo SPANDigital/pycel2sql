@@ -2543,36 +2543,8 @@ class Converter(Interpreter[Token, None]):
         )
 
     def _visit_size_method(self, obj: Branch) -> None:
-        """size() as a method call on an object."""
-        if self._fold_empty_list(obj):
-            # The size of [] is 0 on every dialect. PostgreSQL cannot type
-            # ARRAY[] ("cannot determine type of empty array"), even in a
-            # branch that is not taken.
-            self._w.write("0")
-            return
-        if self._write_json_list_size(obj):
-            return
-        if self._is_split_call(obj):
-            self._dialect.write_split_length(
-                self._w, lambda: self._visit_child(obj)
-            )
-            return
-        if self._is_conditional_list(obj):
-            self._write_conditional_list_size(obj)
-            return
-        if (
-            self._is_native_list_column(obj)
-            or self._is_lambda_comprehension_result(obj)
-            or self._is_list_concatenation(obj)
-        ):
-            # NULL for a NULL list, as CEL fails on size(null) (SPEC.md, "NULL
-            # list columns"); so is transform() or filter() of one.
-            self._dialect.write_list_column_length(self._w, lambda: self._visit_child(obj))
-            return
-        if self._is_array_expression(obj):
-            self._write_array_length_guarded(obj)
-            return
-        self._write_length(obj)
+        """``x.size()``: the same as ``size(x)`` (``_visit_size_func``)."""
+        self._visit_size_func(obj)
 
     def _is_list_concatenation(self, tree: Branch) -> bool:
         """``a + b`` of lists. Its length takes no ``COALESCE(..., 0)``: two
@@ -2592,8 +2564,8 @@ class Converter(Interpreter[Token, None]):
     def _is_list_of_lists(self, tree: Branch) -> bool:
         """Whether ``tree`` is known to be a list whose elements are lists: a
         list literal with a list element, a native list column declared with
-        more than one dimension, or a concatenation with an operand that is
-        one. Parentheses are seen through."""
+        more than one dimension, or a concatenation or conditional with an
+        operand or branch that is one. Parentheses are seen through."""
         node = self._unwrap(tree)
         if not isinstance(node, Tree):
             return False
@@ -2611,6 +2583,11 @@ class Converter(Interpreter[Token, None]):
                 and op_node.data == "addition_add"
                 and bool(op_node.children)
                 and (self._is_list_of_lists(op_node.children[0]) or self._is_list_of_lists(rhs))
+            )
+        if node.data == "expr" and len(node.children) == 3:
+            # c ? a : b: a list of lists if a branch is one.
+            return self._is_list_of_lists(node.children[1]) or self._is_list_of_lists(
+                node.children[2]
             )
         if node.data in ("ident", "member_dot") and self._is_native_list_column(node):
             found = self._native_list_field(node)

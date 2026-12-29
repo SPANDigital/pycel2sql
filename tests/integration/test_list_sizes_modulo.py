@@ -29,6 +29,7 @@ pytestmark = pytest.mark.integration
 SCHEMAS = {
     "size_data": Schema(
         [
+            FieldSchema("id", type="integer"),
             FieldSchema("age", type="bigint"),
             FieldSchema("scores", type="bigint", repeated=True),
             FieldSchema("grid", type="bigint", repeated=True, dimensions=2),
@@ -160,6 +161,12 @@ _DUCK = pytest.param("duckdb", marks=pytest.mark.duckdb)
         ("size([[1, 2], [3, 4]] + [[5, 6]])", [3, 3, 3]),
         ("size(grid + grid)", [4, None, 2]),
         ("size(grid)", [2, None, 1]),
+        ("grid.size()", [2, None, 1]),
+        ("(grid + grid).size()", [4, None, 2]),
+        ("([[1, 2], [3, 4]] + [[5, 6]]).size()", [3, 3, 3]),
+        # Lists of lists inside conditional branches; CARDINALITY gives 4.
+        ("size((id > 1 ? [[1, 2]] : [[3, 4]]) + (id > 1 ? [[5, 6]] : [[7, 8]]))", [2, 2, 2]),
+        ("((id > 1 ? [[1, 2]] : [[3, 4]]) + (id > 1 ? [[5, 6]] : [[7, 8]])).size()", [2, 2, 2]),
     ],
 )
 def test_list_of_lists_size(request, engine: str, cel: str, expected: list[Any]) -> None:
