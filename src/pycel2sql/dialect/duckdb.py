@@ -102,6 +102,19 @@ class DuckDBDialect(Dialect):
     def int_division_operator(self) -> str | None:
         return "//"
 
+    def write_json_number(self, w: StringIO, write_access: WriteFunc) -> None:
+        # A chain is parenthesized already (write_json_path,
+        # write_json_list_index), and serves the cast as it is:
+        # (nums_doc->'nums'->>0)::DOUBLE (conformance SPEC.md, "JSON lists").
+        start = w.tell()
+        write_access()
+        text = w.getvalue()[start:]
+        if not _is_one_parenthesized_group(text):
+            w.seek(start)
+            w.truncate()
+            w.write(f"({text})")
+        w.write("::DOUBLE")
+
     def write_cast_to_numeric(self, w: StringIO, write_expr: WriteFunc) -> None:
         write_expr()
         w.write("::DOUBLE")
@@ -209,6 +222,9 @@ class DuckDBDialect(Dialect):
         self, w: StringIO, write_base: WriteFunc, keys: list[str], index: int
     ) -> None:
         # A chain of two steps or more, parenthesized as in write_json_path.
+        if not keys:
+            super().write_json_list_index(w, write_base, keys, index)
+            return
         w.write("(")
         super().write_json_list_index(w, write_base, keys, index)
         w.write(")")
@@ -248,12 +264,24 @@ class DuckDBDialect(Dialect):
     def json_list_concat_makes_text_elements(self) -> bool:
         return True
 
+    def json_key_list_concat_operand_needs_parentheses(self) -> bool:
+        return True
+
+    def json_list_native_element_types(self) -> frozenset[str]:
+        return frozenset({"int", "double"})
+
     def write_json_list_concat_operand(
-        self, w: StringIO, write_array: WriteFunc, *, is_jsonb: bool
+        self,
+        w: StringIO,
+        write_array: WriteFunc,
+        *,
+        is_jsonb: bool,
+        element_type: str = "string",
     ) -> None:
+        array_type = {"int": "BIGINT[]", "double": "DOUBLE[]"}.get(element_type, "VARCHAR[]")
         w.write("CAST(")
         write_array()
-        w.write(" AS VARCHAR[])")
+        w.write(f" AS {array_type})")
 
     def write_json_array_elements(
         self, w: StringIO, is_jsonb: bool, as_text: bool, write_expr: WriteFunc
@@ -474,3 +502,24 @@ class DuckDBDialect(Dialect):
 
     def supports_jsonb(self) -> bool:
         return False
+
+
+def _is_one_parenthesized_group(text: str) -> bool:
+    """Whether ``text`` is one pair of parentheses around the rest, outside
+    string literals: ``(a->'b'->>0)``, not ``(a) + (b)``."""
+    if not (text.startswith("(") and text.endswith(")")):
+        return False
+    depth = 0
+    quoted = False
+    for i, ch in enumerate(text):
+        if ch == "'":
+            quoted = not quoted
+        elif quoted:
+            continue
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0 and i != len(text) - 1:
+                return False
+    return depth == 0 and not quoted

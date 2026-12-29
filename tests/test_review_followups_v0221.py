@@ -297,7 +297,7 @@ def _typed(cel: str, dialect) -> str:
             "CAST(nums_doc->'nums'->>0 AS BIGINT) / 2 = 0",
         ),
         (PostgresDialect(), "ratios.r[0] > 0.5", "(ratios->'r'->>0)::numeric > 0.5"),
-        (DuckDBDialect(), "nums_doc.nums[0] == 1", "((nums_doc->'nums'->>0))::DOUBLE = 1"),
+        (DuckDBDialect(), "nums_doc.nums[0] == 1", "(nums_doc->'nums'->>0)::DOUBLE = 1"),
         (MySQLDialect(), "nums_doc.nums[0] == 1", "(nums_doc->>'$.nums[0]') + 0 = 1"),
         (
             SQLiteDialect(),
@@ -426,7 +426,7 @@ def test_json_column_of_json_type_in_concatenation() -> None:
             "'y' = ANY(CASE WHEN doc->'labels' IS NOT NULL THEN ARRAY(SELECT"
             " jsonb_array_elements_text(doc->'labels')) || ARRAY['z'] END)",
         ),
-        (DuckDBDialect(), "'y' = ANY(CAST(doc->'labels' AS VARCHAR[]) || ['z'])"),
+        (DuckDBDialect(), "'y' = ANY((CAST(doc->'labels' AS VARCHAR[])) || ['z'])"),
         (
             BigQueryDialect(),
             "'y' IN UNNEST(JSON_VALUE_ARRAY(JSON_QUERY(doc, '$.labels')) || ['z'])",
@@ -453,7 +453,7 @@ def test_json_key_list_in_concatenation(dialect, want: str) -> None:
         (
             '!("y" in doc.labels + ["z"])',
             "NOT (CASE WHEN (doc->'labels') IS NOT NULL THEN"
-            " 'y' = ANY(CAST(doc->'labels' AS VARCHAR[]) || ['z']) END)",
+            " 'y' = ANY((CAST(doc->'labels' AS VARCHAR[])) || ['z']) END)",
         ),
         # A literal list needs no guard.
         ('!("y" in ["a"] + ["z"])', "NOT ('y' = ANY(['a'] || ['z']))"),
@@ -493,10 +493,9 @@ def _numbers(cel: str, dialect) -> str:
 @pytest.mark.parametrize(
     "cel",
     [
-        # text[] || integer[] on PostgreSQL; STRING and INT64 arrays on BigQuery.
-        "size(nums_doc.nums + [1]) == 2",
-        "size([1] + nums_doc.nums) == 2",
-        "size(ratios.r + [0.5]) == 2",
+        # A repeated JSON column of numbers: text[] || integer[] on
+        # PostgreSQL; STRING and INT64 arrays on BigQuery. (A JSON variable's
+        # list of numbers is a typed array since v0.23.0.)
         "size(ids + [1]) == 2",
         "size(t.ids + [1]) == 2",
     ],

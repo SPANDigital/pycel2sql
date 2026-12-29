@@ -348,8 +348,8 @@ class MySQLDialect(Dialect):
     ) -> None:
         # One path, as in write_json_path: col->>'$.labels[0]'.
         write_base()
-        path = ".".join(key.replace("'", "''") for key in keys)
-        w.write(f"->>'$.{path}[{index}]'")
+        path = "".join("." + key.replace("'", "''") for key in keys)
+        w.write(f"->>'${path}[{index}]'")
 
     def write_json_path_as_json(
         self, w: StringIO, write_base: WriteFunc, keys: list[str]

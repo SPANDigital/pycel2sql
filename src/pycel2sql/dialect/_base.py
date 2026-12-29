@@ -603,8 +603,8 @@ class Dialect(ABC):
     def write_json_list_index(
         self, w: StringIO, write_base: WriteFunc, keys: list[str], index: int
     ) -> None:
-        """Element ``index`` of the list at ``keys`` (at least one) inside the
-        JSON value ``write_base``, as text: the index is a step of the path
+        """Element ``index`` of the list at ``keys`` (none where the JSON
+        value is the list itself) inside the JSON value ``write_base``, as text: the index is a step of the path
         (conformance SPEC.md, "JSON lists"). Default: ``->`` for each key and
         ``->>`` for the index, ``doc->'labels'->>0`` (PostgreSQL)."""
         write_base()
@@ -1185,6 +1185,15 @@ class Dialect(ABC):
         self.write_unnest(w, write_source)
         w.write(f" AS {iter_var}")
 
+    def json_comprehension_alias(self, iter_var: str, *, shadows_variable: bool) -> str:
+        """The alias of the elements of a JSON array a comprehension ranges
+        over, given to ``write_json_array_comprehension_source``. Default:
+        the iteration variable. PostgreSQL names the column too where the
+        variable hides a variable of the environment (``AS page(page)``):
+        its ``jsonb_array_elements_text`` names its column ``value``, and
+        ``page`` found the outer row's column."""
+        return iter_var
+
     def write_json_array_comprehension_source(
         self,
         w: StringIO,
@@ -1327,13 +1336,36 @@ class Dialect(ABC):
         JSON arrays; True for PostgreSQL, DuckDB, BigQuery and Spark."""
         return False
 
+    def json_key_list_concat_operand_needs_parentheses(self) -> bool:
+        """Whether a list read from a JSON key, as an operand of list
+        concatenation, is parenthesized around
+        ``write_json_list_concat_operand``. True for DuckDB
+        (``(CAST(doc->'labels' AS VARCHAR[])) || ['z']``, conformance
+        ``json/json_list_concatenation_membership``)."""
+        return False
+
+    def json_list_native_element_types(self) -> frozenset[str]:
+        """The CEL element types, besides ``string``, of a JSON list that
+        ``write_json_list_concat_operand`` reads as a native array of that
+        type, for membership and for a concatenation (conformance SPEC.md,
+        "JSON lists", JSON lists of numbers). Default: none, the lists stay
+        JSON (MySQL) or the dialect has no native array."""
+        return frozenset()
+
     def write_json_list_concat_operand(
-        self, w: StringIO, write_array: WriteFunc, *, is_jsonb: bool
+        self,
+        w: StringIO,
+        write_array: WriteFunc,
+        *,
+        is_jsonb: bool,
+        element_type: str = "string",
     ) -> None:
         """A list held in JSON (``write_array`` writes it as JSON) as an
         operand of list concatenation, converted to the dialect's native list
-        so that it joins a native one. NULL for a NULL array. Default
-        (MySQL, whose lists are JSON arrays): the JSON array itself."""
+        so that it joins a native one: of text, or of ``element_type`` where
+        it is one of ``json_list_native_element_types``. NULL for a NULL
+        array. Default (MySQL, whose lists are JSON arrays): the JSON array
+        itself."""
         write_array()
 
     def write_json_array_as_list(self, w: StringIO, write_array: WriteFunc) -> None:

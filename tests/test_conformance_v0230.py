@@ -5,6 +5,7 @@ PR #73)."""
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 
 import pytest
 
@@ -77,7 +78,7 @@ def test_forty_deep_converts(dialect: type) -> None:
 
 @pytest.mark.parametrize("dialect", _DIALECTS)
 @pytest.mark.parametrize("build", [_nested_sum, _nested_conditional])
-def test_two_hundred_deep_is_limit_exceeded(dialect: type, build) -> None:
+def test_two_hundred_deep_is_limit_exceeded(dialect: type, build: Callable[[int], str]) -> None:
     with pytest.raises(MaxDepthExceededError):
         convert(build(200), dialect=dialect(), schemas=_SCHEMAS)
     with pytest.raises(MaxDepthExceededError):
@@ -262,3 +263,194 @@ def test_inference_is_linear() -> None:
         converter.convert(CELParser().parse(cel))
         nodes = sum(1 for _ in CELParser().parse(cel).iter_subtrees())
         assert len(converter._string_memo) <= nodes
+
+
+# ---- JSON lists (conformance SPEC.md, "JSON lists") ----
+
+_JSON_VARS = {
+    "labels": "dyn",
+    "ranks": "dyn",
+    "doc": "list<string>",
+    "page": "string",
+    "nums_doc": "list<int>",
+    "reals_doc": "list<double>",
+}
+
+
+def _json(cel: str, dialect: object) -> str:
+    return convert(cel, dialect=dialect, schemas=_SCHEMAS, json_variables=_JSON_VARS)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("dialect", "cel", "want"),
+    [
+        # An untyped JSON element is taken as the value it is compared with.
+        (PostgresDialect(), "ranks[0] == 5", "(ranks->>0)::numeric = 5"),
+        (MySQLDialect(), "ranks[0] > 2", "(ranks->>'$[0]') + 0 > 2"),
+        (SQLiteDialect(), "ranks[0] > 2", "(json_extract(ranks, '$[0]')) + 0 > 2"),
+        (DuckDBDialect(), "ranks[0] == 5", "(ranks->>0)::DOUBLE = 5"),
+        (BigQueryDialect(), "ranks[0] == 5", "CAST(JSON_VALUE(ranks, '$[0]') AS FLOAT64) = 5"),
+        (SparkDialect(), "ranks[0] == 5", "(get_json_object(ranks, '$[0]')) + 0 = 5"),
+        (PostgresDialect(), 'labels[0] == "x"', "labels->>0 = 'x'"),
+        (MySQLDialect(), 'labels[0] == "x"', "labels->>'$[0]' = 'x'"),
+        (BigQueryDialect(), 'labels[0] == "x"', "JSON_VALUE(labels, '$[0]') = 'x'"),
+        # A declared element type: a chain in parentheses serves the cast.
+        (DuckDBDialect(), "nums_doc.nums[0] == 1", "(nums_doc->'nums'->>0)::DOUBLE = 1"),
+    ],
+)
+def test_json_list_index_compared_with_a_value(dialect: object, cel: str, want: str) -> None:
+    assert _json(cel, dialect) == want
+
+
+@pytest.mark.parametrize(
+    ("dialect", "want"),
+    [
+        (PostgresDialect(), "'z' = ANY(ARRAY(SELECT jsonb_array_elements_text(labels)))"),
+        (MySQLDialect(), "JSON_OVERLAPS(JSON_ARRAY('z'), labels)"),
+        (SQLiteDialect(), "EXISTS (SELECT 1 FROM json_each(labels) WHERE value = 'z')"),
+        (BigQueryDialect(), "'z' IN UNNEST(JSON_VALUE_ARRAY(labels))"),
+        (SparkDialect(), "array_contains(from_json(labels, 'ARRAY<STRING>'), 'z')"),
+    ],
+)
+def test_dyn_variable_is_a_json_list(dialect: object, want: str) -> None:
+    assert _json('"z" in labels', dialect) == want
+
+
+def test_dyn_variable_membership_is_guarded_below_not() -> None:
+    assert _json('!("z" in labels)', PostgresDialect()) == (
+        "NOT (CASE WHEN labels IS NOT NULL THEN COALESCE("
+        "'z' = ANY(ARRAY(SELECT jsonb_array_elements_text(labels))), FALSE) END)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("dialect", "cel", "want"),
+    [
+        (
+            PostgresDialect(),
+            "1 in nums_doc.nums",
+            "1 = ANY(CAST(ARRAY(SELECT jsonb_array_elements_text(nums_doc->'nums')) AS BIGINT[]))",
+        ),
+        (DuckDBDialect(), "1 in nums_doc.nums", "1 = ANY(CAST(nums_doc->'nums' AS BIGINT[]))"),
+        (
+            BigQueryDialect(),
+            "1 in nums_doc.nums",
+            "1 IN UNNEST(ARRAY(SELECT CAST(e AS INT64) FROM"
+            " UNNEST(JSON_VALUE_ARRAY(JSON_QUERY(nums_doc, '$.nums'))) AS e))",
+        ),
+        (
+            SparkDialect(),
+            "1 in nums_doc.nums",
+            "array_contains(from_json(get_json_object(nums_doc, '$.nums'), 'ARRAY<BIGINT>'), 1)",
+        ),
+        (
+            PostgresDialect(),
+            "2.5 in reals_doc.vals + [1.0]",
+            "2.5 = ANY(CASE WHEN reals_doc->'vals' IS NOT NULL THEN CAST(ARRAY(SELECT"
+            " jsonb_array_elements_text(reals_doc->'vals')) AS DOUBLE PRECISION[])"
+            " || ARRAY[1.0] END)",
+        ),
+        (
+            DuckDBDialect(),
+            "size(nums_doc.nums + [4]) == 4",
+            "array_length((CAST(nums_doc->'nums' AS BIGINT[])) || [4]) = 4",
+        ),
+        (
+            SparkDialect(),
+            "2.5 in reals_doc.vals + [1.0]",
+            "array_contains(from_json(get_json_object(reals_doc, '$.vals'),"
+            " 'ARRAY<DOUBLE>') || array(1.0), 2.5)",
+        ),
+        # MySQL keeps JSON arrays.
+        (MySQLDialect(), "1 in nums_doc.nums", "JSON_OVERLAPS(JSON_ARRAY(1), nums_doc->'$.nums')"),
+    ],
+)
+def test_json_list_of_numbers_is_a_typed_array(dialect: object, cel: str, want: str) -> None:
+    assert _json(cel, dialect) == want
+
+
+@pytest.mark.parametrize(
+    "dialect", [PostgresDialect(), DuckDBDialect(), BigQueryDialect(), SparkDialect()]
+)
+def test_untyped_json_list_concatenation_is_refused(dialect: object) -> None:
+    with pytest.raises(UnsupportedDialectFeatureError):
+        _json("size(ranks + [1]) == 3", dialect)
+
+
+def test_untyped_json_list_concatenation_on_mysql() -> None:
+    assert _json("size(ranks + [1]) == 3", MySQLDialect()) == (
+        "JSON_LENGTH(JSON_MERGE_PRESERVE(ranks, JSON_ARRAY(1))) = 3"
+    )
+
+
+def test_index_of_filter_of_dyn_list_is_text_on_mysql() -> None:
+    assert _json('labels.filter(x, x != "")[0] + name == "xA"', MySQLDialect()) == (
+        "CONCAT(JSON_UNQUOTE(JSON_EXTRACT((SELECT JSON_ARRAYAGG(x.value) FROM"
+        " JSON_TABLE(labels, '$[*]' COLUMNS(value TEXT PATH '$')) AS x"
+        " WHERE NOT (x.value <=> '')), '$[0]')), name) = 'xA'"
+    )
+
+
+def test_alias_names_column_where_it_hides_a_variable() -> None:
+    assert _json('doc.labels.exists(page, page == "x")', PostgresDialect()) == (
+        "EXISTS (SELECT 1 FROM jsonb_array_elements_text(doc->'labels') AS page(page)"
+        " WHERE page = 'x')"
+    )
+    # Not hiding a variable: unchanged.
+    assert _json('doc.labels.exists(y, y == "x")', PostgresDialect()) == (
+        "EXISTS (SELECT 1 FROM jsonb_array_elements_text(doc->'labels') AS y WHERE y = 'x')"
+    )
+
+
+@pytest.mark.parametrize(
+    ("dialect", "want"),
+    [
+        (
+            MySQLDialect(),
+            "(SELECT COUNT(*) FROM JSON_TABLE(JSON_ARRAY('x', 'q'), '$[*]' COLUMNS(value TEXT"
+            " PATH '$')) AS page WHERE (SELECT COUNT(*) FROM JSON_TABLE(doc->>'$.labels',"
+            " '$[*]' COLUMNS(value TEXT PATH '$')) AS doc WHERE doc.value = page.value) > 0) > 0",
+        ),
+        (
+            DuckDBDialect(),
+            "EXISTS (SELECT 1 FROM UNNEST(['x', 'q']) AS _t(page) WHERE EXISTS (SELECT 1 FROM"
+            " UNNEST(CAST(doc->'labels' AS VARCHAR[])) AS _t(doc) WHERE doc = page))",
+        ),
+    ],
+)
+def test_list_of_comprehension_is_read_in_the_scope_around_it(dialect: object, want: str) -> None:
+    cel = '["x", "q"].exists(page, doc.labels.exists(doc, doc == page))'
+    assert _json(cel, dialect) == want
+
+
+def test_outer_iteration_variable_is_restored_after_inner_one() -> None:
+    # The inner labels hides the outer one only inside the inner
+    # comprehension; after it, labels is the outer element again, not the
+    # dyn JSON variable.
+    cel = '[["a"]].exists(labels, ["b"].exists(labels, labels == "b") || "z" in labels)'
+    assert _json(cel, PostgresDialect()).endswith("OR 'z' = ANY(labels))")
+
+
+@pytest.mark.parametrize(
+    ("dialect", "want"),
+    [
+        (PostgresDialect(), "DIV(CAST(string_uint_map->>'big' AS NUMERIC) - 1, 2) = 4"),
+        (MySQLDialect(), "(CAST(string_uint_map->>'$.big' AS UNSIGNED) - 1) DIV 2 = 4"),
+    ],
+)
+def test_json_uint_through_arithmetic_before_division(dialect: object, want: str) -> None:
+    sql = convert(
+        "(string_uint_map.big - 1u) / 2u == 4u",
+        dialect=dialect,  # type: ignore[arg-type]
+        json_variables={"string_uint_map": "uint"},
+    )
+    assert sql == want
+
+
+def test_json_uint_division_through_arithmetic_fails_on_spark() -> None:
+    with pytest.raises(UnsupportedDialectFeatureError):
+        convert(
+            "(string_uint_map.big - 1u) / 2u == 4u",
+            dialect=SparkDialect(),
+            json_variables={"string_uint_map": "uint"},
+        )

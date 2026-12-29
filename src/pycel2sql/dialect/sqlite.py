@@ -344,10 +344,10 @@ class SQLiteDialect(Dialect):
     def write_json_list_index(
         self, w: StringIO, write_base: WriteFunc, keys: list[str], index: int
     ) -> None:
-        path = ".".join(key.replace("'", "''") for key in keys)
+        path = "".join("." + key.replace("'", "''") for key in keys)
         w.write("json_extract(")
         write_base()
-        w.write(f", '$.{path}[{index}]')")
+        w.write(f", '${path}[{index}]')")
 
     def json_uint_type(self) -> str | None:
         # json_extract gives a REAL above 2^63 - 1.
