@@ -1677,11 +1677,98 @@ class Converter(Interpreter[Token, None]):
                 if self._is_json_string_access(node):
                     return True
                 if data == "member_index":
-                    # m["k"] or l[0]: the container decides, not the index.
-                    pending.append(children[0])
+                    # l[0] or m["k"]: a string where the container's elements
+                    # (or a map literal's values) are strings. The type of the
+                    # container itself (a list) and the index do not count.
+                    if self._has_string_elements(children[0]):
+                        return True
                     continue
             pending.extend(children)
         return False
+
+    def _has_string_elements(self, tree: Branch) -> bool:
+        """True if ``tree`` is a list whose elements are strings, or a map
+        literal whose values are: ``split()``, a list literal holding a string,
+        a list column (or a repeated JSON column) declared with a text element
+        type, ``filter()`` of one, ``map()`` whose result is a string (or the
+        iteration variable over one), a concatenation or a conditional branch
+        holding one. Iterative over chains of ``filter()`` and ``map()``."""
+        pending: list[Branch] = [tree]
+        while pending:
+            node = self._unwrap(pending.pop())
+            if not isinstance(node, Tree):
+                continue
+            data = node.data
+            children = node.children
+            if data == "list_lit":
+                elements = _children(children[0] if children else None)
+                if any(self._is_string_operand(e) for e in elements):
+                    return True
+                continue
+            if data == "map_lit":
+                inits = _children(children[0] if children else None)
+                if any(self._is_string_operand(v) for v in inits[1::2]):
+                    return True
+                continue
+            if data == "member_dot_arg" and len(children) > 1:
+                method = str(children[1])
+                args = _children(children[2] if len(children) > 2 else None)
+                if method == "split":
+                    return True
+                if method == "filter" and len(args) == 2:
+                    pending.append(children[0])
+                elif method == "map" and len(args) in (2, 3):
+                    body = self._unwrap(args[-1])
+                    if self._is_string_operand(body):
+                        return True
+                    if (
+                        isinstance(body, Tree)
+                        and body.data == "ident"
+                        and isinstance(args[0], Tree)
+                        and self._get_ident_name(args[0]) == str(body.children[0])
+                    ):
+                        pending.append(children[0])
+                continue
+            if data in ("ident", "member_dot"):
+                found = self._list_field(node)
+                if (
+                    found is not None
+                    and found.repeated
+                    and self._column_element_type(found) == "string"
+                ):
+                    return True
+                continue
+            if data == "expr" and len(children) == 3:
+                pending.extend(children[1:])
+                continue
+            if data == "addition" and len(children) == 2:
+                op = children[0]
+                if isinstance(op, Tree) and op.data == "addition_add":
+                    pending.extend((op.children[0], children[1]))
+                continue
+        return False
+
+    def _list_field(self, node: TreeT) -> FieldSchema | None:
+        """The schema field an identifier or ``table.field`` names, or None
+        (an iteration variable or a JSON variable is none)."""
+        if node.data == "ident":
+            name = str(node.children[0])
+            if self._is_comprehension_var(name) or name in self._json_variables:
+                return None
+            for schema in self._schemas.values():
+                found = schema.find_field(name)
+                if found is not None:
+                    return found
+            return None
+        found = self._object_path_field(node)
+        if found is None:
+            obj = node.children[0]
+            table = self._get_root_ident(obj)
+            if table and self._obj_is_bare_root(obj):
+                table_schema = self._schemas.get(table)
+                if table_schema is not None:
+                    found = table_schema.find_field(str(node.children[1]))
+        return found
 
     def _is_json_string_access(self, node: TreeT) -> bool:
         """True if ``node`` is a value of a JSON variable declared as a string:

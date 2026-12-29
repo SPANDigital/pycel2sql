@@ -6,6 +6,8 @@ string literals its arguments hold; a value of a JSON variable declared as
 string (``map<string,string>``, ``map<string,list<string>>``) is one.
 """
 
+import re
+
 import pytest
 
 from pycel2sql import convert, convert_parameterized
@@ -17,6 +19,7 @@ from pycel2sql.dialect.opensearch import OpenSearchDialect
 from pycel2sql.dialect.postgres import PostgresDialect
 from pycel2sql.dialect.spark import SparkDialect
 from pycel2sql.dialect.sqlite import SQLiteDialect
+from pycel2sql.schema import FieldSchema, Schema
 
 _DIALECTS = {
     "postgresql": PostgresDialect,
@@ -220,3 +223,113 @@ def test_parameterized_json_string_concat_mysql() -> None:
     )
     assert result.sql == "CONCAT(name, page->>'$.title') = ?"
     assert result.parameters == ["x"]
+
+
+# ---- An index into a list of strings is a string ----
+# The other operand is a bare identifier, so no literal decides it.
+
+_INDEX_SCHEMAS = {
+    "t": Schema(
+        [
+            FieldSchema(name="name"),
+            FieldSchema(name="age", type="int"),
+            FieldSchema(
+                name="string_list", type="list<string>", repeated=True, element_type="string"
+            ),
+            FieldSchema(name="scores", type="list<int>", repeated=True, element_type="int"),
+        ]
+    )
+}
+
+_INDEX_CASES: dict[str, dict[str, str]] = {
+    'name.split(",")[0] + name == "x"': {
+        'postgresql': "(regexp_split_to_array(name, '***=' || ','))[1] || name = 'x'",
+        'mysql': 'REFUSED: split() is not supported in MySQL',
+        'sqlite': 'REFUSED: split not supported by SQLite dialect',
+        'duckdb': "STRING_SPLIT(name, ',')[1] || name = 'x'",
+        'bigquery': "SPLIT(name, ',')[OFFSET(0)] || name = 'x'",
+        'spark': "concat(get(split(name, ','), 0), name) = 'x'",
+        'opensearch': 'REFUSED: list indexing is not supported in OpenSearch SQL',
+    },
+    'string_list.map(x, x + "a")[0] + name == "x"': {
+        'postgresql': "(ARRAY(SELECT x || 'a' FROM UNNEST(string_list) AS x))[1] || name = 'x'",
+        'mysql': "CONCAT(JSON_EXTRACT((SELECT JSON_ARRAYAGG(CONCAT(x.value, 'a')) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x), '$[0]'), name) = 'x'",
+        'sqlite': "json_extract((SELECT json_group_array(x.value || 'a') FROM json_each(string_list) AS x), '$[0]') || name = 'x'",
+        'duckdb': "ARRAY(SELECT x || 'a' FROM UNNEST(string_list) AS _t(x))[1] || name = 'x'",
+        'bigquery': "ARRAY(SELECT x || 'a' FROM UNNEST(string_list) AS x)[OFFSET(0)] || name = 'x'",
+        'spark': "concat(get(transform(string_list, x -> concat(x, 'a')), 0), name) = 'x'",
+        'opensearch': 'REFUSED: list indexing is not supported in OpenSearch SQL',
+    },
+    'string_list.map(x, x)[0] + name == "x"': {
+        'postgresql': "(ARRAY(SELECT x FROM UNNEST(string_list) AS x))[1] || name = 'x'",
+        'mysql': "CONCAT(JSON_EXTRACT((SELECT JSON_ARRAYAGG(x.value) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x), '$[0]'), name) = 'x'",
+        'sqlite': "json_extract((SELECT json_group_array(x.value) FROM json_each(string_list) AS x), '$[0]') || name = 'x'",
+        'duckdb': "ARRAY(SELECT x FROM UNNEST(string_list) AS _t(x))[1] || name = 'x'",
+        'bigquery': "ARRAY(SELECT x FROM UNNEST(string_list) AS x)[OFFSET(0)] || name = 'x'",
+        'spark': "concat(get(transform(string_list, x -> x), 0), name) = 'x'",
+        'opensearch': 'REFUSED: list indexing is not supported in OpenSearch SQL',
+    },
+    'string_list.filter(x, x != "")[0] + name == "x"': {
+        'postgresql': "(ARRAY(SELECT x FROM UNNEST(string_list) AS x WHERE x IS DISTINCT FROM ''))[1] || name = 'x'",
+        'mysql': "CONCAT(JSON_EXTRACT((SELECT JSON_ARRAYAGG(x.value) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE NOT (x.value <=> '')), '$[0]'), name) = 'x'",
+        'sqlite': "json_extract((SELECT json_group_array(x.value) FROM json_each(string_list) AS x WHERE x.value IS NOT ''), '$[0]') || name = 'x'",
+        'duckdb': "ARRAY(SELECT x FROM UNNEST(string_list) AS _t(x) WHERE x IS DISTINCT FROM '')[1] || name = 'x'",
+        'bigquery': "ARRAY(SELECT x FROM UNNEST(string_list) AS x WHERE x IS DISTINCT FROM '')[OFFSET(0)] || name = 'x'",
+        'spark': "concat(get(filter(string_list, x -> NOT (x <=> '')), 0), name) = 'x'",
+        'opensearch': 'REFUSED: list indexing is not supported in OpenSearch SQL',
+    },
+    'string_list[0] + name == "x"': {
+        'postgresql': "string_list[1] || name = 'x'",
+        'mysql': "CONCAT(JSON_EXTRACT(string_list, '$[0]'), name) = 'x'",
+        'sqlite': "json_extract(string_list, '$[0]') || name = 'x'",
+        'duckdb': "string_list[1] || name = 'x'",
+        'bigquery': "string_list[OFFSET(0)] || name = 'x'",
+        'spark': "concat(get(string_list, 0), name) = 'x'",
+        'opensearch': 'REFUSED: list indexing is not supported in OpenSearch SQL',
+    },
+    'doc.labels[0] + name == "x"': {
+        'postgresql': "doc->'labels'->>0 || name = 'x'",
+        'mysql': "CONCAT(doc->>'$.labels[0]', name) = 'x'",
+        'sqlite': "json_extract(doc, '$.labels[0]') || name = 'x'",
+        'duckdb': "(doc->'labels'->>0) || name = 'x'",
+        'bigquery': "JSON_VALUE(doc, '$.labels[0]') || name = 'x'",
+        'spark': "concat(get_json_object(doc, '$.labels[0]'), name) = 'x'",
+        'opensearch': 'REFUSED: list indexing is not supported in OpenSearch SQL',
+    },
+    'scores[0] + age == 1': {
+        'postgresql': 'scores[1] + age = 1',
+        'mysql': "JSON_EXTRACT(scores, '$[0]') + age = 1",
+        'sqlite': "json_extract(scores, '$[0]') + age = 1",
+        'duckdb': 'scores[1] + age = 1',
+        'bigquery': 'scores[OFFSET(0)] + age = 1',
+        'spark': 'get(scores, 0) + age = 1',
+        'opensearch': 'REFUSED: list indexing is not supported in OpenSearch SQL',
+    },
+    'scores.map(x, x * 2)[0] + age == 1': {
+        'postgresql': '(ARRAY(SELECT x * 2 FROM UNNEST(scores) AS x))[1] + age = 1',
+        'mysql': "JSON_EXTRACT((SELECT JSON_ARRAYAGG(x.value * 2) FROM JSON_TABLE(scores, '$[*]' COLUMNS(value TEXT PATH '$')) AS x), '$[0]') + age = 1",
+        'sqlite': "json_extract((SELECT json_group_array(x.value * 2) FROM json_each(scores) AS x), '$[0]') + age = 1",
+        'duckdb': 'ARRAY(SELECT x * 2 FROM UNNEST(scores) AS _t(x))[1] + age = 1',
+        'bigquery': 'ARRAY(SELECT x * 2 FROM UNNEST(scores) AS x)[OFFSET(0)] + age = 1',
+        'spark': 'get(transform(scores, x -> x * 2), 0) + age = 1',
+        'opensearch': 'REFUSED: list indexing is not supported in OpenSearch SQL',
+    },
+}
+
+
+@pytest.mark.parametrize(
+    ("cel", "dialect"),
+    [(cel, dialect) for cel, by_dialect in _INDEX_CASES.items() for dialect in by_dialect],
+)
+def test_index_of_string_list_is_string_operand(cel: str, dialect: str) -> None:
+    want = _INDEX_CASES[cel][dialect]
+    options = {
+        "dialect": _DIALECTS[dialect](),
+        "schemas": _INDEX_SCHEMAS,
+        "json_variables": {"doc": "list<string>"},
+    }
+    if want.startswith("REFUSED: "):
+        with pytest.raises(UnsupportedDialectFeatureError, match=re.escape(want[len("REFUSED: "):])):
+            convert(cel, **options)
+        return
+    assert convert(cel, **options) == want
