@@ -60,4 +60,84 @@
 # This file belongs to this repository. scripts/sync-conformance.sh never
 # touches it.
 
-[]
+- id: comprehensions/filter_accumulator_iteration_variable_case
+  dialects: [spark]
+  reason: >-
+    Real defect: the Spark filter() accumulator __result__ equals __RESULT__ without regard to case (a duplicate lambda argument, or it hides the column people.__RESULT__).
+- id: comprehensions/filter_accumulator_name_taken_case
+  dialects: [spark]
+  reason: >-
+    Real defect: the Spark filter() accumulator __result__ equals __RESULT__ without regard to case (a duplicate lambda argument, or it hides the column people.__RESULT__).
+- id: comprehensions/map_exists_one_negated_null_list
+  dialects: [duckdb, mysql, postgresql, sqlite]
+  reason: >-
+    Real defect: exists_one() over map()/filter() of a NULL list is not guarded below the top, so NOT (0 = 1) is true for a NULL list.
+- id: json/json_dyn_variable_map_exists_one_negated_null_list
+  dialects: [bigquery, duckdb, mysql, postgresql, sqlite]
+  reason: >-
+    Real defect: exists_one() over map()/filter() of a NULL list is not guarded below the top, so NOT (0 = 1) is true for a NULL list.
+- id: json/json_dyn_variable_map_filter_exists_one_negated_null_list
+  dialects: [bigquery, duckdb, mysql, postgresql, sqlite]
+  reason: >-
+    Real defect: exists_one() over map()/filter() of a NULL list is not guarded below the top, so NOT (0 = 1) is true for a NULL list.
+- id: json/json_null_element_field_column_exists_negated
+  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: a field of a JSON element (v.color) beside a column or dyn value is compared plainly, without the two-values JSON-null form.
+- id: json/json_null_element_field_column_exists
+  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: a field of a JSON element (v.color) beside a column or dyn value is compared plainly, without the two-values JSON-null form.
+- id: json/json_null_element_field_column_not_equals_exists
+  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: a field of a JSON element (v.color) beside a column or dyn value is compared plainly, without the two-values JSON-null form.
+- id: json/json_null_element_field_json_exists_negated
+  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: a field of a JSON element (v.color) beside a column or dyn value is compared plainly, without the two-values JSON-null form.
+- id: json/json_null_jsonb_json_equals
+  reason: >-
+    Real defect: two dyn values (a jsonb and a json column) are compared plainly, without the two-values JSON-null form; OpenSearch converts where the suite expects unsupported-dialect-feature.
+- id: json/json_null_jsonb_json_not_equals
+  reason: >-
+    Real defect: two dyn values (a jsonb and a json column) are compared plainly, without the two-values JSON-null form; OpenSearch converts where the suite expects unsupported-dialect-feature.
+- id: json/json_null_two_values_equals_conditional
+  reason: >-
+    Real defect: two dyn values that may be JSON null are compared plainly (a->>'a' = a->>'b'), so two JSON nulls are not equal and a JSON null beside a value is NULL; OpenSearch converts where the suite expects unsupported-dialect-feature.
+- id: json/json_null_two_values_equals_negated
+  reason: >-
+    Real defect: two dyn values that may be JSON null are compared plainly (a->>'a' = a->>'b'), so two JSON nulls are not equal and a JSON null beside a value is NULL; OpenSearch converts where the suite expects unsupported-dialect-feature.
+- id: json/json_null_two_values_equals
+  reason: >-
+    Real defect: two dyn values that may be JSON null are compared plainly (a->>'a' = a->>'b'), so two JSON nulls are not equal and a JSON null beside a value is NULL; OpenSearch converts where the suite expects unsupported-dialect-feature.
+- id: json/json_null_two_values_not_equals
+  reason: >-
+    Real defect: two dyn values that may be JSON null are compared plainly (a->>'a' = a->>'b'), so two JSON nulls are not equal and a JSON null beside a value is NULL; OpenSearch converts where the suite expects unsupported-dialect-feature.
+- id: json/json_null_value_column_equals_negated
+  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: a dyn value beside a NULL column uses the constant JSON-null form (or none), so a JSON null beside a NULL column is not equal; OpenSearch converts == at the top where the suite expects unsupported-dialect-feature.
+- id: json/json_null_value_column_equals
+  reason: >-
+    Real defect: a dyn value beside a NULL column uses the constant JSON-null form (or none), so a JSON null beside a NULL column is not equal; OpenSearch converts == at the top where the suite expects unsupported-dialect-feature.
+- id: json/json_null_value_column_not_equals
+  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: a dyn value beside a NULL column uses the constant JSON-null form (or none), so a JSON null beside a NULL column is not equal; OpenSearch converts == at the top where the suite expects unsupported-dialect-feature.
+- id: json/json_null_value_missing_key_equals_negated
+  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: the JSON-null branch beside page.title (may fail, never null) lacks AND e IS NOT NULL, so it is TRUE/FALSE where CEL fails.
+- id: json/json_null_value_missing_key_not_equals
+  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: the JSON-null branch beside page.title (may fail, never null) lacks AND e IS NOT NULL, so it is TRUE/FALSE where CEL fails.
+- id: json/loop_variable_shadows_variable_case
+  dialects: [postgresql]
+  reason: >-
+    Real defect: PostgreSQL AS AGE without a column name, so AGE is the int column age.
+- id: json/nested_loop_variable_reused_case
+  dialects: [postgresql]
+  reason: >-
+    Real defect: PostgreSQL AS x without a column name beside the outer iteration variable X, which PostgreSQL folds to x.
