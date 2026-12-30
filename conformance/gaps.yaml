@@ -61,20 +61,4 @@
 # touches it.
 
 
-- id: comprehensions/loop_variable_past_mysql_column_limit
-  dialects: [postgresql]
-  reason: >-
-    Real defect: the 100-character CEL loop variable is past PostgreSQL's
-    63-byte alias limit (SPEC.md, "Limits", "Identifier length"), and the
-    suite expects invalid-field-name. pycel2sql converts it as it stands
-    (EXISTS (SELECT 1 FROM UNNEST(string_list) AS label_whose_name_is_one_hundred_...),
-    which PostgreSQL truncates to 63 bytes with a notice.
-- id: json/loop_variable_case_past_spark_128
-  dialects: [postgresql]
-  reason: >-
-    Real defect: the 150-character CEL loop variables are past PostgreSQL's
-    63-byte alias limit (SPEC.md, "Limits", "Identifier length"), and the
-    suite expects invalid-field-name. pycel2sql converts them as they stand
-    (EXISTS (SELECT 1 FROM UNNEST(ARRAY['x']) AS LABEL_WHOSE_NAME_IS_ONE_HUNDRED_AND_FIFTY_...),
-    which PostgreSQL truncates to 63 bytes, so two names sharing their first
-    63 bytes would become one.
+[]
