@@ -152,6 +152,8 @@ class Environment:
     requires: tuple[str, ...]
     variables: dict[str, str]
     schemas: dict[str, list[dict[str, Any]]] | None
+    # SPEC.md, "Environments": a variable's CEL name -> its column's SQL name.
+    column_aliases: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -275,6 +277,9 @@ def load_suite(suite_dir: Path = SUITE_DIR, gaps_path: Path | None = None) -> Su
             requires=tuple(raw.get("requires") or ()),
             variables=dict(raw.get("variables") or {}),
             schemas=raw.get("schemas"),
+            column_aliases={
+                str(k): str(v) for k, v in (raw.get("column_aliases") or {}).items()
+            },
         )
         for name, raw in _read_yaml(suite_dir / "environments.yaml").items()
     }
@@ -351,6 +356,10 @@ def build_options(suite: Suite, env_name: str) -> dict[str, Any]:
     # column).
     if env.variables:
         options["variables"] = sorted(env.variables)
+    # SPEC.md, "Environments", "Column aliases": passed as it stands; every
+    # other option keeps the CEL names.
+    if env.column_aliases:
+        options["column_aliases"] = dict(env.column_aliases)
     if env.schemas:
         options["schemas"] = {
             table: Schema(
