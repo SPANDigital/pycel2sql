@@ -60,4 +60,72 @@
 # This file belongs to this repository. scripts/sync-conformance.sh never
 # touches it.
 
-[]
+
+- id: basic/equality_two_null_columns
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    Real defect: name = mark at the top misses row 29, where both are NULL and CEL's null == null is true; == of two columns is null-safe at the top too (SPEC.md, "NULL columns").
+- id: json/json_null_element_equals_column_exists
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    Real defect: t = product.slug at the top of exists() misses row 7 (a null element, a NULL slug); an element against a column is null-safe at the top (SPEC.md, "NULL columns").
+- id: json/json_null_two_elements_equal_exists
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    Real defect: l = t of two elements misses row 7, both null; two elements are compared null-safe at the top (SPEC.md, "NULL columns").
+- id: json/json_null_filter_element_equals_column
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    Real defect: t = product.slug in filter() drops the null element of row 7, so size() is 0 where CEL counts 1 (SPEC.md, "NULL columns").
+- id: comprehensions/exists_literal_list
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    Text only: == of a column and an element, or of two elements, keeps = at the top where the suite now writes it null-safe; no element here can be null, so the rows are the same (SPEC.md, "NULL columns").
+- id: json/loop_variable_shadows_json_variable_nested
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    Text only: == of a column and an element, or of two elements, keeps = at the top where the suite now writes it null-safe; no element here can be null, so the rows are the same (SPEC.md, "NULL columns").
+- id: json/nested_loop_variable_case_referenced
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    Text only: == of a column and an element, or of two elements, keeps = at the top where the suite now writes it null-safe; no element here can be null, so the rows are the same (SPEC.md, "NULL columns").
+- id: json/nested_loop_variable_case_generated_name_taken
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    Text only: == of a column and an element, or of two elements, keeps = at the top where the suite now writes it null-safe; no element here can be null, so the rows are the same (SPEC.md, "NULL columns").
+- id: json/loop_variable_case_long_name
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: >-
+    Text only: the inner element is compared with = at the top where the suite writes it null-safe, with the same rows; on PostgreSQL also the generated name keeps its 62-character base, 64 characters with _1, which PostgreSQL truncates to 63 with a notice, where the suite truncates the base to 61 (SPEC.md, "JSON lists").
+- id: comprehensions/exists_one_literal_list
+  dialects: [spark]
+  reason: >-
+    Text only: x > age can be NULL where CEL fails, so exists_one() takes the forall() guard; at the top the unguarded count selects the same rows (SPEC.md, "Comprehensions on Spark").
+- id: comprehensions/exists_one_literal_list_negated
+  dialects: [spark]
+  reason: >-
+    Real defect: under NOT the unguarded count selects row 29, whose age is NULL, where CEL fails on x > age; exists_one() needs the forall() guard (SPEC.md, "Comprehensions on Spark").
+- id: json/json_null_exists_one_element_vs_dyn_value
+  dialects: [spark]
+  reason: >-
+    Text only: the predicate beside a dyn value can be NULL where CEL fails, so exists_one() takes the forall() guard; at the top the unguarded count selects the same rows (SPEC.md, "Comprehensions on Spark").
+- id: json/json_null_exists_one_element_vs_dyn_value_negated
+  dialects: [spark]
+  reason: >-
+    Real defect: under NOT the unguarded count selects row 7, whose metadata has no brand, where CEL fails; exists_one() needs the forall() guard (SPEC.md, "Comprehensions on Spark").
+- id: comprehensions/filter_bool_column_predicate
+  dialects: [spark]
+  reason: >-
+    Real defect: the predicate can be NULL where CEL fails (a bare boolean column; plain filter() drops the element where adult is NULL and selects row 24); filter() must be the strict aggregate() (SPEC.md, "Comprehensions on Spark").
+- id: comprehensions/filter_missing_key_not_element
+  dialects: [spark]
+  reason: >-
+    Real defect: the predicate can be NULL where CEL fails (page.title, which may be missing; plain filter() selects rows 15 and 16); filter() must be the strict aggregate() (SPEC.md, "Comprehensions on Spark").
+- id: json/json_null_filter_constant_missing_key
+  dialects: [spark]
+  reason: >-
+    Real defect: the predicate can be NULL where CEL fails (the JSON-null test beside a constant, NULL for a missing key; plain filter() selects row 7); filter() must be the strict aggregate() (SPEC.md, "Comprehensions on Spark").
+- id: json/json_null_filter_element_ordering
+  dialects: [spark]
+  reason: >-
+    Real defect: the predicate can be NULL where CEL fails (an ordering comparison of an element; plain filter() drops the null of row 7 and selects it); filter() must be the strict aggregate() (SPEC.md, "Comprehensions on Spark").
