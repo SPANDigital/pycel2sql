@@ -101,9 +101,8 @@ class TestJsonPath:
             (
                 SQLiteDialect(),
                 "json_extract(product.metadata, '$.brand') = 'x'",
-                "json_extract(json_extract(product.metadata, '$.specs'), '$.color') = 'x'",
-                "json_extract(json_extract(json_extract(product.metadata, '$.a'), '$.b'), '$.c')"
-                " = 'x'",
+                "json_extract(product.metadata, '$.specs.color') = 'x'",
+                "json_extract(product.metadata, '$.a.b.c') = 'x'",
             ),
             (
                 BigQueryDialect(),

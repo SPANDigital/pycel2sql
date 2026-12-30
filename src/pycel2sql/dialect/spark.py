@@ -422,6 +422,24 @@ class SparkDialect(Dialect):
         write_base()
         w.write(f", '$.{escaped}')")
 
+    def write_json_path(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str]
+    ) -> None:
+        # One path, get_json_object(x, '$.a.b'): a nested get_json_object
+        # reads the inner string's text as JSON, so a JSON string whose text
+        # is an object would have fields (conformance SPEC.md, "JSON lists").
+        path = ".".join(key.replace("'", "''") for key in keys)
+        w.write("get_json_object(")
+        write_base()
+        w.write(f", '$.{path}')")
+
+    def write_json_path_as_json(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str]
+    ) -> None:
+        # One path, as in write_json_path; get_json_object gives an object or
+        # a list as JSON text.
+        self.write_json_path(w, write_base, keys)
+
     def write_json_list_index(
         self, w: StringIO, write_base: WriteFunc, keys: list[str], index: int
     ) -> None:

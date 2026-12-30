@@ -341,6 +341,25 @@ class SQLiteDialect(Dialect):
         write_base()
         w.write(f", '$.{escaped}')")
 
+    def write_json_path(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str]
+    ) -> None:
+        # One path, json_extract(x, '$.a.b'): a nested json_extract passes the
+        # inner string's text to the outer call, which reads it as JSON, so a
+        # JSON string whose text is an object would have fields (conformance
+        # SPEC.md, "JSON lists").
+        path = ".".join(key.replace("'", "''") for key in keys)
+        w.write("json_extract(")
+        write_base()
+        w.write(f", '$.{path}')")
+
+    def write_json_path_as_json(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str]
+    ) -> None:
+        # One path, as in write_json_path; json_extract keeps an object or a
+        # list as JSON text.
+        self.write_json_path(w, write_base, keys)
+
     def write_json_list_index(
         self, w: StringIO, write_base: WriteFunc, keys: list[str], index: int
     ) -> None:
@@ -394,15 +413,12 @@ class SQLiteDialect(Dialect):
         *,
         missing_is_null: bool = False,
     ) -> None:
-        # The outermost json_extract of the read becomes json_type, which is
-        # 'null' for a JSON null and SQL NULL for a missing key.
-        escaped = keys[-1].replace("'", "''")
+        # json_type of the read's one path, which is 'null' for a JSON null
+        # and SQL NULL for a missing key: json_type(x, '$.a.b').
+        path = ".".join(key.replace("'", "''") for key in keys)
         w.write("json_type(")
-        if len(keys) > 1:
-            self.write_json_path_as_json(w, write_base, keys[:-1])
-        else:
-            write_base()
-        w.write(f", '$.{escaped}') = 'null'")
+        write_base()
+        w.write(f", '$.{path}') = 'null'")
 
     def write_json_list_index_null_test(
         self,

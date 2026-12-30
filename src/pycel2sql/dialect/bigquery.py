@@ -178,7 +178,7 @@ class BigQueryDialect(Dialect):
         self, w: StringIO, write_array: WriteFunc, write_index: WriteFunc
     ) -> None:
         write_array()
-        w.write("[OFFSET(")
+        w.write("[SAFE_OFFSET(")
         write_index()
         w.write(")]")
 
@@ -186,7 +186,7 @@ class BigQueryDialect(Dialect):
         self, w: StringIO, write_array: WriteFunc, index: int
     ) -> None:
         write_array()
-        w.write(f"[OFFSET({index})]")
+        w.write(f"[SAFE_OFFSET({index})]")
 
     def write_empty_typed_array(self, w: StringIO, type_name: str) -> None:
         bq_type = _BQ_TYPE_NORMALIZE.get(type_name.lower(), type_name.upper())

@@ -125,7 +125,7 @@ class TestSizeOfDynJsonList:
             (MySQLDialect(), "JSON_LENGTH(t.meta->'$.a.b') = 2"),
             (
                 SQLiteDialect(),
-                "json_array_length(json_extract(json_extract(t.meta, '$.a'), '$.b')) = 2",
+                "json_array_length(json_extract(t.meta, '$.a.b')) = 2",
             ),
             (DuckDBDialect(), "json_array_length((t.meta->'a'->'b')) = 2"),
             (
@@ -135,7 +135,7 @@ class TestSizeOfDynJsonList:
             ),
             (
                 SparkDialect(),
-                "array_size(from_json(get_json_object(get_json_object(t.meta, '$.a'), '$.b'),"
+                "array_size(from_json(get_json_object(t.meta, '$.a.b'),"
                 " 'ARRAY<STRING>')) = 2",
             ),
         ],

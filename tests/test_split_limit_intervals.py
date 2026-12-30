@@ -37,7 +37,7 @@ class TestSplitLimitSubscript:
             ("duckdb", "(CASE WHEN pattern IS NOT NULL THEN [pattern] END)[1] = pattern"),
             (
                 "bigquery",
-                "(CASE WHEN pattern IS NOT NULL THEN [pattern] END)[OFFSET(0)] = pattern",
+                "(CASE WHEN pattern IS NOT NULL THEN [pattern] END)[SAFE_OFFSET(0)] = pattern",
             ),
             ("spark", "get(CASE WHEN pattern IS NOT NULL THEN array(pattern) END, 0) = pattern"),
         ],
