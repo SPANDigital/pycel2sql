@@ -504,6 +504,10 @@ class PostgresDialect(Dialect):
 
     # --- Validation ---
 
+    def generated_name_max_length(self) -> int | None:
+        # NAMEDATALEN - 1 bytes.
+        return 63
+
     def max_identifier_length(self) -> int:
         return 63
 

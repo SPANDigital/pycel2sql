@@ -659,6 +659,10 @@ class MySQLDialect(Dialect):
 
     # --- Validation ---
 
+    def generated_name_max_length(self) -> int | None:
+        # The documented limit for an alias (8.0 and 8.4 took longer ones).
+        return 256
+
     def max_identifier_length(self) -> int:
         return 64
 

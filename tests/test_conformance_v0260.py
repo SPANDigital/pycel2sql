@@ -38,7 +38,7 @@ def test_inner_variable_renamed_when_outer_read() -> None:
         '["x"].exists(Y, doc.labels.exists(y, y == Y))',
         dialect=PostgresDialect(), json_variables=_DYN,
     )
-    assert "AS y_1 WHERE y_1 = Y" in sql
+    assert "AS y_1 WHERE y_1 IS NOT DISTINCT FROM Y" in sql
     assert "AS Y WHERE" in sql
 
 
@@ -59,7 +59,7 @@ def test_generated_name_skips_iteration_variables() -> None:
         dialect=PostgresDialect(), json_variables=_DYN,
     )
     assert "AS y_1 WHERE" in sql
-    assert "AS y_2 WHERE y_2 = Y" in sql
+    assert "AS y_2 WHERE y_2 IS NOT DISTINCT FROM Y" in sql
 
 
 def test_generated_name_skips_iteration_variables_in_other_case() -> None:
@@ -67,7 +67,7 @@ def test_generated_name_skips_iteration_variables_in_other_case() -> None:
         '["x"].exists(Y, doc.labels.exists(y, y == Y)) && ["q"].exists(Y_1, Y_1 == "q")',
         dialect=PostgresDialect(), json_variables=_DYN,
     )
-    assert "AS y_2 WHERE y_2 = Y" in sql
+    assert "AS y_2 WHERE y_2 IS NOT DISTINCT FROM Y" in sql
 
 
 def test_environment_variable_read_inside() -> None:
@@ -107,7 +107,7 @@ def test_exact_inner_rebinding_keeps_its_name() -> None:
         '["x"].exists(Y, labels.exists(y, y == Y && labels.exists(y, y == "a")))',
         dialect=PostgresDialect(), json_variables=_DYN,
     )
-    assert "AS y_1 WHERE y_1 = Y AND EXISTS (SELECT 1 FROM UNNEST(labels) AS y WHERE y = 'a')" in sql
+    assert "AS y_1 WHERE y_1 IS NOT DISTINCT FROM Y AND EXISTS (SELECT 1 FROM UNNEST(labels) AS y WHERE y = 'a')" in sql
 
 
 def test_transform_reading_outer_name_renames() -> None:
@@ -203,11 +203,13 @@ def test_spark_filter_two_values_form_is_aggregate() -> None:
     assert sql.startswith("array_size(aggregate(")
 
 
-def test_spark_filter_constant_form_keeps_filter() -> None:
+def test_spark_filter_constant_form_is_aggregate() -> None:
+    # Since v0.27.0: the JSON-null test beside a constant is NULL for a
+    # missing key, where CEL fails, so it takes aggregate() too.
     sql = convert(
         "size(t.tags.filter(x, t.j.k != 'a')) == 0", dialect=SparkDialect(), schemas=_SCHEMAS
     )
-    assert sql.startswith("array_size(filter(")
+    assert sql.startswith("array_size(aggregate(")
 
 
 # ---- OpenSearch refuses two columns ----

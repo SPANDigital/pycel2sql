@@ -121,7 +121,7 @@ class TestParameterizedTypeCast:
 class TestParameterizedNoParams:
     def test_field_comparison(self):
         result = convert_parameterized("x == y")
-        assert result.sql == "x = y"
+        assert result.sql == "x IS NOT DISTINCT FROM y"
         assert result.parameters == []
 
     def test_field_arithmetic(self):

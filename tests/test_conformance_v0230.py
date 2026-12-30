@@ -425,12 +425,12 @@ def test_alias_names_column_where_it_hides_a_variable() -> None:
             MySQLDialect(),
             "(SELECT COUNT(*) FROM JSON_TABLE(JSON_ARRAY('x', 'q'), '$[*]' COLUMNS(value TEXT"
             " PATH '$')) AS page WHERE (SELECT COUNT(*) FROM JSON_TABLE(doc->>'$.labels',"
-            " '$[*]' COLUMNS(value TEXT PATH '$')) AS doc WHERE doc.value = page.value) > 0) > 0",
+            " '$[*]' COLUMNS(value TEXT PATH '$')) AS doc WHERE doc.value <=> page.value) > 0) > 0",
         ),
         (
             DuckDBDialect(),
             "EXISTS (SELECT 1 FROM UNNEST(['x', 'q']) AS _t(page) WHERE EXISTS (SELECT 1 FROM"
-            " UNNEST(CAST(doc->'labels' AS VARCHAR[])) AS _t(doc) WHERE doc = page))",
+            " UNNEST(CAST(doc->'labels' AS VARCHAR[])) AS _t(doc) WHERE doc IS NOT DISTINCT FROM page))",
         ),
     ],
 )

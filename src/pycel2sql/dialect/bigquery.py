@@ -574,6 +574,10 @@ class BigQueryDialect(Dialect):
 
     # --- Validation ---
 
+    def generated_name_max_length(self) -> int | None:
+        # The documented limit for a column name.
+        return 300
+
     def max_identifier_length(self) -> int:
         return 300
 

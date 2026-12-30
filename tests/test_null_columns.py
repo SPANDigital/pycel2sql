@@ -130,7 +130,7 @@ class TestNullColumns:
 
     def test_element_compared_with_a_column(self) -> None:
         assert convert('["a", "b"].exists(x, x == name)', dialect=PG) == (
-            "EXISTS (SELECT 1 FROM UNNEST(ARRAY['a', 'b']) AS x WHERE x = name)"
+            "EXISTS (SELECT 1 FROM UNNEST(ARRAY['a', 'b']) AS x WHERE x IS NOT DISTINCT FROM name)"
         )
         assert convert('["a", "b"].exists_one(x, x != name)', dialect=PG) == (
             "(SELECT COUNT(*) FROM UNNEST(ARRAY['a', 'b']) AS x WHERE x IS DISTINCT FROM name) = 1"

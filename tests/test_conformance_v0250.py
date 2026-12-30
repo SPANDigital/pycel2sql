@@ -192,7 +192,7 @@ def test_cel_scoping_stays_case_sensitive() -> None:
         '["o"].exists(X, labels.exists(x, x == X))',
         dialect=PostgresDialect(), json_variables=_DYN,
     )
-    assert "AS x_1 WHERE x_1 = X" in sql
+    assert "AS x_1 WHERE x_1 IS NOT DISTINCT FROM X" in sql
 
 
 # ---- The variables option without names (SPEC.md, "Variable names") ----

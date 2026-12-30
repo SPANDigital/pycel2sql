@@ -589,6 +589,7 @@ def _rename_case_colliding_iter_vars(
     tree: Branch,
     environment_names: Callable[[], Iterable[str]],
     aliases: Mapping[str, str],
+    max_length: int | None = None,
 ) -> None:
     """Rename, in ``tree`` itself, each iteration variable that equals,
     ignoring ASCII case and not exactly, a name referenced inside its
@@ -598,7 +599,10 @@ def _rename_case_colliding_iter_vars(
     case, no variable of the environment (``environment_names``, case-folded,
     read only when a rename is needed), no iteration variable of the
     expression and no name generated before it (conformance SPEC.md, "JSON
-    lists", "Two names that differ only in case, both read"). The CEL scoping
+    lists", "Two names that differ only in case, both read"). Where the name
+    with its suffix is longer than ``max_length``, the dialect's identifier
+    limit, the base is truncated to leave room for the suffix; a shortened
+    name must still be free, else the next suffix is tried. The CEL scoping
     is kept: the identifiers that read the variable are renamed with it.
 
     One pass over the tree; each identifier is compared with the iteration
@@ -655,15 +659,26 @@ def _rename_case_colliding_iter_vars(
         if not binding.rename:
             continue
         n = 1
-        while _fold_case(f"{binding.name}_{n}") in taken:
+        new_name = _generated_name(binding.name, n, max_length)
+        while _fold_case(new_name) in taken:
             n += 1
-        new_name = f"{binding.name}_{n}"
+            new_name = _generated_name(binding.name, n, max_length)
         taken.add(_fold_case(new_name))
         for ident in (binding.node, *binding.refs):
             old = ident.children[0]
             ident.children[0] = (
                 old.update(value=new_name) if isinstance(old, Token) else Token("IDENT", new_name)
             )
+
+
+def _generated_name(base: str, n: int, max_length: int | None) -> str:
+    """``base`` followed by ``_n``, the base truncated so that the whole fits
+    ``max_length`` characters where there is a limit (conformance SPEC.md,
+    "JSON lists"). A CEL identifier is ASCII, so characters are bytes."""
+    suffix = f"_{n}"
+    if max_length is not None and len(base) + len(suffix) > max_length:
+        base = base[: max(max_length - len(suffix), 1)]
+    return base + suffix
 
 
 def dismantle(tree: Branch) -> None:
@@ -885,7 +900,12 @@ class Converter(Interpreter[Token, None]):
         bound to it count as they would written inline."""
         tree_depth = self.check_nesting(tree)
         self._root_tree = tree
-        _rename_case_colliding_iter_vars(tree, self._environment_names, self._column_aliases)
+        _rename_case_colliding_iter_vars(
+            tree,
+            self._environment_names,
+            self._column_aliases,
+            self._dialect.generated_name_max_length(),
+        )
         self._accumulator_like_names = None
         self._free_names = None
         with recursion_room(tree_depth):
@@ -1219,7 +1239,8 @@ class Converter(Interpreter[Token, None]):
             # null, compared with a literal, a parameter or another such
             # value: != is null-safe wherever it is, and == below the top
             # (SPEC.md, "NULL columns"), where FALSE and NULL do not select
-            # the same rows.
+            # the same rows. == of two such values is null-safe at the top
+            # too, since CEL's null == null is true.
             is_ne = op_name == "relation_ne"
             if self._null_safe_operands(lhs, rhs, ne=is_ne):
                 def write_lhs() -> None:
@@ -1228,7 +1249,8 @@ class Converter(Interpreter[Token, None]):
                 def write_rhs() -> None:
                     self._write_comparison_operand(rhs, lhs, bare_json=False)
 
-                below = is_ne or (
+                both_columns = self._is_null_column(lhs) and self._is_null_column(rhs)
+                below = is_ne or both_columns or (
                     id(tree) in self._case_conditions
                     if self._dialect.null_safe_eq_in_case_condition_only()
                     else not top
@@ -5679,10 +5701,13 @@ class Converter(Interpreter[Token, None]):
                     call("filter", write_list, predicate(True))
             call("transform", write_src, lambda: self._visit_child(args[-1]))
         else:
+            # The count is taken only where the predicate is decided on
+            # every element, wherever the predicate can be NULL where CEL
+            # fails, as for filter(), which counts.
             objects = (
                 self._reads_field_of(iter_var, [args[1]])
                 and self._json_array_source(source) is not None
-            )
+            ) or not self._predicate_cannot_fail(args[1], iter_var)
             # ``array_size(...) = 1`` is parenthesized as the operand of NOT
             # or of a comparison: ``active = (array_size(...) = 1)``, not
             # ``active = array_size(...) = 1``, which compares a boolean with
@@ -5706,6 +5731,79 @@ class Converter(Interpreter[Token, None]):
                 self._w.write(" END")
             if parens:
                 self._w.write(")")
+
+    def _predicate_cannot_fail(self, pred: Branch, iter_var: str) -> bool:
+        """Whether the predicate ``pred`` of a Spark ``filter()`` or
+        ``exists_one()`` over ``iter_var`` is never NULL where CEL fails
+        (conformance SPEC.md, "Comprehensions on Spark", "A predicate that
+        can be NULL where CEL fails"), read from its form: a boolean literal,
+        ``==`` or ``!=`` whose operands are each a literal, a column or an
+        element (``_is_plain_operand``), or ``!``, ``&&`` and ``||`` of such
+        predicates. Anything else can be NULL there and takes
+        ``aggregate()`` or the ``forall()`` guard. Iterative; each node is
+        read once."""
+        pending: list[Branch] = [pred]
+        while pending:
+            node = self._unwrap(pending.pop())
+            if not isinstance(node, Tree):
+                return False
+            tok = _get_literal_token(node)
+            if tok is not None:
+                if not _is_bool_token(tok):
+                    return False
+                continue
+            children = node.children
+            if node.data in ("conditionalor", "conditionaland") and len(children) == 2:
+                pending.extend(children)
+                continue
+            if (
+                node.data == "unary"
+                and len(children) == 2
+                and isinstance(children[0], Tree)
+                and children[0].data == "unary_not"
+            ):
+                pending.append(children[1])
+                continue
+            if (
+                node.data == "relation"
+                and len(children) == 2
+                and isinstance(children[0], Tree)
+                and children[0].data in ("relation_eq", "relation_ne")
+                and len(children[0].children) == 1
+            ):
+                if not (
+                    self._is_plain_operand(children[0].children[0], iter_var)
+                    and self._is_plain_operand(children[1], iter_var)
+                ):
+                    return False
+                continue
+            return False
+        return True
+
+    def _is_plain_operand(self, tree: Branch, iter_var: str) -> bool:
+        """An operand of ``==`` or ``!=`` on which CEL's comparison never
+        fails and whose NULL is CEL's ``null``: a literal (``null``
+        included), an element (``iter_var``, or the iteration variable of a
+        comprehension around it), or a column (``_is_null_column``: a
+        variable of the environment, or a field of a row-typed variable).
+        ``iter_var`` may not be bound yet, so it is read here, and a field
+        of it is not a column."""
+        node = self._unwrap(tree)
+        if _get_literal_token(node) is not None:
+            return True
+        if not isinstance(node, Tree):
+            return False
+        if node.data == "ident":
+            name = str(node.children[0])
+            if name == iter_var or self._is_comprehension_var(name):
+                return True
+            return self._is_null_column(node)
+        if node.data == "member_dot":
+            root = self._get_root_ident(node.children[0])
+            if root is None or root == iter_var or self._is_comprehension_var(root):
+                return False
+            return self._is_null_column(node)
+        return False
 
     def _write_lambda_filter(
         self,
@@ -5752,7 +5850,11 @@ class Converter(Interpreter[Token, None]):
             predicate_tests += self._failure_tests_written - before
 
         call("filter", marked_list, counted_predicate)
-        if not objects and predicate_tests == 0:
+        if (
+            not objects
+            and predicate_tests == 0
+            and self._predicate_cannot_fail(args[1], iter_var)
+        ):
             return
         text = self._w.getvalue()
         list_sql = text[spans["list_start"] : spans["list_end"]]
@@ -6256,16 +6358,19 @@ class Converter(Interpreter[Token, None]):
         names, a JSON variable, a table or a column of any schema, whether
         the condition uses it or not; without it, only a name the
         expression itself uses (SPEC.md, "Environments", "Variable
-        names"). Read in the scope around the comprehension
-        (``_outer_scope``)."""
+        names"). A variable written with a column alias counts by its SQL
+        name too (SPEC.md, "JSON lists", "Column names"). Read in the scope
+        around the comprehension (``_outer_scope``)."""
         folded = _fold_case(iter_var)
         if any(_fold_case(name) == folded for name in self._comprehension_vars):
             return True
         if self._declared_variables is None:
             if self._free_names is None:
+                free = _free_identifiers(self._root_tree, self._schemas)
                 self._free_names = frozenset(
-                    _fold_case(name)
-                    for name in _free_identifiers(self._root_tree, self._schemas)
+                    _fold_case(sql_name)
+                    for name in free
+                    for sql_name in (name, self._column_aliases.get(name, name))
                 )
             return folded in self._free_names
         if self._folded_names is None:
@@ -6274,6 +6379,7 @@ class Converter(Interpreter[Token, None]):
             names.update(self._schemas)
             for schema in self._schemas.values():
                 names.update(field.name for field in schema.fields)
+            names.update(self._column_aliases.values())
             self._folded_names = frozenset(_fold_case(name) for name in names)
         return folded in self._folded_names
 

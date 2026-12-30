@@ -214,6 +214,17 @@ class Dialect(ABC):
         w.write(" IS NOT DISTINCT FROM ")
         write_rhs()
 
+    def generated_name_max_length(self) -> int | None:
+        """The longest name the dialect takes for a generated iteration
+        variable name (conformance SPEC.md, "JSON lists"), in characters (a
+        CEL identifier is ASCII, so bytes too): the base of a longer name is
+        truncated to leave room for its suffix. None where there is no
+        limit. This is the limit for an alias, which can differ from
+        ``max_identifier_length``, the check of a field name. Default: None
+        (SQLite, DuckDB, Spark and OpenSearch, which took names of 1,000
+        characters)."""
+        return None
+
     def compares_two_columns(self) -> bool:
         """Whether ``==`` and ``!=`` of two columns, either of which may be
         NULL, have a form (conformance SPEC.md, "NULL columns"). OpenSearch,
