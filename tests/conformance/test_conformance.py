@@ -141,6 +141,16 @@ def test_environment_options() -> None:
     assert set(product) == {"schemas", "variables"} and set(product["schemas"]) == {"product"}
 
 
+def test_environment_column_aliases_passed_as_they_stand() -> None:
+    """SPEC.md, "Environments": column_aliases reaches column_aliases=, and
+    every other option keeps the CEL names."""
+    options = cs.build_options(SUITE, "aliased")
+    assert options["column_aliases"] == {"nick": "name", "alt": "name_1"}
+    assert options["variables"] == ["alt", "labels", "nick"]
+    assert options["json_variables"] == {"labels": "dyn"}
+    assert "column_aliases" not in cs.build_options(SUITE, "default")
+
+
 # ---------------------------------------------------------------------------
 # The runner's own rules, on a suite small enough to read.
 # ---------------------------------------------------------------------------

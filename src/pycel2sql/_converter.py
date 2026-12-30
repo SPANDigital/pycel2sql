@@ -28,6 +28,7 @@ from pycel2sql._errors import (
     InvalidArgumentsError,
     InvalidByteArrayLengthError,
     InvalidDurationError,
+    InvalidFieldNameError,
     InvalidSchemaError,
     MaxComprehensionDepthExceededError,
     MaxDepthExceededError,
@@ -600,10 +601,12 @@ def _rename_case_colliding_iter_vars(
     read only when a rename is needed), no iteration variable of the
     expression and no name generated before it (conformance SPEC.md, "JSON
     lists", "Two names that differ only in case, both read"). Where the name
-    with its suffix is longer than ``max_length``, the dialect's identifier
-    limit, the base is truncated to leave room for the suffix; a shortened
+    with its suffix is longer than ``max_length``, the dialect's limit for an
+    alias, the base is truncated to leave room for the suffix; a shortened
     name must still be free, else the next suffix is tried. The CEL scoping
-    is kept: the identifiers that read the variable are renamed with it.
+    is kept: the identifiers that read the variable are renamed with it. An
+    iteration variable whose CEL name is itself past ``max_length`` raises
+    ``InvalidFieldNameError`` (SPEC.md, "Limits", "Identifier length").
 
     One pass over the tree; each identifier is compared with the iteration
     variables around it, whose number the comprehension nesting limit bounds.
@@ -644,6 +647,15 @@ def _rename_case_colliding_iter_vars(
             var_node = _ident_node(args[0]) if args else None
             if var_node is not None:
                 binding = _IterBinding(str(var_node.children[0]), var_node)
+                if max_length is not None and len(binding.name.encode()) > max_length:
+                    # SPEC.md, "Limits", "Identifier length": the dialect
+                    # would truncate it, and two names alike up to the limit
+                    # would become one.
+                    raise InvalidFieldNameError(
+                        "iteration variable name too long",
+                        f"iteration variable '{binding.name}' exceeds the "
+                        f"dialect's alias limit of {max_length}",
+                    )
                 bindings.append(binding)
                 inner_scope = (*scope, binding)
                 # Pushed in reverse, so that bindings are met in source order.
