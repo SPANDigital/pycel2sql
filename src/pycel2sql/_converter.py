@@ -6,7 +6,7 @@ import math
 import re
 import sys
 import threading
-from collections.abc import Callable, Container, Iterator, Mapping, Sequence
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from fractions import Fraction
 from functools import partial
@@ -562,6 +562,110 @@ def _unwrap_ident(node: Branch) -> str | None:
     return None
 
 
+class _IterBinding:
+    """An iteration variable of one comprehension, for
+    ``_rename_case_colliding_iter_vars``: its identifier node, the
+    identifiers that read it, and whether it must be renamed."""
+
+    __slots__ = ("name", "node", "refs", "rename")
+
+    def __init__(self, name: str, node: Tree[Token]) -> None:
+        self.name = name
+        self.node = node
+        self.refs: list[Tree[Token]] = []
+        self.rename = False
+
+
+def _ident_node(node: Branch) -> Tree[Token] | None:
+    """The identifier node under single-child wrappers of ``node``, or None."""
+    while isinstance(node, Tree) and len(node.children) == 1 and node.data != "ident":
+        node = node.children[0]
+    if isinstance(node, Tree) and node.data == "ident":
+        return node
+    return None
+
+
+def _rename_case_colliding_iter_vars(
+    tree: Branch,
+    environment_names: Callable[[], Iterable[str]],
+    aliases: Mapping[str, str],
+) -> None:
+    """Rename, in ``tree`` itself, each iteration variable that equals,
+    ignoring ASCII case and not exactly, a name referenced inside its
+    comprehension (its predicate or transform and any comprehension within
+    them): an outer iteration variable or a variable of the environment.
+    Its new name is the first of ``v_1``, ``v_2``, ... that equals, ignoring
+    case, no variable of the environment (``environment_names``, case-folded,
+    read only when a rename is needed), no iteration variable of the
+    expression and no name generated before it (conformance SPEC.md, "JSON
+    lists", "Two names that differ only in case, both read"). The CEL scoping
+    is kept: the identifiers that read the variable are renamed with it.
+
+    One pass over the tree; each identifier is compared with the iteration
+    variables around it, whose number the comprehension nesting limit bounds.
+    Iterative."""
+    bindings: list[_IterBinding] = []
+    # (node, the iteration variables in scope, innermost last)
+    pending: list[tuple[Branch, tuple[_IterBinding, ...]]] = [(tree, ())]
+    while pending:
+        node, scope = pending.pop()
+        if not isinstance(node, Tree):
+            continue
+        children = node.children
+        if node.data == "ident":
+            name = str(children[0])
+            target = len(scope)
+            for i in range(len(scope) - 1, -1, -1):
+                if scope[i].name == name:
+                    target = i
+                    break
+            if target < len(scope):
+                scope[target].refs.append(node)
+            # The iteration variables inside the scope of the name read, or
+            # all of them for a variable of the environment.
+            folded = {_fold_case(name)}
+            if target == len(scope):
+                folded.add(_fold_case(aliases.get(name, name)))
+            for inner in scope[target + 1 if target < len(scope) else 0:]:
+                if inner.name != name and _fold_case(inner.name) in folded:
+                    inner.rename = True
+            continue
+        if (
+            node.data == "member_dot_arg"
+            and len(children) > 2
+            and str(children[1]) in _BINDING_MACROS
+            and isinstance(children[2], Tree)
+        ):
+            args = children[2].children
+            var_node = _ident_node(args[0]) if args else None
+            if var_node is not None:
+                binding = _IterBinding(str(var_node.children[0]), var_node)
+                bindings.append(binding)
+                inner_scope = (*scope, binding)
+                # Pushed in reverse, so that bindings are met in source order.
+                pending.extend((arg, inner_scope) for arg in reversed(args[1:]))
+                pending.append((children[0], scope))
+                continue
+        pending.extend((child, scope) for child in reversed(children) if isinstance(child, Tree))
+    if not any(binding.rename for binding in bindings):
+        return
+    taken = {_fold_case(name) for name in environment_names()}
+    taken.update(_fold_case(binding.name) for binding in bindings)
+    for binding in bindings:
+        if not binding.rename:
+            continue
+        n = 1
+        while _fold_case(f"{binding.name}_{n}") in taken:
+            n += 1
+        new_name = f"{binding.name}_{n}"
+        taken.add(_fold_case(new_name))
+        for ident in (binding.node, *binding.refs):
+            old = ident.children[0]
+            ident.children[0] = (
+                old.update(value=new_name) if isinstance(old, Token) else Token("IDENT", new_name)
+            )
+
+
 def dismantle(tree: Branch) -> None:
     """Take the parse tree ``tree`` apart from the leaves up, iteratively, so
     that freeing it does not recurse once for each level of a deep tree,
@@ -781,6 +885,7 @@ class Converter(Interpreter[Token, None]):
         bound to it count as they would written inline."""
         tree_depth = self.check_nesting(tree)
         self._root_tree = tree
+        _rename_case_colliding_iter_vars(tree, self._environment_names, self._column_aliases)
         self._accumulator_like_names = None
         self._free_names = None
         with recursion_room(tree_depth):
@@ -1040,6 +1145,21 @@ class Converter(Interpreter[Token, None]):
             and (self._is_timestamp_expression(lhs) or self._is_timestamp_expression(rhs))
         ):
             self._julian_operands.update((id(lhs), id(rhs)))
+
+        # Two columns compared where the dialect cannot tell a missing field
+        # from a value (OpenSearch), wherever the comparison is (SPEC.md,
+        # "NULL columns").
+        if (
+            op_name in ("relation_eq", "relation_ne")
+            and not self._dialect.compares_two_columns()
+            and self._is_null_column(lhs)
+            and self._is_null_column(rhs)
+        ):
+            raise UnsupportedDialectFeatureError(
+                "comparing two columns is not supported by this dialect",
+                f"{type(self._dialect).__name__}: == and != of two columns that may be "
+                "missing have no form",
+            )
 
         # Two values that can be null, one of them a dyn JSON value: the nulls
         # are compared where either is null, wherever the comparison is
@@ -1478,6 +1598,10 @@ class Converter(Interpreter[Token, None]):
         self._w.write("CASE WHEN ")
         self._write_json_null_test(value)
         if present is not None:
+            # NULL where a key is missing: a predicate that can fail, so a
+            # Spark filter() around it is the aggregate() (conformance
+            # SPEC.md, "Comprehensions on Spark").
+            self._failure_tests_written += 1
             self._w.write(" AND ")
             present()
         self._w.write(" THEN TRUE ELSE " if if_null else " THEN FALSE ELSE ")
@@ -1567,6 +1691,10 @@ class Converter(Interpreter[Token, None]):
 
         test_a = null_test(lhs, dyn[0])
         test_b = null_test(rhs, dyn[1])
+        # NULL where a key is missing: a predicate that can fail, so a Spark
+        # filter() around it is the aggregate() (conformance SPEC.md,
+        # "Comprehensions on Spark").
+        self._failure_tests_written += 1
         self._w.write("CASE WHEN ")
         test_a()
         self._w.write(" OR ")
@@ -6149,6 +6277,25 @@ class Converter(Interpreter[Token, None]):
             self._folded_names = frozenset(_fold_case(name) for name in names)
         return folded in self._folded_names
 
+    def _environment_names(self) -> set[str]:
+        """The names of the environment an iteration variable can collide
+        with, as ``_iter_var_hides_name`` reads them: with the ``variables``
+        option every name it declares, a JSON variable, a table or a column
+        of any schema; without it, the names the expression uses. Column
+        aliases count by their SQL names too."""
+        names: set[str] = set()
+        if self._declared_variables is None:
+            if self._root_tree is not None:
+                names.update(_free_identifiers(self._root_tree, self._schemas))
+        else:
+            names.update(self._declared_variables)
+            names.update(self._json_variables)
+            names.update(self._schemas)
+            for schema in self._schemas.values():
+                names.update(field.name for field in schema.fields)
+        names.update(self._column_aliases.values())
+        return names
+
     def _binding(self, name: str) -> _Binding:
         """The binding of ``name`` as an iteration variable, as it stands."""
         return (
@@ -6219,6 +6366,38 @@ class Converter(Interpreter[Token, None]):
             self._json_element_vars.pop(iter_var, None)
         else:
             self._json_element_vars[iter_var] = is_jsonb
+
+    def _element_compared_with_dyn(self, iter_var: str, source: Branch, pred: Branch) -> bool:
+        """Whether ``pred`` compares the element ``iter_var`` of a list of
+        scalars with a ``dyn`` value by ``==`` or ``!=``: the form for two
+        values that can be null, NULL where the value is missing, as CEL
+        fails there (``_nullable_pair``). Away from the top the comprehension
+        then takes the forms over a list of objects (SPEC.md, "Elements that
+        lack a field"). Not on Spark, whose ``exists()`` and ``forall()`` are
+        three-valued already. One pass over ``pred``."""
+        if self._dialect.comprehensions_as_lambdas() or not isinstance(pred, Tree):
+            return False
+        pairs: list[tuple[Branch, Branch]] = []
+        for node in pred.iter_subtrees():
+            if node.data != "relation" or len(node.children) != 2:
+                continue
+            op = node.children[0]
+            if not (
+                isinstance(op, Tree)
+                and op.data in ("relation_eq", "relation_ne")
+                and op.children
+            ):
+                continue
+            lhs, rhs = op.children[0], node.children[1]
+            if iter_var in (_unwrap_ident(lhs), _unwrap_ident(rhs)):
+                pairs.append((lhs, rhs))
+        if not pairs:
+            return False
+        self._bind_iter_var(iter_var, source, [pred])
+        try:
+            return any(self._nullable_pair(lhs, rhs) is not None for lhs, rhs in pairs)
+        finally:
+            self._unbind_iter_var(iter_var)
 
     def _reads_field_of(self, iter_var: str, body: Sequence[Branch]) -> bool:
         """Whether ``body`` reads a field of ``iter_var``: ``iter_var.f`` or
@@ -6341,7 +6520,9 @@ class Converter(Interpreter[Token, None]):
         objects = (
             self._reads_field_of(iter_var, [pred]) and self._json_array_source(source) is not None
         )
-        any_of = objects and (is_all or not top)
+        any_of = (is_all or not top) and (
+            objects or self._element_compared_with_dyn(iter_var, source, pred)
+        )
         key_list = self._comprehension_list_guard(source) if (is_all or not top) else None
         parens = under_not and (any_of or key_list is not None)
         if parens:
@@ -6414,7 +6595,7 @@ class Converter(Interpreter[Token, None]):
         pred = args[1]
         objects = (
             self._reads_field_of(iter_var, [pred]) and self._json_array_source(source) is not None
-        )
+        ) or self._element_compared_with_dyn(iter_var, source, pred)
         guard = None if top else self._comprehension_list_guard(source)
         # ``(SELECT COUNT(*) ...) = 1`` is parenthesized as the operand of a
         # comparison: ``active = (... = 1)``, not ``active = ... = 1``. The

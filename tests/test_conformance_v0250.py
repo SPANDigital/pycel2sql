@@ -185,12 +185,14 @@ def test_spark_accumulator_column_in_other_case() -> None:
 
 
 def test_cel_scoping_stays_case_sensitive() -> None:
-    # X and x are two variables in CEL; the SQL keeps the CEL spelling.
+    # X and x are two variables in CEL. Both read inside the inner
+    # comprehension, the inner one gets the first free generated name
+    # (v0.26.0, "Two names that differ only in case, both read").
     sql = convert(
         '["o"].exists(X, labels.exists(x, x == X))',
         dialect=PostgresDialect(), json_variables=_DYN,
     )
-    assert "WHERE x = X" in sql
+    assert "AS x_1 WHERE x_1 = X" in sql
 
 
 # ---- The variables option without names (SPEC.md, "Variable names") ----

@@ -66,11 +66,11 @@ class TestJsonNullNestedPath:
                 "CASE WHEN JSON_TYPE(p.meta->'$.specs.color') = 'NULL' THEN TRUE"
                 " ELSE p.meta->>'$.specs.color' != 'red' END",
             ),
-            # The outermost json_extract of the read becomes json_type.
+            # One path, for the null test and the read (v0.26.0).
             (
                 SQ,
-                "CASE WHEN json_type(json_extract(p.meta, '$.specs'), '$.color') = 'null'"
-                " THEN TRUE ELSE json_extract(json_extract(p.meta, '$.specs'), '$.color')"
+                "CASE WHEN json_type(p.meta, '$.specs.color') = 'null'"
+                " THEN TRUE ELSE json_extract(p.meta, '$.specs.color')"
                 " != 'red' END",
             ),
             (
@@ -87,7 +87,7 @@ class TestJsonNullNestedPath:
             (
                 SP,
                 "CASE WHEN is_variant_null(variant_get(parse_json(p.meta), '$.specs.color'))"
-                " THEN TRUE ELSE get_json_object(get_json_object(p.meta, '$.specs'), '$.color')"
+                " THEN TRUE ELSE get_json_object(p.meta, '$.specs.color')"
                 " != 'red' END",
             ),
         ],

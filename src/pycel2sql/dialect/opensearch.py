@@ -273,6 +273,11 @@ class OpenSearchDialect(Dialect):
         w.write(" = ")
         write_rhs()
 
+    def compares_two_columns(self) -> bool:
+        # NOT name = mark selects a document with neither field, where CEL's
+        # null != null is false, and name = mark misses it (3.5.0).
+        return False
+
     def null_safe_eq_in_case_condition_only(self) -> bool:
         # Under a pushed-down negation x = v and NOT x = v are each other's
         # negation.

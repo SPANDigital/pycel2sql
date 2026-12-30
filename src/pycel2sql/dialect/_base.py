@@ -214,6 +214,13 @@ class Dialect(ABC):
         w.write(" IS NOT DISTINCT FROM ")
         write_rhs()
 
+    def compares_two_columns(self) -> bool:
+        """Whether ``==`` and ``!=`` of two columns, either of which may be
+        NULL, have a form (conformance SPEC.md, "NULL columns"). OpenSearch,
+        which cannot tell a missing field from a value on either side, says
+        False, and conversion fails. Default: True."""
+        return True
+
     def null_safe_eq_in_case_condition_only(self) -> bool:
         """Whether ``write_null_safe_eq`` is used only in the condition of a
         conditional, rather than wherever ``==`` is below the top. OpenSearch,
