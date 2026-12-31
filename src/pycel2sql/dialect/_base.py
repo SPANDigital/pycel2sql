@@ -1471,6 +1471,17 @@ class Dialect(ABC):
         """
         validate_field_name(name)
 
+    def validate_iteration_variable_name(self, name: str) -> None:
+        """Validate a comprehension's iteration variable by the field-name
+        rules (characters and reserved words), where the comprehension binds
+        it, whether or not its body reads it and whether or not the SQL
+        writes it (conformance SPEC.md, "Limits", "Identifier length"). Its
+        length is checked separately, against ``generated_name_max_length``,
+        the limit for an alias. Default: ``validate_field_name``; override
+        where that also applies a column-name length shorter than the alias
+        limit (MySQL, Spark)."""
+        self.validate_field_name(name)
+
     # --- Capabilities ---
 
     @abstractmethod
