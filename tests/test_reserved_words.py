@@ -2,8 +2,9 @@
 list for it (appendix "Reserved words"), matched ignoring case, for field
 names and iteration variables alike; a word off the list is accepted.
 
-tests/testdata/spec_reserved_words.md is the appendix as SPEC.md states it,
-written by scripts/gen_reserved_words.py with src/pycel2sql/_reserved_words.py.
+The appendix is read from conformance/SPEC.md, the copy of SPEC.md that
+scripts/sync-conformance.sh pins; src/pycel2sql/_reserved_words.py is
+generated from it by scripts/gen_reserved_words.py.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from pycel2sql._errors import InvalidFieldNameError
 from pycel2sql.dialect import get_dialect
 from pycel2sql.dialect._base import Dialect
 
-APPENDIX = Path(__file__).parent / "testdata" / "spec_reserved_words.md"
+SPEC = Path(__file__).parent.parent / "conformance" / "SPEC.md"
 
 # SPEC heading -> (dialect name, module constant, count SPEC states)
 DIALECTS = {
@@ -33,8 +34,10 @@ DIALECTS = {
 
 
 def _appendix_lists() -> dict[str, list[str]]:
-    text = APPENDIX.read_text()
-    assert text.startswith("## Reserved words\n")
+    spec = SPEC.read_text()
+    m = re.search(r"^## Reserved words\n.*?(?=^## |\Z)", spec, re.S | re.M)
+    assert m, "conformance/SPEC.md has no appendix 'Reserved words'"
+    text = m.group(0)
     return {
         m.group(1): m.group(2).split()
         for m in re.finditer(r"^### (\S+)\n.*?^```text\n(.*?)^```", text, re.S | re.M)

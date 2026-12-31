@@ -2,12 +2,10 @@
 
     uv run python scripts/gen_reserved_words.py [SPEC.md]
 
-Reads the appendix "Reserved words" of SPEC.md (by default fetched from the
-suite repository at the ref in conformance/VERSION) and writes
-
-- tests/testdata/spec_reserved_words.md: the appendix, verbatim, which
-  tests/test_reserved_words.py checks the library's lists against;
-- src/pycel2sql/_reserved_words.py: one frozenset per dialect.
+Reads the appendix "Reserved words" of SPEC.md (by default
+conformance/SPEC.md, which scripts/sync-conformance.sh pins) and writes
+src/pycel2sql/_reserved_words.py, one frozenset per dialect.
+tests/test_reserved_words.py checks those sets against conformance/SPEC.md.
 
 Run it after scripts/sync-conformance.sh when the suite changes a list.
 """
@@ -16,11 +14,10 @@ from __future__ import annotations
 
 import re
 import sys
-import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-APPENDIX = ROOT / "tests" / "testdata" / "spec_reserved_words.md"
+SPEC = ROOT / "conformance" / "SPEC.md"
 MODULE = ROOT / "src" / "pycel2sql" / "_reserved_words.py"
 
 # SPEC heading -> constant name in the module.
@@ -52,23 +49,14 @@ def parse_lists(appendix: str) -> dict[str, list[str]]:
 
 
 def main() -> None:
-    if len(sys.argv) > 1:
-        spec = Path(sys.argv[1]).read_text()
-        source = sys.argv[1]
-    else:
-        ref = (ROOT / "conformance" / "VERSION").read_text().strip()
-        url = (
-            "https://raw.githubusercontent.com/SPANDigital/"
-            f"cel2sql-conformance/{ref}/SPEC.md"
-        )
-        with urllib.request.urlopen(url) as resp:  # noqa: S310 - fixed host
-            spec = resp.read().decode()
-        source = f"SPEC.md at {ref}"
+    path = Path(sys.argv[1]) if len(sys.argv) > 1 else SPEC
+    spec = path.read_text()
+    ref = (ROOT / "conformance" / "VERSION").read_text().strip()
+    source = f"conformance/SPEC.md (suite {ref})" if path == SPEC else str(path)
     appendix = extract_appendix(spec)
     lists = parse_lists(appendix)
     if set(lists) != set(DIALECTS):
         raise SystemExit(f"unexpected dialect sections: {sorted(lists)}")
-    APPENDIX.write_text(appendix)
 
     out = [
         '"""Reserved words of each dialect: conformance SPEC.md, appendix',
@@ -101,7 +89,7 @@ def main() -> None:
         out.append("})")
         out.append("")
     MODULE.write_text("\n".join(out))
-    print(f"wrote {APPENDIX.relative_to(ROOT)} and {MODULE.relative_to(ROOT)}")
+    print(f"wrote {MODULE.relative_to(ROOT)}")
     for heading in DIALECTS:
         print(f"  {heading}: {len(lists[heading])}")
 
