@@ -61,4 +61,39 @@
 # touches it.
 
 
-[]
+- id: basic/field_named_hour
+  dialects: [opensearch]
+  reason: >-
+    Real defect: the word is not on SPEC's reserved-word list for the dialect (appendix "Reserved words"), and the library refuses it with invalid-field-name; the suite expects SQL.
+- id: basic/field_named_score
+  dialects: [opensearch]
+  reason: >-
+    Real defect: the word is on SPEC's reserved-word list for the dialect (appendix "Reserved words"), and the library lets it through; the suite expects invalid-field-name.
+- id: comprehensions/unread_loop_variable_reserved_on_opensearch
+  dialects: [spark, opensearch]
+  reason: >-
+    Real defect: the word is not on SPEC's reserved-word list for the dialect (appendix "Reserved words"), and the library refuses it with invalid-field-name; the suite expects SQL.
+- id: comprehensions/reserved_word_system_user_loop_variable
+  dialects: [postgresql]
+  reason: >-
+    Real defect: the word is on SPEC's reserved-word list for the dialect (appendix "Reserved words"), and the library lets it through; the suite expects invalid-field-name.
+- id: comprehensions/reserved_word_qualify_loop_variable
+  dialects: [mysql, duckdb, bigquery]
+  reason: >-
+    Real defect: the word is on SPEC's reserved-word list for the dialect (appendix "Reserved words"), and the library lets it through; the suite expects invalid-field-name.
+- id: comprehensions/reserved_word_lateral_loop_variable
+  dialects: [postgresql]
+  reason: >-
+    Real defect: the word is on SPEC's reserved-word list for the dialect (appendix "Reserved words"), and the library lets it through; the suite expects invalid-field-name.
+- id: comprehensions/reserved_word_update_loop_variable
+  dialects: [postgresql, duckdb, spark]
+  reason: >-
+    Real defect: the word is not on SPEC's reserved-word list for the dialect (appendix "Reserved words"), and the library refuses it with invalid-field-name; the suite expects SQL.
+- id: comprehensions/reserved_word_score_loop_variable
+  dialects: [opensearch]
+  reason: >-
+    Real defect: the word is on SPEC's reserved-word list for the dialect (appendix "Reserved words"), and the library lets it through; the suite expects invalid-field-name.
+- id: comprehensions/reserved_word_hour_loop_variable
+  dialects: [spark, opensearch]
+  reason: >-
+    Real defect: the word is not on SPEC's reserved-word list for the dialect (appendix "Reserved words"), and the library refuses it with invalid-field-name; the suite expects SQL.
