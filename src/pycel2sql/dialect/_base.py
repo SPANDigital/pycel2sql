@@ -8,6 +8,7 @@ from collections.abc import Callable, Sequence
 from io import StringIO
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
+from pycel2sql import _reserved_words
 from pycel2sql._errors import UnsupportedDialectFeatureError
 from pycel2sql._utils import validate_field_name
 
@@ -1462,14 +1463,30 @@ class Dialect(ABC):
     @abstractmethod
     def validate_field_name(self, name: str) -> None: ...
 
+    def reserved_words(self) -> frozenset[str]:
+        """The dialect's reserved words, lowercase: a field name or an
+        iteration variable on the list fails with invalid-field-name
+        (conformance SPEC.md, appendix "Reserved words"). Default:
+        PostgreSQL's list."""
+        return _reserved_words.POSTGRESQL
+
+    def reserved_words_label(self) -> str:
+        """The dialect's name in the (internal) detail of a reserved-word
+        error."""
+        return "PostgreSQL"
+
     def validate_column_name(self, name: str) -> None:
         """Validate an identifier or ``table.field`` name written as a column.
 
-        Default: the shared rules of ``pycel2sql._utils.validate_field_name``.
-        Override where the dialect's own rules apply to columns (OpenSearch,
-        whose reserved words differ).
+        Default: the shared rules of ``pycel2sql._utils.validate_field_name``
+        (63 characters, a plain name) with the dialect's reserved words.
+        Override where the dialect's own rules apply to columns (OpenSearch).
         """
-        validate_field_name(name)
+        validate_field_name(
+            name,
+            reserved=self.reserved_words(),
+            keyword_label=self.reserved_words_label(),
+        )
 
     def validate_iteration_variable_name(self, name: str) -> None:
         """Validate a comprehension's iteration variable by the field-name

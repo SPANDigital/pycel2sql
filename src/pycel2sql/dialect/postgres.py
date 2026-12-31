@@ -512,7 +512,7 @@ class PostgresDialect(Dialect):
         return 63
 
     def validate_field_name(self, name: str) -> None:
-        validate_field_name(name)
+        validate_field_name(name, reserved=self.reserved_words())
 
     # --- Capabilities ---
 

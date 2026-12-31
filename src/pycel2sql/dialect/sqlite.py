@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from decimal import Decimal
 from io import StringIO
 
+from pycel2sql import _reserved_words
 from pycel2sql._errors import UnsupportedDialectFeatureError
 from pycel2sql._utils import validate_sql_field_name
 from pycel2sql.dialect._base import Dialect, WriteFunc
@@ -79,31 +80,9 @@ def _fractional_form(sql: str) -> str | None:
         return _ROUNDED_FRACTION
     return None
 
-# SQLite reserved keywords
-_SQLITE_RESERVED: set[str] = {
-    "abort", "action", "add", "after", "all", "alter", "always", "analyze",
-    "and", "as", "asc", "attach", "autoincrement", "before", "begin",
-    "between", "by", "cascade", "case", "cast", "check", "collate",
-    "column", "commit", "conflict", "constraint", "create", "cross",
-    "current", "current_date", "current_time", "current_timestamp",
-    "database", "default", "deferrable", "deferred", "delete", "desc",
-    "detach", "distinct", "do", "drop", "each", "else", "end", "escape",
-    "except", "exclude", "exclusive", "exists", "explain", "fail",
-    "filter", "first", "following", "for", "foreign", "from", "full",
-    "generated", "glob", "group", "groups", "having", "if", "ignore",
-    "immediate", "in", "index", "indexed", "initially", "inner", "insert",
-    "instead", "intersect", "into", "is", "isnull", "join", "key",
-    "last", "left", "like", "limit", "match", "materialized", "natural",
-    "no", "not", "nothing", "notnull", "null", "nulls", "of", "offset",
-    "on", "or", "order", "others", "outer", "over", "partition", "plan",
-    "pragma", "preceding", "primary", "query", "raise", "range",
-    "recursive", "references", "regexp", "reindex", "release", "rename",
-    "replace", "restrict", "returning", "right", "rollback", "row",
-    "rows", "savepoint", "select", "set", "table", "temp", "temporary",
-    "then", "ties", "to", "transaction", "trigger", "true", "unbounded",
-    "union", "unique", "update", "using", "vacuum", "values", "view",
-    "virtual", "when", "where", "window", "with", "without",
-}
+# The dialect's reserved words: conformance SPEC.md, appendix "Reserved
+# words" (generated into pycel2sql._reserved_words).
+_SQLITE_RESERVED = _reserved_words.SQLITE
 
 # CEL type name -> SQLite type name
 _TYPE_MAP: dict[str, str] = {
@@ -779,6 +758,12 @@ class SQLiteDialect(Dialect):
 
     def max_identifier_length(self) -> int:
         return 0  # No limit
+
+    def reserved_words(self) -> frozenset[str]:
+        return _SQLITE_RESERVED
+
+    def reserved_words_label(self) -> str:
+        return "SQLite"
 
     def validate_field_name(self, name: str) -> None:
         validate_sql_field_name(

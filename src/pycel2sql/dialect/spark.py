@@ -21,6 +21,7 @@ import re
 from collections.abc import Callable
 from io import StringIO
 
+from pycel2sql import _reserved_words
 from pycel2sql._errors import (
     InvalidFieldNameError,
     InvalidRegexPatternError,
@@ -43,26 +44,9 @@ from pycel2sql.dialect._base import Dialect, WriteFunc
 # Spark / Hive identifier limit.
 _MAX_IDENTIFIER_LENGTH = 128
 
-# Apache Spark SQL reserved keywords (lowercased). Sourced from the Apache
-# Spark docs (sql-ref-ansi-compliance.html#sql-keywords) plus the standard SQL
-# set.
-_SPARK_RESERVED: set[str] = {
-    "all", "alter", "and", "anti", "any", "array", "as", "asc", "between",
-    "both", "by", "case", "cast", "check", "cluster", "collate", "column",
-    "create", "cross", "cube", "current", "current_date", "current_time",
-    "current_timestamp", "current_user", "default", "delete", "desc",
-    "describe", "distinct", "drop", "else", "end", "escape", "except",
-    "exists", "false", "fetch", "filter", "for", "foreign", "from", "full",
-    "function", "grant", "group", "grouping", "having", "hour", "in", "inner",
-    "insert", "intersect", "interval", "into", "is", "join", "lateral",
-    "leading", "left", "like", "limit", "local", "map", "minute", "month",
-    "natural", "no", "not", "null", "of", "on", "only", "or", "order",
-    "outer", "overlaps", "primary", "references", "right", "rollup", "row",
-    "rows", "second", "select", "semi", "session_user", "set", "some",
-    "struct", "table", "tablesample", "then", "time", "to", "trailing",
-    "true", "union", "unique", "unknown", "update", "user", "using", "values",
-    "when", "where", "window", "with", "year",
-}
+# The dialect's reserved words: conformance SPEC.md, appendix "Reserved
+# words" (generated into pycel2sql._reserved_words).
+_SPARK_RESERVED = _reserved_words.SPARK
 
 _FIELD_NAME_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 
@@ -803,6 +787,12 @@ class SparkDialect(Dialect):
 
     def max_identifier_length(self) -> int:
         return _MAX_IDENTIFIER_LENGTH
+
+    def reserved_words(self) -> frozenset[str]:
+        return _SPARK_RESERVED
+
+    def reserved_words_label(self) -> str:
+        return "Spark SQL"
 
     def validate_field_name(self, name: str) -> None:
         _validate_spark_field_name(name)

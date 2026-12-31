@@ -255,7 +255,11 @@ def test_write_bool_comparison(
 def test_validate_field_name(d: OpenSearchDialect) -> None:
     d.validate_field_name("host")
     d.validate_field_name("message")
-    for bad in ("select", "timestamp", "bad-name", ""):
+    # Not on SPEC's OpenSearch list (appendix "Reserved words"): the grammar
+    # takes them as names (function names).
+    for good in ("timestamp", "hour", "month"):
+        d.validate_field_name(good)
+    for bad in ("select", "score", "bad-name", ""):
         with pytest.raises(InvalidFieldNameError):
             d.validate_field_name(bad)
 
@@ -523,7 +527,7 @@ def test_other_dialects_unchanged(cel: str, want: str) -> None:
     assert convert(cel, dialect=get_dialect("postgresql"), schemas=PEOPLE) == want
 
 
-@pytest.mark.parametrize("cel", ["match == 1", "p.timestamp == 1", "select == 1"])
+@pytest.mark.parametrize("cel", ["match == 1", "p.score == 1", "select == 1"])
 def test_reserved_word_columns_are_rejected(cel: str) -> None:
     with pytest.raises(InvalidFieldNameError):
         convert(cel, dialect=OpenSearchDialect())
