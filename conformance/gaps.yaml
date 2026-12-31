@@ -61,22 +61,4 @@
 # touches it.
 
 
-- id: comprehensions/unread_loop_variable_reserved_keyword
-  dialects: [postgresql, spark]
-  reason: >-
-    Real defect: the loop variable `user` is a reserved word on PostgreSQL and
-    Spark (SPEC.md, "Limits", "Identifier length": a loop variable meets the
-    field-name rules where it is bound), and the suite expects
-    invalid-field-name. pycel2sql checks a loop variable's length but never
-    its keyword list, so it converts.
-- id: comprehensions/unread_loop_variable_reserved_keyword_all
-  dialects: [postgresql, spark]
-  reason: >-
-    Real defect: as unread_loop_variable_reserved_keyword, for all() over a
-    list column; `user` is not checked against the keyword list.
-- id: comprehensions/unread_loop_variable_reserved_on_opensearch
-  dialects: [spark, opensearch]
-  reason: >-
-    Real defect: the loop variable `month` is a reserved word on Spark and
-    OpenSearch, and the suite expects invalid-field-name. pycel2sql converts
-    it (on OpenSearch as (1 = 1 OR 1 = 1), with no name in the SQL).
+[]

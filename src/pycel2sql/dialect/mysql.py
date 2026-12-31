@@ -674,6 +674,11 @@ class MySQLDialect(Dialect):
             max_length=64,
         )
 
+    def validate_iteration_variable_name(self, name: str) -> None:
+        # An alias, not a column: its length is checked against the alias
+        # limit (generated_name_max_length), not the column limit of 64.
+        validate_sql_field_name(name, reserved=_MYSQL_RESERVED, keyword_label="MySQL")
+
     # --- Capabilities ---
 
     def supports_native_arrays(self) -> bool:

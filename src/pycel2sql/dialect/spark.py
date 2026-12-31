@@ -113,13 +113,13 @@ def _spark_element_type(type_name: str) -> str:
     return _SPARK_ELEMENT_TYPE_MAP.get(type_name.lower(), type_name.upper())
 
 
-def _validate_spark_field_name(name: str) -> None:
+def _validate_spark_field_name(name: str, *, check_length: bool = True) -> None:
     if not name:
         raise InvalidFieldNameError(
             "field name cannot be empty",
             "empty field name provided",
         )
-    if len(name) > _MAX_IDENTIFIER_LENGTH:
+    if check_length and len(name) > _MAX_IDENTIFIER_LENGTH:
         raise InvalidFieldNameError(
             "field name exceeds Spark identifier length limit",
             f"field name length {len(name)} exceeds Spark limit of "
@@ -806,6 +806,11 @@ class SparkDialect(Dialect):
 
     def validate_field_name(self, name: str) -> None:
         _validate_spark_field_name(name)
+
+    def validate_iteration_variable_name(self, name: str) -> None:
+        # A lambda variable sets no length limit (conformance SPEC.md,
+        # "Limits", "Identifier length"); characters and keywords still apply.
+        _validate_spark_field_name(name, check_length=False)
 
     # --- Capabilities ---
 

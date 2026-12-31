@@ -591,6 +591,7 @@ def _rename_case_colliding_iter_vars(
     environment_names: Callable[[], Iterable[str]],
     aliases: Mapping[str, str],
     max_length: int | None = None,
+    validate_name: Callable[[str], None] | None = None,
 ) -> None:
     """Rename, in ``tree`` itself, each iteration variable that equals,
     ignoring ASCII case and not exactly, a name referenced inside its
@@ -606,7 +607,11 @@ def _rename_case_colliding_iter_vars(
     name must still be free, else the next suffix is tried. The CEL scoping
     is kept: the identifiers that read the variable are renamed with it. An
     iteration variable whose CEL name is itself past ``max_length`` raises
-    ``InvalidFieldNameError`` (SPEC.md, "Limits", "Identifier length").
+    ``InvalidFieldNameError`` (SPEC.md, "Limits", "Identifier length"), and
+    each one is checked by ``validate_name``, the dialect's field-name rules
+    for it (characters, reserved words), where its comprehension binds it:
+    whether or not its body reads it, and before any dialect-specific form
+    (OpenSearch's expansion of a literal list writes no name at all).
 
     One pass over the tree; each identifier is compared with the iteration
     variables around it, whose number the comprehension nesting limit bounds.
@@ -656,6 +661,8 @@ def _rename_case_colliding_iter_vars(
                         f"iteration variable '{binding.name}' exceeds the "
                         f"dialect's alias limit of {max_length}",
                     )
+                if validate_name is not None:
+                    validate_name(binding.name)
                 bindings.append(binding)
                 inner_scope = (*scope, binding)
                 # Pushed in reverse, so that bindings are met in source order.
@@ -917,6 +924,7 @@ class Converter(Interpreter[Token, None]):
             self._environment_names,
             self._column_aliases,
             self._dialect.generated_name_max_length(),
+            self._dialect.validate_iteration_variable_name,
         )
         self._accumulator_like_names = None
         self._free_names = None
