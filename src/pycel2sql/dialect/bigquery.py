@@ -5,25 +5,13 @@ from __future__ import annotations
 from collections.abc import Callable
 from io import StringIO
 
+from pycel2sql import _reserved_words
 from pycel2sql._utils import convert_re2_to_re2_native, validate_sql_field_name
 from pycel2sql.dialect._base import Dialect, WriteFunc
 
-# BigQuery reserved keywords
-_BIGQUERY_RESERVED: set[str] = {
-    "all", "alter", "and", "any", "array", "as", "asc", "assert_rows_modified",
-    "at", "between", "by", "case", "cast", "collate", "contains", "create",
-    "cross", "cube", "current", "default", "define", "desc", "distinct",
-    "else", "end", "enum", "escape", "except", "exclude", "exists", "extract",
-    "false", "fetch", "following", "for", "from", "full", "group", "grouping",
-    "groups", "hash", "having", "if", "ignore", "in", "inner", "insert",
-    "intersect", "interval", "into", "is", "join", "lateral", "left", "like",
-    "limit", "lookup", "merge", "natural", "new", "no", "not", "null",
-    "nulls", "of", "on", "or", "order", "outer", "over", "partition",
-    "preceding", "proto", "range", "recursive", "respect", "right",
-    "rollup", "rows", "select", "set", "some", "struct", "tablesample",
-    "then", "to", "treat", "true", "unbounded", "union", "unnest", "using",
-    "when", "where", "window", "with", "within",
-}
+# The dialect's reserved words: conformance SPEC.md, appendix "Reserved
+# words" (generated into pycel2sql._reserved_words).
+_BIGQUERY_RESERVED = _reserved_words.BIGQUERY
 
 # CEL type name -> BigQuery type name
 _TYPE_MAP: dict[str, str] = {
@@ -580,6 +568,12 @@ class BigQueryDialect(Dialect):
 
     def max_identifier_length(self) -> int:
         return 300
+
+    def reserved_words(self) -> frozenset[str]:
+        return _BIGQUERY_RESERVED
+
+    def reserved_words_label(self) -> str:
+        return "BigQuery"
 
     def validate_field_name(self, name: str) -> None:
         validate_sql_field_name(

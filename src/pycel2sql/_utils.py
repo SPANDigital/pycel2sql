@@ -6,6 +6,7 @@ import math
 import re
 from decimal import Decimal
 
+from pycel2sql import _reserved_words
 from pycel2sql._errors import (
     InvalidFieldNameError,
     InvalidRegexPatternError,
@@ -17,7 +18,13 @@ MAX_POSTGRESQL_IDENTIFIER_LENGTH = 63
 
 FIELD_NAME_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 
-RESERVED_SQL_KEYWORDS: set[str] = {
+# Words a JSON key may not be, kept as they were before the suite published
+# its lists (conformance SPEC.md v0.30.0, appendix "Reserved words"). A JSON
+# key is not a field name: it is written inside a string or a path, and the
+# appendix does not cover it ("JSON keys", a future topic of the suite). The
+# reserved words of field names and iteration variables are the dialects'
+# lists in ``pycel2sql._reserved_words``.
+JSON_KEY_RESERVED_WORDS: frozenset[str] = frozenset({
     "all", "alter", "and", "any", "array", "as", "asc", "between",
     "by", "case", "cast", "check", "column", "constraint", "create",
     "cross", "current", "current_date", "current_time", "current_timestamp",
@@ -29,7 +36,7 @@ RESERVED_SQL_KEYWORDS: set[str] = {
     "references", "right", "select", "session_user", "set", "some",
     "table", "then", "to", "true", "union", "unique", "update", "user",
     "using", "values", "when", "where", "with",
-}
+})
 
 # RE2 -> POSIX regex conversion limits
 MAX_REGEX_LENGTH = 500
@@ -37,8 +44,15 @@ MAX_REGEX_GROUPS = 20
 MAX_REGEX_NESTING = 10
 
 
-def validate_field_name(name: str) -> None:
-    """Validate a SQL field/identifier name."""
+def validate_field_name(
+    name: str,
+    *,
+    reserved: frozenset[str] = _reserved_words.POSTGRESQL,
+    keyword_label: str = "PostgreSQL",
+) -> None:
+    """Validate a SQL field/identifier name: not empty, at most 63
+    characters, a plain name, and not on ``reserved`` (by default
+    PostgreSQL's list, conformance SPEC.md, appendix "Reserved words")."""
     if not name:
         raise InvalidFieldNameError(
             "field name cannot be empty",
@@ -54,17 +68,26 @@ def validate_field_name(name: str) -> None:
             "invalid field name format",
             f"field name '{name}' contains invalid characters",
         )
-    if name.lower() in RESERVED_SQL_KEYWORDS:
+    if name.lower() in reserved:
         raise InvalidFieldNameError(
             "field name is a reserved SQL keyword",
-            f"field name '{name}' is a reserved SQL keyword",
+            f"field name '{name}' is a reserved {keyword_label} keyword",
         )
+
+
+def validate_json_key(name: str) -> None:
+    """Validate a key of a JSON value or of a map read by a string index
+    (``m["key"]``), by the rules it has had since before the suite published
+    its reserved-word lists: the field-name rules with
+    ``JSON_KEY_RESERVED_WORDS``. Where the key is then written as a column
+    (``m.key``), the dialect's field-name rules apply to it as well."""
+    validate_field_name(name, reserved=JSON_KEY_RESERVED_WORDS, keyword_label="SQL")
 
 
 def validate_sql_field_name(
     name: str,
     *,
-    reserved: set[str],
+    reserved: frozenset[str],
     keyword_label: str,
     max_length: int = 0,
 ) -> None:

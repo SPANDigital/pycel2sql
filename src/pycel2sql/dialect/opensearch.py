@@ -23,31 +23,14 @@ from __future__ import annotations
 
 from io import StringIO
 
+from pycel2sql import _reserved_words
 from pycel2sql._errors import UnsupportedDialectFeatureError
 from pycel2sql._utils import BRACES_COUNT_ONLY, _validate_regex_common, validate_sql_field_name
 from pycel2sql.dialect._base import Dialect, WriteFunc
 
-# The keywords of the OpenSearch SQL grammar (OpenSearchSQLLexer.g4) that
-# cannot be used as a bare identifier. The grammar's keywordsCanBeId rule lets
-# function names such as nested, score, query and type-ish words such as host
-# or message be used as field names, so those are deliberately absent.
-_OPENSEARCH_RESERVED: set[str] = {
-    "all", "and", "as", "asc", "between",
-    "boolean", "by", "case", "cast", "cross",
-    "date", "datetime", "day", "delete", "desc",
-    "describe", "distinct", "double", "else", "end",
-    "escape", "exists", "false", "first", "float",
-    "from", "group", "having", "hour", "in",
-    "inner", "int", "integer", "interval", "is",
-    "join", "last", "left", "like", "limit",
-    "long", "match", "microsecond", "minus", "minute",
-    "missing", "month", "natural", "not", "null",
-    "nulls", "on", "or", "order", "outer",
-    "over", "partition", "quarter", "regexp", "right",
-    "second", "select", "show", "string", "then",
-    "time", "timestamp", "true", "union", "using",
-    "week", "when", "where", "year",
-}
+# The dialect's reserved words: conformance SPEC.md, appendix "Reserved
+# words" (generated into pycel2sql._reserved_words).
+_OPENSEARCH_RESERVED = _reserved_words.OPENSEARCH
 
 # CEL type name -> OpenSearch SQL type name for CAST.
 _TYPE_MAP: dict[str, str] = {
@@ -694,6 +677,12 @@ class OpenSearchDialect(Dialect):
     def max_identifier_length(self) -> int:
         # OpenSearch documents no identifier length limit.
         return 0
+
+    def reserved_words(self) -> frozenset[str]:
+        return _OPENSEARCH_RESERVED
+
+    def reserved_words_label(self) -> str:
+        return "OpenSearch SQL"
 
     def validate_field_name(self, name: str) -> None:
         # Field names in an index mapping may contain other characters, but

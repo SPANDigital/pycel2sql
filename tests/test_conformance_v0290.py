@@ -30,12 +30,11 @@ def test_unread_reserved_loop_variable_refused(cel: str, dialect: object) -> Non
     _refused(cel, dialect)
 
 
-@pytest.mark.parametrize("dialect", [SparkDialect(), OpenSearchDialect()])
-def test_unread_reserved_loop_variable_refused_where_no_name_is_written(
-    dialect: object,
-) -> None:
+def test_unread_reserved_loop_variable_refused_where_no_name_is_written() -> None:
     # OpenSearch writes exists() over a literal list as (1 = 1 OR 1 = 1).
-    _refused("[1, 2].exists(month, true)", dialect)
+    # (Until v0.30.0 this used month, which is on no dialect's list; score is
+    # on OpenSearch's alone.)
+    _refused("[1, 2].exists(score, true)", OpenSearchDialect())
 
 
 @pytest.mark.parametrize("dialect", [PostgresDialect(), MySQLDialect(), SparkDialect()])
