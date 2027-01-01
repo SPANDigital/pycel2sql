@@ -1029,6 +1029,8 @@ class Converter(Interpreter[Token, None]):
         # Iteration variables bound to the elements of a JSON array of objects,
         # each a JSON value, and whether the column is jsonb.
         self._json_element_vars: dict[str, bool] = {}
+        # > 0 while a JSON loop element is written as JSON, not as its text.
+        self._raw_json_elements = 0
         # The list-index nodes on a JSON value (_fold_json_key_indexes): a
         # step of the JSON path where more steps follow ("A chain after a
         # list index").
@@ -2030,8 +2032,14 @@ class Converter(Interpreter[Token, None]):
         # A JSON value read as text (a field of a JSON column or of an element
         # of a JSON list) compared with a number is a JSON number
         # (SPEC.md, "JSON numbers"): the other operand says that it is one.
-        lhs_number = self._is_json_text_access(lhs) and self._says_number(rhs)
-        rhs_number = self._is_json_text_access(rhs) and self._says_number(lhs)
+        # So is a JSON loop element standing bare, read as its text
+        # (checklist P).
+        lhs_number = (
+            self._is_json_text_access(lhs) or self._is_bare_json_element(lhs)
+        ) and self._says_number(rhs)
+        rhs_number = (
+            self._is_json_text_access(rhs) or self._is_bare_json_element(rhs)
+        ) and self._says_number(lhs)
         if lhs_number:
             self._write_as_json_number(lhs)
         else:
@@ -2321,7 +2329,11 @@ class Converter(Interpreter[Token, None]):
             # the array, so it is never the first thing in the comparison.
             self._write_comparison_operand(lhs, rhs, bare_json=False)
 
-        write_elem = ValueWriter(write_elem_sql, names_columns=self._may_name_bare_column(lhs))
+        write_elem = ValueWriter(
+            write_elem_sql,
+            names_columns=self._may_name_bare_column(lhs),
+            may_be_null=self._sought_may_be_null(lhs),
+        )
 
         def write_array() -> None:
             self._visit_child(rhs)
@@ -2564,7 +2576,11 @@ class Converter(Interpreter[Token, None]):
         def write_elem_sql() -> None:
             self._write_comparison_operand(lhs, rhs, bare_json=False)
 
-        write_elem = ValueWriter(write_elem_sql, names_columns=self._may_name_bare_column(lhs))
+        write_elem = ValueWriter(
+            write_elem_sql,
+            names_columns=self._may_name_bare_column(lhs),
+            may_be_null=self._sought_may_be_null(lhs),
+        )
         # A JSON value as the value looked for (SPEC.md, "A JSON value in a
         # list"): the dialect's hook for it, and NULL where it is missing,
         # as CEL fails there, where a key test would be FALSE.
@@ -2601,8 +2617,22 @@ class Converter(Interpreter[Token, None]):
 
     # json_each's columns (SQLite; DuckDB's json_each has the same).
     _JSON_EACH_COLUMNS = frozenset(
-        {"key", "value", "type", "atom", "id", "parent", "fullkey", "path", "json", "root"}
+        {
+            "key", "value", "type", "atom", "id", "parent", "fullkey", "path", "json", "root",
+            # SQLite's table-valued functions also expose the row id
+            # (checklist R).
+            "rowid", "_rowid_", "oid",
+        }
     )
+
+    def _sought_may_be_null(self, tree: Branch) -> bool:
+        """Whether the value ``tree`` sought by ``in`` may be SQL NULL for a
+        reason other than a missing JSON value: anything but a literal and a
+        JSON value, whose NULL stays NULL as CEL fails there (checklist O)."""
+        node = self._unwrap(tree)
+        if isinstance(node, Tree) and node.data == "literal":
+            return False
+        return not self._is_json_value(tree)
 
     def _may_name_bare_column(self, tree: Branch) -> bool:
         """Whether the SQL of ``tree`` may name, without a table, a column
@@ -4081,6 +4111,14 @@ class Converter(Interpreter[Token, None]):
         name = str(tree.children[0])
         # Don't validate or alias comprehension iteration variables
         if self._is_comprehension_var(name):
+            if name in self._json_element_vars and not self._raw_json_elements:
+                # An element held as JSON, standing bare as a value: its text
+                # (checklist P; a key read from it, membership in it and its
+                # size read it as JSON, under _raw_json_element()).
+                self._dialect.write_json_element_text(
+                    self._w, name, self._json_element_vars[name]
+                )
+                return
             self._dialect.write_comprehension_element(self._w, name)
             return
         resolved = self._column_aliases.get(name, name)
@@ -5295,7 +5333,7 @@ class Converter(Interpreter[Token, None]):
                 is_jsonb = self._json_root_is_jsonb(table_name)
 
                 def write_operand() -> None:
-                    self._visit_child(operand)
+                    self._visit_as_json(operand)
 
                 self._write_has_guarded(
                     lambda: self._dialect.write_json_existence(
@@ -5350,7 +5388,7 @@ class Converter(Interpreter[Token, None]):
                     parent = member_dot.children[0]
 
                     def write_parent() -> None:
-                        self._visit_child(parent)
+                        self._visit_as_json(parent)
 
                     self._write_has_guarded(
                         lambda: self._dialect.write_json_existence(
@@ -7083,6 +7121,29 @@ class Converter(Interpreter[Token, None]):
         else:
             self._iter_var_fields[name] = fields
 
+    def _is_bare_json_element(self, node: Branch) -> bool:
+        """Whether ``node`` is the iteration variable of a comprehension over
+        a JSON list, its element held as JSON, standing bare."""
+        bare = self._unwrap_precedence(node)
+        if not (isinstance(bare, Tree) and bare.data == "ident"):
+            return False
+        name = str(bare.children[0])
+        return name in self._json_element_vars and self._is_comprehension_var(name)
+
+    def _visit_as_json(self, node: Branch) -> None:
+        """Visit ``node``; a JSON loop element standing bare is written as
+        JSON, not as its text: the JSON value a key is read from, membership
+        is tested in, or whose size is taken (checklist P). Only the element
+        itself: anything else is visited as anywhere else."""
+        if self._is_bare_json_element(node):
+            self._raw_json_elements += 1
+            try:
+                self._visit_child(node)
+            finally:
+                self._raw_json_elements -= 1
+            return
+        self._visit_child(node)
+
     @contextmanager
     def _outer_scope(self, iter_var: str) -> Iterator[None]:
         """Read with ``iter_var`` bound as it is around its comprehension:
@@ -7897,7 +7958,7 @@ class Converter(Interpreter[Token, None]):
 
         def visit_root() -> None:
             if isinstance(root_node, Tree):
-                self._visit_child(root_node)
+                self._visit_as_json(root_node)
             else:
                 self._w.write(str(root_node))
 
@@ -7971,7 +8032,8 @@ class Converter(Interpreter[Token, None]):
         value is read as one, whatever a table of the same name declares."""
         if not index_is_json:
             return "int" if self._is_int_expression(index) else None
-        node = self._unwrap_precedence(index)
+        # Parentheses dropped: tree.rows[(tree.n)] is tree.rows[tree.n].
+        node = self._unwrap(index)
         if not isinstance(node, Tree) or node.data not in ("member_dot", "member_index"):
             return None
         root_node, parts = self._collect_json_chain(node)
@@ -8019,7 +8081,7 @@ class Converter(Interpreter[Token, None]):
         self._depth += 1
         try:
             self._check_limits()
-            node = self._unwrap_precedence(index)
+            node = self._unwrap(index)
             assert isinstance(node, Tree)
             root_node, parts = self._collect_json_chain(node)
             root_is_column = self._is_json_variable_root(self._get_root_ident(root_node))
@@ -8099,7 +8161,7 @@ class Converter(Interpreter[Token, None]):
     def _visit_json_root(self, root_node: TreeT | Token) -> None:
         """Write the root of a JSON chain from ``_collect_json_chain``."""
         if isinstance(root_node, Tree):
-            self._visit_child(root_node)
+            self._visit_as_json(root_node)
         else:
             self._w.write(str(root_node))
 

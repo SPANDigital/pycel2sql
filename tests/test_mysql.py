@@ -70,13 +70,15 @@ class TestMySQLArrays:
             ("!(ctx.k in ctx.list)", "NOT (ctx->>'$.k' MEMBER OF(ctx->'$.list'))"),
             ('ctx.k in ["a"]', "ctx->>'$.k' MEMBER OF(JSON_ARRAY('a'))"),
             ("ctx.k in ctx.list", "ctx->>'$.k' MEMBER OF(ctx->'$.list')"),
-            # A column keeps JSON_OVERLAPS in a JSON array; a key of a JSON
-            # column is dyn, a CASE on its type (v0.34.0).
+            # A column keeps JSON_OVERLAPS in a JSON array; in a map a NULL
+            # column is FALSE, as on PostgreSQL; a key of a JSON column is
+            # dyn, a CASE on its type (v0.34.0).
             (
                 "t.name in t.page.labels",
                 "CASE JSON_TYPE(t.page->'$.labels') WHEN 'ARRAY' THEN"
                 " JSON_OVERLAPS(JSON_ARRAY(t.name), t.page->'$.labels') WHEN 'OBJECT' THEN"
-                " t.name MEMBER OF(JSON_KEYS(t.page->'$.labels')) END",
+                " COALESCE(t.name MEMBER OF(JSON_KEYS(t.page->'$.labels')), CASE WHEN"
+                " t.page->'$.labels' IS NOT NULL THEN FALSE END) END",
             ),
         ],
     )

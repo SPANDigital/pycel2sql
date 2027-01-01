@@ -737,3 +737,8 @@ class PostgresDialect(Dialect):
             PatternType.ARRAY_COMPREHENSION,
             PatternType.JSON_ARRAY_COMPREHENSION,
         ]
+
+    def write_json_element_text(self, w: StringIO, iter_var: str, is_jsonb: bool) -> None:
+        # The element's text, a string without its quotes: r #>> '{}'. The
+        # bare jsonb compared with 'x' reads 'x' as JSON and fails.
+        w.write(f"({iter_var} #>> '{{}}')")

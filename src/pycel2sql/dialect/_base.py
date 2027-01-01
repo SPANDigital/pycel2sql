@@ -66,9 +66,15 @@ class ValueWriter:
     so a dialect writes the value outside the subquery then (conformance
     SPEC.md, "Membership in a ``dyn`` value")."""
 
-    def __init__(self, write: WriteFunc, *, names_columns: bool) -> None:
+    def __init__(
+        self, write: WriteFunc, *, names_columns: bool, may_be_null: bool = False
+    ) -> None:
         self._write = write
         self.names_columns = names_columns
+        # Whether the value may be SQL NULL, a column's CEL null, which is in
+        # no list and no map: membership is FALSE then, on every dialect, as
+        # on PostgreSQL. Not a literal; a JSON value has forms of its own.
+        self.may_be_null = may_be_null
 
     def __call__(self) -> None:
         self._write()
@@ -78,6 +84,12 @@ def value_names_columns(write_elem: WriteFunc) -> bool:
     """Whether ``write_elem`` may name a bare column (``ValueWriter``). A
     plain function: False."""
     return isinstance(write_elem, ValueWriter) and write_elem.names_columns
+
+
+def value_may_be_null(write_elem: WriteFunc) -> bool:
+    """Whether the value ``write_elem`` writes may be a column's NULL
+    (``ValueWriter``). A plain function: False."""
+    return isinstance(write_elem, ValueWriter) and write_elem.may_be_null
 
 
 def json_list_step(index: int) -> JsonListStep:
@@ -1760,6 +1772,17 @@ class Dialect(ABC):
         where that name is a row (MySQL ``x.value``, SQLite ``x.value``).
         """
         w.write(iter_var)
+
+    def write_json_element_text(self, w: StringIO, iter_var: str, is_jsonb: bool) -> None:
+        """The current element of a comprehension over a JSON list, held as
+        JSON, read as a scalar: its text, as a key's value read with
+        ``write_json_path`` is. Used where the element stands bare as a
+        value (a comparison operand, a string function's receiver), not
+        where it is read as JSON (a key read from it, membership in it, its
+        size). Default: ``write_comprehension_element``, for a dialect whose
+        element is already an SQL scalar where it is one (SQLite's
+        ``json_each.value``, Spark's string)."""
+        self.write_comprehension_element(w, iter_var)
 
     def comprehension_result_as_derived_table(self) -> bool:
         """Whether a comprehension over the result of ``map()`` or ``filter()``

@@ -716,3 +716,7 @@ class BigQueryDialect(Dialect):
 
     def supports_jsonb(self) -> bool:
         return False
+
+    def write_json_element_text(self, w: StringIO, iter_var: str, is_jsonb: bool) -> None:
+        # JSON is not comparable with a STRING: the element's scalar value.
+        w.write(f"JSON_VALUE({iter_var})")

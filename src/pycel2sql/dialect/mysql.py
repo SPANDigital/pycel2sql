@@ -16,6 +16,7 @@ from pycel2sql.dialect._base import (
     is_json_list_step,
     json_path_has_computed_step,
     json_path,
+    value_may_be_null,
 )
 
 # The dialect's reserved words: conformance SPEC.md, appendix "Reserved
@@ -560,6 +561,16 @@ class MySQLDialect(Dialect):
     ) -> None:
         # JSON_KEYS gives the keys as they are, where a path built from the
         # key would read a dot or a quote in it (8.0 and 8.4).
+        if value_may_be_null(write_elem):
+            # A NULL column is in no map: FALSE, where MEMBER OF is NULL.
+            w.write("COALESCE(")
+            write_elem()
+            w.write(" MEMBER OF(JSON_KEYS(")
+            write_object()
+            w.write(")), CASE WHEN ")
+            write_object()
+            w.write(" IS NOT NULL THEN FALSE END)")
+            return
         write_elem()
         w.write(" MEMBER OF(JSON_KEYS(")
         write_object()
@@ -577,15 +588,13 @@ class MySQLDialect(Dialect):
     def write_json_array_membership(
         self, w: StringIO, json_func: str, write_elem: WriteFunc, write_array: WriteFunc
     ) -> None:
-        w.write("JSON_OVERLAPS(JSON_ARRAY(")
-        write_elem()
-        w.write("), ")
-        write_array()
-        w.write(")")
+        self.write_nested_json_array_membership(w, write_elem, write_array)
 
     def write_nested_json_array_membership(
         self, w: StringIO, write_elem: WriteFunc, write_array: WriteFunc
     ) -> None:
+        # JSON_OVERLAPS(JSON_ARRAY(NULL), X) is TRUE where X holds a JSON
+        # null, as CEL's null in [null] is for a NULL column (8.0 and 8.4).
         w.write("JSON_OVERLAPS(JSON_ARRAY(")
         write_elem()
         w.write("), ")
@@ -838,3 +847,8 @@ class MySQLDialect(Dialect):
 
     def supports_jsonb(self) -> bool:
         return False
+
+    def write_json_element_text(self, w: StringIO, iter_var: str, is_jsonb: bool) -> None:
+        # The JSON column's text, a string without its quotes: LIKE on the
+        # JSON itself reads "x" with its quotes.
+        w.write(f"{iter_var}.value->>'$'")

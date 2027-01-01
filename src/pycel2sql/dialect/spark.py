@@ -47,6 +47,7 @@ from pycel2sql.dialect._base import (
     json_list_step,
     json_path,
     json_path_has_list_step,
+    value_may_be_null,
 )
 
 # The dialect's reserved words: conformance SPEC.md, appendix "Reserved
@@ -646,6 +647,17 @@ class SparkDialect(Dialect):
                 w.write(f".`{key}`")
 
         def write_map_test() -> None:
+            if value_may_be_null(write_elem):
+                # A NULL column is in no map: FALSE, where map_contains_key
+                # is NULL; NULL for a value that is not a map.
+                w.write("COALESCE(map_contains_key(")
+                write_read("MAP<STRING, STRING>")
+                w.write(", ")
+                write_elem()
+                w.write("), CASE WHEN ")
+                write_read("MAP<STRING, STRING>")
+                w.write(" IS NOT NULL THEN FALSE END)")
+                return
             w.write("map_contains_key(")
             write_read("MAP<STRING, STRING>")
             w.write(", ")

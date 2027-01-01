@@ -397,3 +397,89 @@ def test_missing_sought_value_stays_null_in_the_array_branch(dialect: Dialect) -
     out = convert("!(tree.k in tree.o)", dialect=dialect, json_variables=DYN)
     guard = out.index("IS NOT NULL THEN CASE")
     assert guard < out.index("COALESCE(")
+
+
+P_CEL = 'tree.rows.exists(r, r == "x" || "q" in r)'
+
+
+@pytest.mark.parametrize(
+    ("dialect", "scalar"),
+    [
+        (PostgresDialect(), "(r #>> '{}') = 'x'"),
+        (MySQLDialect(), "r.value->>'$' = 'x'"),
+        (DuckDBDialect(), "json_extract_string(r, '$') = 'x'"),
+        (BigQueryDialect(), "JSON_VALUE(r) = 'x'"),
+        (SQLiteDialect(), "r.value = 'x'"),
+    ],
+    ids=lambda v: type(v).__name__ if isinstance(v, Dialect) else "",
+)
+def test_loop_element_as_scalar_and_in_membership(dialect: Dialect, scalar: str) -> None:
+    # P: an element held as JSON for membership is its text as a scalar.
+    out = convert(P_CEL, dialect=dialect, json_variables=DYN)
+    assert scalar in out
+    # Membership and key reads still take the element as JSON.
+    if isinstance(dialect, PostgresDialect):
+        assert "jsonb_typeof(r)" in out
+        number = convert("tree.rows.exists(r, r.a == 1 || r > 3)", json_variables=DYN)
+        assert "((r #>> '{}'))::numeric > 3" in number
+        assert "r->>'a'" in number
+
+
+@pytest.mark.parametrize("name", ["rowid", "_rowid_", "oid", "ROWID"])
+def test_sqlite_row_id_names_are_kept_outside_json_each(name: str) -> None:
+    # R: json_each also has rowid, _rowid_ and oid.
+    schemas = {"t": Schema([FieldSchema(name, "text")])}
+    out = convert(f"{name} in tree.page", dialect=SQLiteDialect(), json_variables=DYN, schemas=schemas)
+    assert f"COALESCE({name} IN (SELECT" in out
+    assert f"WHERE value = {name}" not in out
+
+
+def test_nested_membership_in_the_sought_value_is_bounded() -> None:
+    # Q: the column probe reads the AST; conversion time follows the output,
+    # which the output limit stops early.
+    cel = '"q"'
+    for i in range(14):
+        cel = f'(({cel} in tree.p{i}) ? key : "n")'
+    schemas = {"t": Schema([FieldSchema("key", "text")])}
+    with pytest.raises(Exception) as err:
+        convert(f"{cel} in tree.page", dialect=SQLiteDialect(), json_variables=DYN, schemas=schemas)
+    assert type(err.value).__name__ == "MaxOutputLengthExceededError"
+
+
+def test_depth_counts_through_a_computed_index_in_the_membership_list() -> None:
+    # S: a deep index inside the list of a membership is counted.
+    deep = "tree.n" + " + 1" * 120
+    for dialect in ALL:
+        with pytest.raises(MaxDepthExceededError):
+            convert(f'"x" in tree.rows[{deep}].b', dialect=dialect, json_variables=DYN)
+
+
+def test_parenthesized_index_read_from_json_is_a_computed_index() -> None:
+    # A computed index in parentheses takes the JSON-number checks, as
+    # without them; it was written as a native subscript.
+    for dialect in ALL:
+        assert convert('tree.rows[(tree.n)] == "x"', dialect=dialect, json_variables=DYN) == convert(
+            'tree.rows[tree.n] == "x"', dialect=dialect, json_variables=DYN
+        )
+        assert convert('"x" in tree.rows[((tree.n))].b', dialect=dialect, json_variables=DYN) == convert(
+            '"x" in tree.rows[tree.n].b', dialect=dialect, json_variables=DYN
+        )
+
+
+def test_null_column_is_in_no_map() -> None:
+    # A NULL column sought in a map is FALSE (MySQL object branch, Spark map
+    # branch); MySQL's list branch keeps JSON_OVERLAPS, as CEL's null in
+    # [null] is true.
+    schemas = {"t": Schema([FieldSchema("name", "text")])}
+    out = convert("t.name in tree.a", dialect=MySQLDialect(), json_variables=DYN, schemas=schemas)
+    assert "JSON_OVERLAPS(JSON_ARRAY(t.name), tree->'$.a')" in out
+    assert (
+        "COALESCE(t.name MEMBER OF(JSON_KEYS(tree->'$.a')), CASE WHEN tree->'$.a' IS NOT NULL"
+        " THEN FALSE END)"
+    ) in out
+    out = convert("t.name in tree.a", dialect=SparkDialect(), json_variables=DYN, schemas=schemas)
+    assert "COALESCE(map_contains_key(" in out
+    assert "IS NOT NULL THEN FALSE END)" in out
+    # A literal keeps the pinned forms.
+    out = convert('"q" in tree.a', dialect=MySQLDialect(), json_variables=DYN)
+    assert "COALESCE" not in out

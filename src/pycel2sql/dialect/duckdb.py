@@ -99,6 +99,10 @@ class DuckDBDialect(Dialect):
     def int_division_operator(self) -> str | None:
         return "//"
 
+    def write_json_element_text(self, w: StringIO, iter_var: str, is_jsonb: bool) -> None:
+        # The element's text, a string without its quotes.
+        w.write(f"json_extract_string({iter_var}, '$')")
+
     def write_json_number(self, w: StringIO, write_access: WriteFunc) -> None:
         # A chain is parenthesized already (write_json_path,
         # write_json_list_index), and serves the cast as it is:
