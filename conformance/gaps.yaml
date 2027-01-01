@@ -60,33 +60,5 @@
 # This file belongs to this repository. scripts/sync-conformance.sh never
 # touches it.
 
-- id: json/key_reserved_word_select_index
-  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
-  reason: >-
-    Real defect: a JSON key read by index (page["select"]) is checked against
-    a generic list of reserved words; SPEC.md, "Reserved words", "JSON keys",
-    checks a key only on OpenSearch.
-- id: limits/column_name_64_characters
-  dialects: [mysql, sqlite, duckdb, bigquery, spark]
-  reason: >-
-    Real defect: a column name past 63 characters is refused on every dialect
-    but OpenSearch; SPEC.md, "Limits", "Column names", sets MySQL 64,
-    BigQuery 300, and no limit on SQLite, DuckDB and Spark.
-- id: limits/column_name_65_characters
-  dialects: [sqlite, duckdb, bigquery, spark]
-  reason: >-
-    Real defect: a column name past 63 characters is refused on every dialect
-    but OpenSearch; SPEC.md, "Limits", "Column names", sets MySQL 64,
-    BigQuery 300, and no limit on SQLite, DuckDB and Spark.
-- id: limits/column_name_300_characters
-  dialects: [sqlite, duckdb, bigquery, spark]
-  reason: >-
-    Real defect: a column name past 63 characters is refused on every dialect
-    but OpenSearch; SPEC.md, "Limits", "Column names", sets MySQL 64,
-    BigQuery 300, and no limit on SQLite, DuckDB and Spark.
-- id: limits/column_name_301_characters
-  dialects: [sqlite, duckdb, spark]
-  reason: >-
-    Real defect: a column name past 63 characters is refused on every dialect
-    but OpenSearch; SPEC.md, "Limits", "Column names", sets MySQL 64,
-    BigQuery 300, and no limit on SQLite, DuckDB and Spark.
+
+[]

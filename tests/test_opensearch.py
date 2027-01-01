@@ -203,7 +203,7 @@ def test_capabilities(d: OpenSearchDialect) -> None:
     assert not d.supports_jsonb()
     assert get_index_advisor(d) is None
     assert not d.supports_subquery_expressions()
-    assert d.max_identifier_length() == 0
+    assert d.max_identifier_length() == 50_000
 
 
 def test_regex_matches_any_part(d: OpenSearchDialect) -> None:

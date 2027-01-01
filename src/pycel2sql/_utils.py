@@ -18,26 +18,6 @@ MAX_POSTGRESQL_IDENTIFIER_LENGTH = 63
 
 FIELD_NAME_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 
-# Words a JSON key may not be, kept as they were before the suite published
-# its lists (conformance SPEC.md v0.30.0, appendix "Reserved words"). A JSON
-# key is not a field name: it is written inside a string or a path, and the
-# appendix does not cover it ("JSON keys", a future topic of the suite). The
-# reserved words of field names and iteration variables are the dialects'
-# lists in ``pycel2sql._reserved_words``.
-JSON_KEY_RESERVED_WORDS: frozenset[str] = frozenset({
-    "all", "alter", "and", "any", "array", "as", "asc", "between",
-    "by", "case", "cast", "check", "column", "constraint", "create",
-    "cross", "current", "current_date", "current_time", "current_timestamp",
-    "current_user", "default", "delete", "desc", "distinct", "drop",
-    "else", "end", "except", "exists", "false", "for", "foreign",
-    "from", "full", "grant", "group", "having", "in", "index", "inner",
-    "insert", "intersect", "into", "is", "join", "left", "like", "limit",
-    "not", "null", "offset", "on", "or", "order", "outer", "primary",
-    "references", "right", "select", "session_user", "set", "some",
-    "table", "then", "to", "true", "union", "unique", "update", "user",
-    "using", "values", "when", "where", "with",
-})
-
 # RE2 -> POSIX regex conversion limits
 MAX_REGEX_LENGTH = 500
 MAX_REGEX_GROUPS = 20
@@ -75,13 +55,25 @@ def validate_field_name(
         )
 
 
-def validate_json_key(name: str) -> None:
+def validate_json_key_format(name: str) -> None:
     """Validate a key of a JSON value or of a map read by a string index
-    (``m["key"]``), by the rules it has had since before the suite published
-    its reserved-word lists: the field-name rules with
-    ``JSON_KEY_RESERVED_WORDS``. Where the key is then written as a column
-    (``m.key``), the dialect's field-name rules apply to it as well."""
-    validate_field_name(name, reserved=JSON_KEY_RESERVED_WORDS, keyword_label="SQL")
+    (``m["key"]``) or as a field: not empty and a plain name. A JSON key is
+    data inside a quoted string or path, so no reserved word and no limit for
+    a column name applies to it (conformance SPEC.md, "Reserved words", "JSON
+    keys"; "Limits", "Column names"). The suite does not yet say what a key
+    that is not a plain name becomes, so one is still refused. A dialect
+    that writes keys bare adds its own rules (``Dialect.validate_json_key``).
+    """
+    if not name:
+        raise InvalidFieldNameError(
+            "field name cannot be empty",
+            "empty field name provided",
+        )
+    if not FIELD_NAME_RE.match(name):
+        raise InvalidFieldNameError(
+            "invalid field name format",
+            f"field name '{name}' contains invalid characters",
+        )
 
 
 def validate_sql_field_name(

@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from pycel2sql import _reserved_words
 from pycel2sql._errors import UnsupportedDialectFeatureError
-from pycel2sql._utils import validate_field_name
+from pycel2sql._utils import validate_json_key_format, validate_sql_field_name
 
 if TYPE_CHECKING:
     from pycel2sql._analysis_types import (
@@ -1458,7 +1458,13 @@ class Dialect(ABC):
     # --- Validation ---
 
     @abstractmethod
-    def max_identifier_length(self) -> int: ...
+    def max_identifier_length(self) -> int:
+        """The longest column name the dialect takes, in characters (a plain
+        name is ASCII, so bytes too); 0 for none. A field name past it fails
+        with invalid-field-name (conformance SPEC.md, "Limits", "Column
+        names"). It is not the limit for an alias, which an iteration variable
+        meets (``generated_name_max_length``)."""
+        ...
 
     @abstractmethod
     def validate_field_name(self, name: str) -> None: ...
@@ -1476,17 +1482,25 @@ class Dialect(ABC):
         return "PostgreSQL"
 
     def validate_column_name(self, name: str) -> None:
-        """Validate an identifier or ``table.field`` name written as a column.
-
-        Default: the shared rules of ``pycel2sql._utils.validate_field_name``
-        (63 characters, a plain name) with the dialect's reserved words.
-        Override where the dialect's own rules apply to columns (OpenSearch).
-        """
-        validate_field_name(
+        """Validate an identifier or ``table.field`` name written as a column:
+        not empty, a plain name, not one of the dialect's reserved words, and
+        no longer than its limit for a column name, ``max_identifier_length``
+        (conformance SPEC.md, "Limits", "Column names")."""
+        validate_sql_field_name(
             name,
             reserved=self.reserved_words(),
             keyword_label=self.reserved_words_label(),
+            max_length=self.max_identifier_length(),
         )
+
+    def validate_json_key(self, name: str) -> None:
+        """Validate a key of a JSON value or of a map, read as a field, by
+        index or under ``has()``. Default: not empty and a plain name, with no
+        reserved word and no length limit, since the key is written as data
+        inside a quoted string or path (conformance SPEC.md, "Reserved words",
+        "JSON keys"). Override where the dialect writes keys bare
+        (OpenSearch)."""
+        validate_json_key_format(name)
 
     def validate_iteration_variable_name(self, name: str) -> None:
         """Validate a comprehension's iteration variable by the field-name

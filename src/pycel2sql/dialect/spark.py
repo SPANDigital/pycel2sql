@@ -41,9 +41,6 @@ from pycel2sql._utils import (
 )
 from pycel2sql.dialect._base import Dialect, WriteFunc
 
-# Spark / Hive identifier limit.
-_MAX_IDENTIFIER_LENGTH = 128
-
 # The dialect's reserved words: conformance SPEC.md, appendix "Reserved
 # words" (generated into pycel2sql._reserved_words).
 _SPARK_RESERVED = _reserved_words.SPARK
@@ -97,17 +94,11 @@ def _spark_element_type(type_name: str) -> str:
     return _SPARK_ELEMENT_TYPE_MAP.get(type_name.lower(), type_name.upper())
 
 
-def _validate_spark_field_name(name: str, *, check_length: bool = True) -> None:
+def _validate_spark_field_name(name: str) -> None:
     if not name:
         raise InvalidFieldNameError(
             "field name cannot be empty",
             "empty field name provided",
-        )
-    if check_length and len(name) > _MAX_IDENTIFIER_LENGTH:
-        raise InvalidFieldNameError(
-            "field name exceeds Spark identifier length limit",
-            f"field name length {len(name)} exceeds Spark limit of "
-            f"{_MAX_IDENTIFIER_LENGTH}",
         )
     if not _FIELD_NAME_RE.match(name):
         raise InvalidFieldNameError(
@@ -786,7 +777,10 @@ class SparkDialect(Dialect):
     # --- Validation ---
 
     def max_identifier_length(self) -> int:
-        return _MAX_IDENTIFIER_LENGTH
+        # No limit on a column name (conformance SPEC.md, "Limits", "Column
+        # names": 1,000 characters ran on 3.5.3 and 4.3.0), nor on a lambda
+        # variable ("Identifier length").
+        return 0
 
     def reserved_words(self) -> frozenset[str]:
         return _SPARK_RESERVED
@@ -796,11 +790,6 @@ class SparkDialect(Dialect):
 
     def validate_field_name(self, name: str) -> None:
         _validate_spark_field_name(name)
-
-    def validate_iteration_variable_name(self, name: str) -> None:
-        # A lambda variable sets no length limit (conformance SPEC.md,
-        # "Limits", "Identifier length"); characters and keywords still apply.
-        _validate_spark_field_name(name, check_length=False)
 
     # --- Capabilities ---
 
