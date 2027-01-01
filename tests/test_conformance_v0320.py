@@ -151,3 +151,31 @@ def test_iteration_variable_hides_json_variable() -> None:
     """An iteration variable named like a JSON variable is not JSON."""
     sql = convert('[1].exists(tree, tree["a"] == 1)', dialect=PostgresDialect(), json_variables=DYN)
     assert "tree->" not in sql
+
+
+HAS_FORMS = [
+    "has(t.{c}.a)",
+    'has(t.{c}["a"].b)',
+    "has(t.{c}.a.b)",
+    'has(t.{c}["a"]["b"].d)',
+    "has(t.{c}.a.b.d)",
+]
+SQL_DIALECTS = [d for d in DIALECTS if not isinstance(d, OpenSearchDialect)]
+
+
+@pytest.mark.parametrize("dialect", [PostgresDialect(), MySQLDialect()], ids=_ids)
+@pytest.mark.parametrize("column", ["select", "c" * 70])
+@pytest.mark.parametrize("form", HAS_FORMS)
+def test_json_column_checked_under_has(form: str, column: str, dialect: object) -> None:
+    """has() with one key or a nested path, in the field and the index form,
+    checks the JSON column as a column name (reserved word, length)."""
+    with pytest.raises(InvalidFieldNameError):
+        convert(form.format(c=column), dialect=dialect, schemas=SCHEMAS)  # type: ignore[arg-type]
+    with pytest.raises(InvalidFieldNameError):
+        convert_parameterized(form.format(c=column), dialect=dialect, schemas=SCHEMAS)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("dialect", SQL_DIALECTS, ids=_ids)
+@pytest.mark.parametrize("form", HAS_FORMS)
+def test_normal_json_column_under_has_converts(form: str, dialect: object) -> None:
+    assert "t.doc" in convert(form.format(c="doc"), dialect=dialect, schemas=SCHEMAS)  # type: ignore[arg-type]

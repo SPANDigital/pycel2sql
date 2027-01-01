@@ -4828,11 +4828,11 @@ class Converter(Interpreter[Token, None]):
                 # Nested JSON field existence: table.col.k1.k2...
                 if len(parts) >= 3:
                     column = parts[0]
-
-                    def write_column() -> None:
-                        self._visit_json_root(root_node)
-                        self._w.write(f".{column}")
-
+                    # The column through _json_path_base, which checks it as
+                    # a column name, as every JSON column base is.
+                    write_column, _ = self._json_path_base(
+                        root_node, parts, root_is_column=False
+                    )
                     self._dialect.write_json_path_existence(
                         self._w,
                         self._is_field_jsonb(table_name, column),
