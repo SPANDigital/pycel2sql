@@ -13,7 +13,8 @@ from pycel2sql.dialect._base import (
     Dialect,
     WriteFunc,
     json_list_step,
-    json_list_step_index,
+    is_json_list_step,
+    json_path_has_computed_step,
     json_path,
 )
 
@@ -310,7 +311,7 @@ class MySQLDialect(Dialect):
         return [
             keys[:i]
             for i, key in enumerate(keys)
-            if json_list_step_index(key) is not None
+            if is_json_list_step(key)
         ]
 
     def _write_array_tests(
@@ -321,10 +322,55 @@ class MySQLDialect(Dialect):
             if n:
                 w.write(" AND ")
             w.write("JSON_TYPE(")
-            write_base()
             if path:
-                w.write(f"->'{json_path(path)}'")
+                self._write_extract(w, write_base, path, as_text=False)
+            else:
+                write_base()
             w.write(") = 'ARRAY'")
+
+    def _write_extract(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], *, as_text: bool
+    ) -> None:
+        """The value at ``keys``: ``x->'$.a'`` or ``x->>'$.a'``; with a
+        computed index, whose path is no literal, which -> does not take,
+        ``JSON_EXTRACT(x, CONCAT('$.rows[', K, '].a'))``, in
+        ``JSON_UNQUOTE`` for text (conformance SPEC.md, "An index into a
+        JSON list")."""
+        if not json_path_has_computed_step(keys):
+            write_base()
+            w.write(f"->>'{json_path(keys)}'" if as_text else f"->'{json_path(keys)}'")
+            return
+        if as_text:
+            w.write("JSON_UNQUOTE(")
+        w.write("JSON_EXTRACT(")
+        write_base()
+        w.write(", ")
+        self.write_json_path_sql(w, keys)
+        w.write(")")
+        if as_text:
+            w.write(")")
+
+    def write_json_path_concat(self, w: StringIO, segments: list[str | WriteFunc]) -> None:
+        w.write("CONCAT(")
+        for n, segment in enumerate(segments):
+            if n:
+                w.write(", ")
+            if isinstance(segment, str):
+                w.write(f"'{segment}'")
+            else:
+                segment()
+        w.write(")")
+
+    def list_index_int_type(self) -> str:
+        return "SIGNED"
+
+    def json_number_type_test(self) -> str | None:
+        return "IN ('INTEGER', 'UNSIGNED INTEGER', 'DOUBLE', 'DECIMAL')"
+
+    def write_json_read_null_test(
+        self, w: StringIO, is_jsonb: bool, *, missing_is_null: bool = False
+    ) -> None:
+        w.write("JSON_TYPE(NULL) = 'NULL'")
 
     def _write_array_guarded(
         self, w: StringIO, write_base: WriteFunc, keys: list[str], write_read: WriteFunc
@@ -348,8 +394,7 @@ class MySQLDialect(Dialect):
         # -> and ->> take a column on the left, not an expression, so a nested
         # access is one path: col->>'$.a.b', never col->'$.a'->>'$.b'.
         def read() -> None:
-            write_base()
-            w.write(f"->>'{json_path(keys)}'")
+            self._write_extract(w, write_base, keys, as_text=True)
 
         self._write_array_guarded(w, write_base, keys, read)
 
@@ -366,8 +411,7 @@ class MySQLDialect(Dialect):
     def _write_json_path_as_json_unguarded(
         self, w: StringIO, write_base: WriteFunc, keys: list[str]
     ) -> None:
-        write_base()
-        w.write(f"->'{json_path(keys)}'")
+        self._write_extract(w, write_base, keys, as_text=False)
 
     def write_json_path_as_json(
         self, w: StringIO, write_base: WriteFunc, keys: list[str]
@@ -394,7 +438,9 @@ class MySQLDialect(Dialect):
     ) -> None:
         w.write("JSON_CONTAINS_PATH(")
         write_base()
-        w.write(f", 'one', '{json_path(keys)}')")
+        w.write(", 'one', ")
+        self.write_json_path_sql(w, keys)
+        w.write(")")
 
     def write_json_path_existence(
         self, w: StringIO, is_jsonb: bool, write_base: WriteFunc, keys: list[str]

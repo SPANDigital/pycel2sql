@@ -328,10 +328,11 @@ class SQLiteDialect(Dialect):
         # inner string's text to the outer call, which reads it as JSON, so a
         # JSON string whose text is an object would have fields (conformance
         # SPEC.md, "JSON lists").
-        path = json_path(keys)
         w.write("json_extract(")
         write_base()
-        w.write(f", '{path}')")
+        w.write(", ")
+        self.write_json_path_sql(w, keys)
+        w.write(")")
 
     def write_json_path_as_json(
         self, w: StringIO, write_base: WriteFunc, keys: list[str]
@@ -365,10 +366,11 @@ class SQLiteDialect(Dialect):
         self, w: StringIO, is_jsonb: bool, write_base: WriteFunc, keys: list[str]
     ) -> None:
         # json_type is 'null' for a JSON null and SQL NULL only for no value.
-        path = json_path(keys)
         w.write("json_type(")
         write_base()
-        w.write(f", '{path}') IS NOT NULL")
+        w.write(", ")
+        self.write_json_path_sql(w, keys)
+        w.write(") IS NOT NULL")
 
     def write_json_array_elements(
         self, w: StringIO, is_jsonb: bool, as_text: bool, write_expr: WriteFunc
@@ -394,7 +396,8 @@ class SQLiteDialect(Dialect):
         w.write("json_type(")
         write_base()
         if keys:
-            w.write(f", '{json_path(keys)}'")
+            w.write(", ")
+            self.write_json_path_sql(w, keys)
         w.write(") = 'object'")
 
     def write_json_null_test(
@@ -408,10 +411,11 @@ class SQLiteDialect(Dialect):
     ) -> None:
         # json_type of the read's one path, which is 'null' for a JSON null
         # and SQL NULL for a missing key: json_type(x, '$.a.b').
-        path = json_path(keys)
         w.write("json_type(")
         write_base()
-        w.write(f", '{path}') = 'null'")
+        w.write(", ")
+        self.write_json_path_sql(w, keys)
+        w.write(") = 'null'")
 
     def write_json_list_index_null_test(
         self,
@@ -434,8 +438,28 @@ class SQLiteDialect(Dialect):
         w.write("json_type(")
         write_base()
         if keys:
-            w.write(f", '{json_path(keys)}'")
+            w.write(", ")
+            self.write_json_path_sql(w, keys)
         w.write(")")
+
+    def json_number_type_test(self) -> str | None:
+        return "IN ('integer', 'real')"
+
+    def write_json_index_number(
+        self,
+        w: StringIO,
+        write_base: WriteFunc,
+        keys: list[str],
+        is_jsonb: bool,
+        write_text: WriteFunc,
+    ) -> None:
+        # json_extract gives a JSON number as a number.
+        write_text()
+
+    def write_json_read_null_test(
+        self, w: StringIO, is_jsonb: bool, *, missing_is_null: bool = False
+    ) -> None:
+        w.write("json_type(NULL) = 'null'")
 
     def write_json_key_test(
         self, w: StringIO, write_elem: WriteFunc, write_object: WriteFunc

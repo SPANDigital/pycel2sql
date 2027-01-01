@@ -7,7 +7,13 @@ from io import StringIO
 
 from pycel2sql import _reserved_words
 from pycel2sql._utils import convert_re2_to_re2_native, validate_sql_field_name
-from pycel2sql.dialect._base import Dialect, WriteFunc, json_list_step_index, json_path, check_json_path_key
+from pycel2sql.dialect._base import (
+    Dialect,
+    WriteFunc,
+    check_json_path_key,
+    json_list_step_index,
+    json_step_writer,
+)
 
 # The dialect's reserved words: conformance SPEC.md, appendix "Reserved
 # words" (generated into pycel2sql._reserved_words).
@@ -190,6 +196,13 @@ class DuckDBDialect(Dialect):
         if step is not None:
             w.write(f"->>{step}" if is_final else f"->{step}")
             return
+        write_index = json_step_writer(field_name)
+        if write_index is not None:
+            # ->(K): 1.4.5 and 1.5.6 do not parse a bare expression there.
+            w.write("->>(" if is_final else "->(")
+            write_index()
+            w.write(")")
+            return
         escaped = field_name.replace("'", "''")
         if is_final:
             w.write(f"->>'{escaped}'")
@@ -252,10 +265,11 @@ class DuckDBDialect(Dialect):
     def write_json_path_existence(
         self, w: StringIO, is_jsonb: bool, write_base: WriteFunc, keys: list[str]
     ) -> None:
-        path = json_path(keys)
         w.write("json_exists(")
         write_base()
-        w.write(f", '{path}')")
+        w.write(", ")
+        self.write_json_path_sql(w, keys)
+        w.write(")")
 
     def json_list_concat_makes_text_elements(self) -> bool:
         return True
@@ -306,6 +320,14 @@ class DuckDBDialect(Dialect):
         else:
             write_base()
         w.write(") = 'OBJECT'")
+
+    def json_number_type_test(self) -> str | None:
+        return "IN ('BIGINT', 'UBIGINT', 'DOUBLE')"
+
+    def write_json_read_null_test(
+        self, w: StringIO, is_jsonb: bool, *, missing_is_null: bool = False
+    ) -> None:
+        w.write("json_type(NULL) = 'NULL'")
 
     def write_json_null_test(
         self,

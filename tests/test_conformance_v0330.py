@@ -98,27 +98,30 @@ def test_spark_has_after_index() -> None:
 @pytest.mark.parametrize("dialect", [PG, MySQLDialect(), SparkDialect()], ids=["pg", "my", "spark"])
 @pytest.mark.parametrize("index", [2**31 + 1, 2**63 - 1, 9999999999])
 def test_index_bounds_checked_in_a_path(dialect: object, index: int) -> None:
-    # The list step of a path takes the bounds checks of member_index: past
-    # the int32 edge, and at the int64 edge, both forms raise.
-    for cel in (f'tree.rows[{index}] == "x"', f'tree.rows[{index}].a == "x"', f"has(tree.rows[{index}].a.b)"):
-        with pytest.raises(InvalidArgumentsError):
-            convert(cel, dialect=dialect, json_variables=DYN)  # type: ignore[arg-type]
+    # From v0.34.0 a literal index of 2^31 or more reads nothing: the read is
+    # NULL, and so is has() through it ("List indexes that read nothing").
+    for cel in (f'tree.rows[{index}] == "x"', f'tree.rows[{index}].a == "x"'):
+        assert convert(cel, dialect=dialect, json_variables=DYN) == "NULL = 'x'"  # type: ignore[arg-type]
+    assert convert(f"has(tree.rows[{index}].a.b)", dialect=dialect, json_variables=DYN) == "NULL"  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("cel", ['tree.rows[-1] == "x"', 'tree.rows[-1].a == "x"'])
-def test_negative_index_refused_in_a_path(cel: str) -> None:
-    with pytest.raises(InvalidArgumentsError):
-        convert(cel, dialect=PG, json_variables=DYN)
+def test_negative_index_reads_nothing_in_a_path(cel: str) -> None:
+    assert convert(cel, dialect=PG, json_variables=DYN) == "NULL = 'x'"
 
 
 def test_index_at_int32_edge() -> None:
-    # PostgreSQL's JSON index operators take int4: 2^31 - 1 converts, 2^31 is refused.
+    # PostgreSQL's JSON index operators take int4: 2^31 - 1 converts, 2^31
+    # reads nothing.
     assert convert('tree.rows[2147483647].a == "x"', dialect=PG, json_variables=DYN) == (
         "tree->'rows'->2147483647->>'a' = 'x'"
     )
     for cel in ('tree.rows[2147483648].a == "x"', 'tree.rows[2147483648] == "x"'):
-        with pytest.raises(InvalidArgumentsError):
-            convert(cel, dialect=PG, json_variables=DYN)
+        assert convert(cel, dialect=PG, json_variables=DYN) == "NULL = 'x'"
+    # Where no form says what NULL read gives, the index is refused, as
+    # before v0.34.0.
+    with pytest.raises(InvalidArgumentsError):
+        convert('"x" in tree.rows[-1]', dialect=PG, json_variables=DYN)
 
 
 def test_mysql_guards_every_indexed_list() -> None:

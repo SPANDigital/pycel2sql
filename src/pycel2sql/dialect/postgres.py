@@ -17,7 +17,9 @@ from pycel2sql.dialect._base import (
     check_json_path_key,
     Dialect,
     WriteFunc,
+    is_json_list_step,
     json_list_step_index,
+    json_step_writer,
     json_path_has_list_step,
 )
 
@@ -230,11 +232,31 @@ class PostgresDialect(Dialect):
         if step is not None:
             w.write(f"->>{step}" if is_final else f"->{step}")
             return
+        write_index = json_step_writer(field_name)
+        if write_index is not None:
+            # ->(K), K an int4: jsonb -> bigint does not exist (16 and 17).
+            w.write("->>(" if is_final else "->(")
+            write_index()
+            w.write(")")
+            return
         escaped = field_name.replace("'", "''")
         if is_final:
             w.write(f"->>'{escaped}'")
         else:
             w.write(f"->'{escaped}'")
+
+    def json_number_type_test(self) -> str | None:
+        return "= 'number'"
+
+    def write_int_list_index_value(self, w: StringIO, write_index: WriteFunc) -> None:
+        w.write("CAST(")
+        write_index()
+        w.write(" AS INTEGER)")
+
+    def write_json_read_null_test(
+        self, w: StringIO, is_jsonb: bool, *, missing_is_null: bool = False
+    ) -> None:
+        w.write("jsonb_typeof(NULL) = 'null'" if is_jsonb else "json_typeof(NULL) = 'null'")
 
     @staticmethod
     def _read_lists(keys: list[str]) -> list[list[str]]:
@@ -247,8 +269,7 @@ class PostgresDialect(Dialect):
         return [
             keys[:i]
             for i, key in enumerate(keys)
-            if json_list_step_index(key) is not None
-            and (i == last or json_list_step_index(keys[i + 1]) is not None)
+            if is_json_list_step(key) and (i == last or is_json_list_step(keys[i + 1]))
         ]
 
     def _write_array_guarded(
@@ -344,7 +365,8 @@ class PostgresDialect(Dialect):
         write_base()
         for key in keys:
             check_json_path_key(key)
-            # A list index is named as text, which indexes an array.
+            # A list index is named as text, which indexes an array. (A path
+            # with a list step took the branch above.)
             step = json_list_step_index(key)
             escaped = str(step) if step is not None else key.replace("'", "''")
             w.write(f", '{escaped}'")

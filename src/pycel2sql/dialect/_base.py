@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import enum
-import re
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from io import StringIO
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from pycel2sql import _reserved_words
-from pycel2sql._errors import UnsupportedDialectFeatureError
+from pycel2sql._errors import InvalidArgumentsError, UnsupportedDialectFeatureError
 from pycel2sql._utils import validate_json_key_format, validate_sql_field_name
 
 if TYPE_CHECKING:
@@ -34,36 +33,125 @@ class DialectName(enum.StrEnum):
 WriteFunc = Callable[[], None]
 
 
-_LIST_STEP_RE = re.compile(r"\[(0|[1-9][0-9]*)\]")
+class JsonListStep(str):
+    """A list index as a step of a JSON key path. A step is told from a key
+    by its type, never by its text: a key is a plain ``str``, checked as a
+    plain name wherever it reaches SQL, so a key shaped like a step
+    (``"[0]"``) is refused as a key and never read as an index (conformance
+    SPEC.md, "Keys that are not plain names", "A chain after a list index").
+
+    ``list_index`` is the index of a literal step. ``write_index`` writes the SQL
+    of a computed one, ``K``, an int that is NULL wherever CEL fails on the
+    index ("Computed list indexes", "An index into a JSON list"). A step with
+    neither reads nothing (a literal index that is negative, a fraction, or
+    2^31 or more, "List indexes that read nothing"): the converter writes
+    such a read as NULL, and no dialect writes a path through it."""
+
+    list_index: int | None
+    write_index: WriteFunc | None
+
+    def __new__(
+        cls, text: str, index: int | None = None, write_index: WriteFunc | None = None
+    ) -> JsonListStep:
+        step = super().__new__(cls, text)
+        step.list_index = index
+        step.write_index = write_index
+        return step
 
 
-def json_list_step(index: int) -> str:
-    """A list index as a step of a JSON key path, ``[0]``: the keys of a path
-    are plain names (conformance SPEC.md, "Keys that are not plain names"),
-    so a step in brackets is never a key ("A chain after a list index")."""
-    return f"[{index}]"
+def json_list_step(index: int) -> JsonListStep:
+    """A literal list index as a step of a JSON key path, ``[0]``."""
+    if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index <= 2**31 - 1:
+        raise ValueError(f"list index {index!r} is not an int from 0 to 2^31 - 1")
+    return JsonListStep(f"[{index}]", index)
+
+
+def json_computed_step(write_index: WriteFunc) -> JsonListStep:
+    """A computed list index as a step of a JSON key path: ``write_index``
+    writes ``K``."""
+    return JsonListStep("[?]", None, write_index)
+
+
+def json_empty_step() -> JsonListStep:
+    """A list index that reads nothing (``JsonListStep``)."""
+    return JsonListStep("[-]")
+
+
+def is_json_list_step(key: str) -> bool:
+    """Whether ``key`` is a list step of any kind (``JsonListStep``)."""
+    return isinstance(key, JsonListStep)
 
 
 def json_list_step_index(key: str) -> int | None:
-    """The index of a list step made by ``json_list_step``, or None for a
-    key."""
-    match = _LIST_STEP_RE.fullmatch(key)
-    return int(match.group(1)) if match else None
+    """The index of a literal list step made by ``json_list_step``, or None
+    for a key or a computed step. Told by type, never by text."""
+    return key.list_index if isinstance(key, JsonListStep) else None
+
+
+def json_step_writer(key: str) -> WriteFunc | None:
+    """The writer of ``K`` of a computed list step, or None."""
+    return key.write_index if isinstance(key, JsonListStep) else None
+
+
+def json_path_reads_nothing(keys: Sequence[str]) -> bool:
+    """Whether a path goes through a list index that reads nothing."""
+    return any(
+        isinstance(key, JsonListStep) and key.list_index is None and key.write_index is None
+        for key in keys
+    )
+
+
+def json_path_has_computed_step(keys: Sequence[str]) -> bool:
+    """Whether a path holds a computed list index."""
+    return any(json_step_writer(key) is not None for key in keys)
 
 
 def check_json_path_key(key: str) -> None:
     """Refuse, with ``InvalidFieldNameError``, a step of a JSON path that is
-    neither a list step (``json_list_step``) nor a plain name: the dialects
+    neither a list step (``JsonListStep``) nor a plain name: the dialects
     write a key inside a SQL string or path, and accept nothing else there,
     whoever calls them (conformance SPEC.md, "Keys that are not plain
-    names")."""
-    if json_list_step_index(key) is None:
-        validate_json_key_format(key)
+    names"). A step that reads nothing is refused too: no path goes through
+    it."""
+    if isinstance(key, JsonListStep):
+        if key.list_index is None and key.write_index is None:
+            # The converter writes a read through it as NULL where the
+            # suite says so; elsewhere the index is refused, as before
+            # v0.34.0.
+            raise InvalidArgumentsError(
+                "list index out of range",
+                "a list index that is negative, a fraction, or 2^31 or more reads nothing",
+            )
+        return
+    validate_json_key_format(key)
 
 
 def json_path_has_list_step(keys: Sequence[str]) -> bool:
     """Whether a JSON key path holds a list index."""
-    return any(json_list_step_index(key) is not None for key in keys)
+    return any(is_json_list_step(key) for key in keys)
+
+
+def _path_segments(
+    keys: Sequence[str], escape: Callable[[str], str] | None
+) -> list[str | WriteFunc]:
+    """The JSON path of ``keys`` as text segments and, between them, the
+    writers of computed indexes: ``['$.rows[', K, '].a.b']``."""
+    esc = escape or (lambda key: key.replace("'", "''"))
+    segments: list[str | WriteFunc] = []
+    text = "$"
+    for key in keys:
+        check_json_path_key(key)
+        if isinstance(key, JsonListStep):
+            if key.write_index is not None:
+                segments.append(text + "[")
+                segments.append(key.write_index)
+                text = "]"
+            else:
+                text += f"[{key.list_index}]"
+            continue
+        text += "." + esc(key)
+    segments.append(text)
+    return segments
 
 
 def json_path(keys: Sequence[str], escape: Callable[[str], str] | None = None) -> str:
@@ -72,16 +160,16 @@ def json_path(keys: Sequence[str], escape: Callable[[str], str] | None = None) -
     that is neither a list step nor a plain name raises
     ``InvalidFieldNameError``: nothing but a plain name or ``[n]`` reaches
     the SQL string, whoever calls (conformance SPEC.md, "Keys that are not
-    plain names")."""
-    esc = escape or (lambda key: key.replace("'", "''"))
-    parts = []
-    for key in keys:
-        if json_list_step_index(key) is not None:
-            parts.append(key)
-            continue
-        validate_json_key_format(key)
-        parts.append("." + esc(key))
-    return "$" + "".join(parts)
+    plain names"). A computed index has no literal path: ``ValueError``
+    (``Dialect.write_json_path_sql`` writes one)."""
+    segments = _path_segments(keys, escape)
+    if len(segments) != 1:
+        raise ValueError("a JSON path with a computed list index is no literal")
+    text = segments[0]
+    assert isinstance(text, str)
+    return text
+
+
 """Callback that writes a sub-expression to the shared StringIO buffer."""
 
 
@@ -651,6 +739,123 @@ class Dialect(ABC):
     def write_json_field_access(
         self, w: StringIO, write_base: WriteFunc, field_name: str, is_final: bool
     ) -> None: ...
+
+    def check_json_list_index(self) -> None:
+        """Refuse a list index into a JSON value where the dialect has none,
+        a read that reads nothing included (OpenSearch). Default: accept."""
+
+    def write_json_path_sql(
+        self, w: StringIO, keys: Sequence[str], escape: Callable[[str], str] | None = None
+    ) -> None:
+        """The JSON path of ``keys`` as a SQL string, ``'$.rows[0].a'``; with
+        a computed index, the string joined from its parts and ``K``
+        (``write_json_path_concat``): ``'$.rows[' || (K) || '].a'``."""
+        segments = _path_segments(keys, escape)
+        if len(segments) == 1:
+            w.write(f"'{segments[0]}'")
+            return
+        self.write_json_path_concat(w, segments)
+
+    def write_json_path_concat(self, w: StringIO, segments: list[str | WriteFunc]) -> None:
+        """A JSON path joined from text and the SQL of computed indexes.
+        Default: ``'$.rows[' || (K) || '].a'`` (SQLite, DuckDB), each index
+        in parentheses, as ``||`` binds more tightly than every other binary
+        operator on SQLite (conformance SPEC.md, "Computed list indexes")."""
+        for n, segment in enumerate(segments):
+            if n:
+                w.write(" || ")
+            if isinstance(segment, str):
+                w.write(f"'{segment}'")
+            else:
+                w.write("(")
+                segment()
+                w.write(")")
+
+    def list_index_int_type(self) -> str:
+        """The SQL type a computed index into a JSON list is cast to
+        (conformance SPEC.md, "An index into a JSON list"). Default:
+        ``INTEGER``."""
+        return "INTEGER"
+
+    def json_number_type_test(self) -> str | None:
+        """What follows the JSON type of a value (``write_json_type``) to
+        test that it is a number: PostgreSQL ``= 'number'``. None where there
+        is no test, the number read being NULL for anything else (Spark).
+        Default: None."""
+        return None
+
+    def write_json_index_number(
+        self,
+        w: StringIO,
+        write_base: WriteFunc,
+        keys: list[str],
+        is_jsonb: bool,
+        write_text: WriteFunc,
+    ) -> None:
+        """``v`` of an index read from JSON, the JSON number at ``keys`` as a
+        number, given ``write_text``, its read as text. Default:
+        ``write_json_number``."""
+        self.write_json_number(w, write_text)
+
+    def write_int_list_index(self, w: StringIO, write_index: WriteFunc) -> None:
+        """``K`` of an index whose CEL type is int: ``CASE WHEN i BETWEEN 0
+        AND 2147483647 THEN i END``, NULL where CEL fails on it (conformance
+        SPEC.md, "An index into a JSON list")."""
+        w.write("CASE WHEN ")
+        write_index()
+        w.write(" BETWEEN 0 AND 2147483647 THEN ")
+        self.write_int_list_index_value(w, write_index)
+        w.write(" END")
+
+    def write_int_list_index_value(self, w: StringIO, write_index: WriteFunc) -> None:
+        """The ``THEN`` of ``write_int_list_index``. Default: the index."""
+        write_index()
+
+    def write_json_number_list_index(
+        self,
+        w: StringIO,
+        write_base: WriteFunc,
+        keys: list[str],
+        is_jsonb: bool,
+        write_text: WriteFunc,
+    ) -> None:
+        """``K`` of an index read from JSON, the value at ``keys`` of
+        ``write_base`` (``write_text``: its read as text): ``CASE WHEN <JSON
+        number> THEN CASE WHEN v BETWEEN 0 AND 2147483647 AND v = FLOOR(v)
+        THEN CAST(v AS <int>) END END``, NULL for a negative index, a
+        fraction, a string or null, as CEL fails there (conformance SPEC.md,
+        "An index into a JSON list")."""
+
+        def write_v() -> None:
+            self.write_json_index_number(w, write_base, keys, is_jsonb, write_text)
+
+        test = self.json_number_type_test()
+        if test is not None:
+            w.write("CASE WHEN ")
+            self.write_json_type(w, write_base, keys, is_jsonb)
+            w.write(f" {test} THEN ")
+        w.write("CASE WHEN ")
+        write_v()
+        w.write(" BETWEEN 0 AND 2147483647 AND ")
+        write_v()
+        w.write(" = FLOOR(")
+        write_v()
+        w.write(") THEN CAST(")
+        write_v()
+        w.write(f" AS {self.list_index_int_type()}) END")
+        if test is not None:
+            w.write(" END")
+
+    def write_json_read_null_test(
+        self, w: StringIO, is_jsonb: bool, *, missing_is_null: bool = False
+    ) -> None:
+        """The null test of a read that reads nothing, NULL: PostgreSQL
+        ``jsonb_typeof(NULL) = 'null'`` (conformance SPEC.md, "List indexes
+        that read nothing"). Default: raise, as ``write_json_null_test``."""
+        raise UnsupportedDialectFeatureError(
+            "comparing a JSON value that may be null is not supported by this dialect",
+            f"{type(self).__name__} has no JSON null test",
+        )
 
     def write_json_path(
         self, w: StringIO, write_base: WriteFunc, keys: list[str]

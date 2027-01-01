@@ -45,7 +45,15 @@ from pycel2sql._utils import (
     quote_java_regex,
     validate_no_null_bytes,
 )
-from pycel2sql.dialect._base import Dialect, WriteFunc, json_list_step
+from pycel2sql.dialect._base import (
+    Dialect,
+    JsonListStep,
+    WriteFunc,
+    json_computed_step,
+    json_empty_step,
+    json_list_step,
+    json_path_reads_nothing,
+)
 from pycel2sql.schema import FieldSchema, Schema, field_is_json
 
 # Annotation-only aliases for Lark parse-tree nodes. Safe at runtime because
@@ -305,6 +313,60 @@ def _checked_list_index(token: Token) -> int:
             f"array index {idx} is too large",
         )
     return idx
+
+
+def _numeric_index_literal(tree: Branch) -> int | float | None:
+    """The value of a literal list index that is a number: an int, a uint or
+    a double literal, or the negation of one (``-1``). None for anything
+    else."""
+    node: Branch = tree
+    negate = False
+    while isinstance(node, Tree):
+        if node.data == "unary" and len(node.children) == 2:
+            head = node.children[0]
+            if not (isinstance(head, Tree) and head.data == "unary_neg"):
+                return None
+            negate = not negate
+            node = node.children[1]
+            continue
+        if node.data == "literal":
+            break
+        if len(node.children) != 1:
+            return None
+        node = node.children[0]
+    token = _get_literal_token(node) if isinstance(node, Tree) else None
+    if token is None:
+        return None
+    text = str(token)
+    value: int | float
+    if _is_int_token(token):
+        value = int(text, 0) if text.lower().startswith(("0x", "-0x")) else int(text)
+    elif _is_uint_token(token):
+        body = text[:-1]
+        value = int(body, 0) if body.lower().startswith("0x") else int(body)
+    elif _is_float_token(token):
+        try:
+            value = float(text)
+        except ValueError:
+            return None
+    else:
+        return None
+    return -value if negate else value
+
+
+def _literal_list_step(value: int | float) -> JsonListStep:
+    """The step of a literal list index: the index of the number where it is
+    a whole number from 0 to 2^31 - 1 (``[1u]`` and ``[1.0]`` are ``[1]``),
+    else a step that reads nothing, as CEL fails on the index (conformance
+    SPEC.md, "List indexes that read nothing"). The bound is PostgreSQL's
+    int4. No narrowing: the test is on the number as it is."""
+    if isinstance(value, float):
+        if not (value == value and value.is_integer() and 0 <= value <= 2**31 - 1):
+            return json_empty_step()
+        return json_list_step(int(value))
+    if 0 <= value <= 2**31 - 1:
+        return json_list_step(value)
+    return json_empty_step()
 
 
 def _children(node: Branch | None) -> list[Branch]:
@@ -759,7 +821,8 @@ def _fold_json_key_indexes(
     is_table: Callable[[str], bool],
     is_json_column: Callable[[str, str], bool],
     validate_key: Callable[[str], None],
-) -> set[int]:
+    computed_index_kind: Callable[[Branch, bool], str | None] | None = None,
+) -> tuple[set[int], dict[int, str]]:
     """Rewrite, in ``tree`` itself, each index by a string literal on a JSON
     value (``tree["a"]``, ``tree.a["b"]``, ``product.metadata["specs"]``) as
     the field of that name (``tree.a``): the two are the same step, so a key
@@ -785,8 +848,14 @@ def _fold_json_key_indexes(
     body is queued so that it is reached first going down, and so last going
     up). Iterative.
 
+    An index that is a number literal of any kind (``[0]``, ``[1u]``,
+    ``[1.0]``, ``[-1]``) is a list step too, and so is a computed index that
+    ``computed_index_kind`` names (``"int"`` or ``"json"``), given the index
+    and whether it is a JSON value itself (conformance SPEC.md, "Computed
+    list indexes", "An index into a JSON list").
+
     Returns the ids of the list-index nodes whose operand is a JSON value
-    (``Converter._json_list_steps``)."""
+    (``Converter._json_list_steps``), and the kind of each computed one."""
     # The iteration variables in scope, each with the node of its range.
     Scope = dict[str, Tree[Token] | None]
     order: list[tuple[Tree[Token], Scope]] = []
@@ -816,6 +885,7 @@ def _fold_json_key_indexes(
     # A node's class: _JSON_VALUE, a table's name, or absent for neither.
     classes: dict[int, str] = {}
     list_steps: set[int] = set()
+    computed: dict[int, str] = {}
     for node, scope in reversed(order):
         data = node.data
         children = node.children
@@ -854,14 +924,29 @@ def _fold_json_key_indexes(
                     node.data = "member_dot"
                     node.children = [children[0], Token("IDENT", raw_key)]
                     cls = _JSON_VALUE
-                elif key is not None and _is_int_token(key):
+                elif _numeric_index_literal(children[1]) is not None:
                     # A list index into a JSON value: a step of the path
-                    # when more steps follow (_collect_json_chain).
+                    # (_collect_json_chain).
                     list_steps.add(id(node))
                     cls = _JSON_VALUE
+                elif key is None and computed_index_kind is not None:
+                    index: Branch = children[1]
+                    while (
+                        isinstance(index, Tree)
+                        and len(index.children) == 1
+                        and isinstance(index.children[0], Tree)
+                    ):
+                        index = index.children[0]
+                    kind = computed_index_kind(
+                        children[1], classes.get(id(index)) == _JSON_VALUE
+                    )
+                    if kind is not None:
+                        list_steps.add(id(node))
+                        computed[id(node)] = kind
+                        cls = _JSON_VALUE
         if cls is not None:
             classes[id(node)] = cls
-    return list_steps
+    return list_steps, computed
 
 
 def dismantle(tree: Branch) -> None:
@@ -947,6 +1032,9 @@ class Converter(Interpreter[Token, None]):
         # step of the JSON path where more steps follow ("A chain after a
         # list index").
         self._json_list_steps: set[int] = set()
+        # The computed ones among them, each "int" (an index whose CEL type
+        # is int) or "json" (an index read from JSON).
+        self._computed_list_steps: dict[int, str] = {}
         # Iteration variables bound to the elements of a repeated field whose
         # FieldSchema.schema describes one element (an OpenSearch nested
         # field), and those fields.
@@ -1094,13 +1182,16 @@ class Converter(Interpreter[Token, None]):
             self._dialect.generated_name_max_length(),
             self._dialect.validate_iteration_variable_name,
         )
-        self._json_list_steps = _fold_json_key_indexes(
+        self._json_list_steps, self._computed_list_steps = _fold_json_key_indexes(
             tree,
             self._json_variables.__contains__,
             self._schemas.__contains__,
             self._is_field_json,
             self._dialect.validate_json_key,
+            self._computed_index_kind,
         )
+        # Answers given during the fold saw no list steps yet.
+        self._int_memo.clear()
         self._accumulator_like_names = None
         self._free_names = None
         with recursion_room(tree_depth):
@@ -1865,6 +1956,15 @@ class Converter(Interpreter[Token, None]):
                 )
         else:
             write_base, keys, is_jsonb = self._json_value_path(value)
+            if json_path_reads_nothing(keys):
+                # A read through an index that reads nothing is NULL, and so
+                # is its JSON (conformance SPEC.md, "List indexes that read
+                # nothing").
+                self._dialect.check_json_list_index()
+                self._dialect.write_json_read_null_test(
+                    self._w, is_jsonb, missing_is_null=missing_is_null
+                )
+                return
             self._dialect.write_json_null_test(
                 self._w, write_base, keys, is_jsonb, missing_is_null=missing_is_null
             )
@@ -1998,12 +2098,20 @@ class Converter(Interpreter[Token, None]):
         node = self._unwrap_precedence(tree)
         if not (isinstance(node, Tree) and node.data == "member_index"):
             return False
-        index = _get_literal_token(node.children[1])
         return (
-            index is not None
-            and _is_int_token(index)
+            self._is_list_step_node(node)
             and self._json_list_column(node.children[0]) is not None
         )
+
+    def _is_list_step_node(self, node: TreeT) -> bool:
+        """Whether the ``member_index`` node ``node`` indexes a list held in
+        JSON: a list step of a JSON path (``_json_list_steps``), or an int
+        literal index, of a repeated JSON column named without its table
+        too."""
+        if id(node) in self._json_list_steps:
+            return True
+        index = _get_literal_token(node.children[1])
+        return index is not None and _is_int_token(index)
 
     def _json_access_steps(self, tree: Branch) -> int:
         """The number of JSON keys ``tree`` accesses as text, or 0 if it is not
@@ -3727,28 +3835,16 @@ class Converter(Interpreter[Token, None]):
             self._w.write(f".{raw_key}")
             return
 
+        if self._is_json_index_chain(tree) and (
+            (index_literal is not None and _is_int_token(index_literal))
+            or id(tree) in self._computed_list_steps
+            or _numeric_index_literal(index_expr) is not None
+        ):
+            self._write_json_index_chain(tree)
+            return
+
         # Array index access
         if index_literal and _is_int_token(index_literal):
-            if self._is_json_index_chain(tree):
-                # An index into a list held in JSON is a step of the path,
-                # the last one here, read as text (SPEC.md, "JSON lists";
-                # "JSON key chains", "An index reads only a list").
-                root_node, parts = self._collect_json_chain(tree)
-                root_is_column = self._is_json_variable_root(self._get_root_ident(root_node))
-
-                def write_chain_element() -> None:
-                    self._emit_json_path(root_node, parts, root_is_column=root_is_column)
-
-                element_type = self._json_list_element_type(tree)
-                if element_type == "uint":
-                    self._dialect.write_json_uint(self._w, write_chain_element)
-                elif element_type == "int" and self._json_int_cast:
-                    self._dialect.write_json_int(self._w, write_chain_element, element_type)
-                elif element_type in ("int", "double"):
-                    self._dialect.write_json_number(self._w, write_chain_element)
-                else:
-                    write_chain_element()
-                return
             idx = _checked_list_index(index_literal)
             if self._json_list_column(obj) is not None:
                 # A list that is the JSON column itself, a dyn variable or a
@@ -3811,6 +3907,29 @@ class Converter(Interpreter[Token, None]):
             lambda: self._visit_subscript_operand(obj),
             lambda: self._visit_child(index_expr),
         )
+
+    def _write_json_index_chain(self, tree: TreeT) -> None:
+        """An index into a list held in JSON, a step of the path, the last
+        one here, read as text (SPEC.md, "JSON lists"; "JSON key chains",
+        "An index reads only a list"; "Computed list indexes")."""
+        root_node, parts = self._collect_json_chain(tree)
+        root_is_column = self._is_json_variable_root(self._get_root_ident(root_node))
+
+        def write_chain_element() -> None:
+            self._emit_json_path(root_node, parts, root_is_column=root_is_column)
+
+        if json_path_reads_nothing(parts):
+            write_chain_element()
+            return
+        element_type = self._json_list_element_type(tree)
+        if element_type == "uint":
+            self._dialect.write_json_uint(self._w, write_chain_element)
+        elif element_type == "int" and self._json_int_cast:
+            self._dialect.write_json_int(self._w, write_chain_element, element_type)
+        elif element_type in ("int", "double"):
+            self._dialect.write_json_number(self._w, write_chain_element)
+        else:
+            write_chain_element()
 
     def _visit_subscript_operand(self, obj: Branch) -> None:
         """Write the list being subscripted, parenthesized where the dialect
@@ -5105,6 +5224,13 @@ class Converter(Interpreter[Token, None]):
             # is JSON null is present, so the path itself is tested.
             root_node, parts = self._collect_json_chain(member_dot)
             root_name = self._get_root_ident(root_node)
+            if json_path_reads_nothing(parts):
+                # has() through an index that reads nothing fails in CEL:
+                # NULL (conformance SPEC.md, "List indexes that read
+                # nothing").
+                self._dialect.check_json_list_index()
+                self._w.write("NULL")
+                return
             if self._is_json_variable_root(root_name) and len(parts) >= 2:
                 is_jsonb = self._json_root_is_jsonb(root_name)
 
@@ -7347,14 +7473,9 @@ class Converter(Interpreter[Token, None]):
         node = self._unwrap_precedence(tree)
         if not (isinstance(node, Tree) and node.data == "member_index"):
             return False
-        index = _get_literal_token(node.children[1])
-        return (
-            index is not None
-            and _is_int_token(index)
-            and (
-                self._json_access_steps(node.children[0]) > 0
-                or self._is_json_index_chain(node.children[0])
-            )
+        return id(node) in self._json_list_steps and (
+            self._json_access_steps(node.children[0]) > 0
+            or self._is_json_index_chain(node.children[0])
         )
 
     def _is_json_index_chain(self, tree: Branch) -> bool:
@@ -7486,15 +7607,26 @@ class Converter(Interpreter[Token, None]):
             return write_variable, self._json_root_is_jsonb(str(node.children[0]))
         if not isinstance(node, Tree) or node.data not in ("member_dot", "member_index"):
             return None
+        # An element read at a list index, whose type is dyn unless a JSON
+        # variable's declared type says (key_chains/index_size).
+        element = False
         if node.data == "member_index":
             key = _get_literal_token(node.children[1])
             if key is None or not _is_string_token(key):
-                return None
+                if not self._is_json_index_chain(node):
+                    return None
+                element_type = self._json_list_element_type(node)
+                if require_list and element_type is not None and not element_type.startswith("list"):
+                    return None
+                element = True
         root_node, parts = self._collect_json_chain(node)
         root = self._get_root_ident(root_node)
         if not root or not parts:
             return None
-        if self._is_json_variable_root(root):
+        if element:
+            root_is_column = self._is_json_variable_root(root)
+            is_jsonb = self._json_chain_is_jsonb(root_node, parts)
+        elif self._is_json_variable_root(root):
             # Below an element of a JSON list of objects every key is dyn
             # ("Chains on loop elements").
             value_type = (
@@ -7551,8 +7683,7 @@ class Converter(Interpreter[Token, None]):
         node = self._unwrap_precedence(tree)
         if not (isinstance(node, Tree) and node.data == "member_index"):
             return False
-        index = _get_literal_token(node.children[1])
-        if index is None or not _is_int_token(index):
+        if not self._is_list_step_node(node):
             return False
         column = self._json_list_column(node.children[0])
         if column is not None:
@@ -7694,11 +7825,12 @@ class Converter(Interpreter[Token, None]):
                 parts.append(str(node.children[1]))
             elif node.data == "member_index":
                 key = _get_literal_token(node.children[1])
-                if key is not None and id(node) in self._json_list_steps:
+                if id(node) in self._json_list_steps:
                     # A list index into a JSON value is a step of the one
                     # path, with keys after it ("A chain after a list index")
-                    # or as the last step ("An index reads only a list").
-                    parts.append(json_list_step(_checked_list_index(key)))
+                    # or as the last step ("An index reads only a list"),
+                    # literal or computed ("Computed list indexes").
+                    parts.append(self._json_list_step_of(node))
                     node = node.children[0]
                     inner = _paren_chain_operand(node)
                     if inner is not None:
@@ -7728,6 +7860,89 @@ class Converter(Interpreter[Token, None]):
         parts.reverse()
         return node, parts
 
+    def _computed_index_kind(self, index: Branch, index_is_json: bool) -> str | None:
+        """The kind of a computed index into a JSON value, for
+        ``_fold_json_key_indexes``: ``"int"`` for an index whose CEL type is
+        int, ``"json"`` for one read from JSON whose type is ``dyn`` or a
+        number, None for anything else (a string is a key of a map)."""
+        if self._is_int_expression(index):
+            return "int"
+        if not index_is_json:
+            return None
+        node = self._unwrap_precedence(index)
+        if not isinstance(node, Tree) or node.data not in ("member_dot", "member_index"):
+            return None
+        root_node, parts = self._collect_json_chain(node)
+        root = self._get_root_ident(root_node)
+        if (
+            root is not None
+            and parts
+            and self._is_json_variable_root(root)
+            and not self._is_comprehension_var(root)
+        ):
+            value_type = self._json_value_type(root, parts)
+            if value_type not in (None, "dyn", "double", "int", "uint"):
+                return None
+        return "json"
+
+    def _json_list_step_of(self, node: TreeT) -> JsonListStep:
+        """The step of the list index ``node`` of ``_json_list_steps``: a
+        literal index, one that reads nothing, or a computed one whose ``K``
+        is written where the dialect places it (conformance SPEC.md, "An
+        index into a JSON list")."""
+        index = node.children[1]
+        kind = self._computed_list_steps.get(id(node))
+        if kind is None:
+            value = _numeric_index_literal(index)
+            assert value is not None
+            return _literal_list_step(value)
+
+        def write_index() -> None:
+            self._depth += 1
+            try:
+                self._check_limits()
+                self._visit_child(index)
+            finally:
+                self._depth -= 1
+
+        if kind == "int":
+            return json_computed_step(
+                lambda: self._dialect.write_int_list_index(self._w, write_index)
+            )
+        return json_computed_step(lambda: self._write_json_number_index(index))
+
+    def _write_json_number_index(self, index: Branch) -> None:
+        """``K`` of an index read from JSON (``Dialect.
+        write_json_number_list_index``)."""
+        self._depth += 1
+        try:
+            self._check_limits()
+            node = self._unwrap_precedence(index)
+            assert isinstance(node, Tree)
+            root_node, parts = self._collect_json_chain(node)
+            root_is_column = self._is_json_variable_root(self._get_root_ident(root_node))
+            write_base, keys = self._json_path_base(
+                root_node, parts, root_is_column=root_is_column
+            )
+            if not keys or json_path_reads_nothing(keys):
+                # A JSON column itself, or a read through an index that
+                # reads nothing: no number.
+                self._w.write("NULL")
+                return
+
+            def write_text() -> None:
+                self._emit_json_path(root_node, parts, root_is_column=root_is_column)
+
+            self._dialect.write_json_number_list_index(
+                self._w,
+                write_base,
+                keys,
+                self._json_chain_is_jsonb(root_node, parts),
+                write_text,
+            )
+        finally:
+            self._depth -= 1
+
     def _emit_json_path(
         self,
         root_node: TreeT | Token,
@@ -7755,6 +7970,12 @@ class Converter(Interpreter[Token, None]):
         if not key_parts:
             # Simple table.json_col field access — emit as plain ident.
             write_base()
+            return
+        if json_path_reads_nothing(key_parts):
+            # Through an index that reads nothing (conformance SPEC.md,
+            # "List indexes that read nothing").
+            self._dialect.check_json_list_index()
+            self._w.write("NULL")
             return
 
         self._dialect.write_json_value(
