@@ -377,11 +377,18 @@ class DuckDBDialect(Dialect):
     def write_json_key_test(
         self, w: StringIO, write_elem: WriteFunc, write_object: WriteFunc
     ) -> None:
+        # COALESCE for a value naming a bare column, FALSE for NULL, as the
+        # forms of the list branch are.
+        coalesce = value_names_columns(write_elem)
+        if coalesce:
+            w.write("COALESCE(")
         w.write("list_contains(json_keys(")
         write_object()
         w.write("), ")
         write_elem()
         w.write(")")
+        if coalesce:
+            w.write(", FALSE)")
 
     def write_json_array_membership(
         self, w: StringIO, json_func: str, write_elem: WriteFunc, write_array: WriteFunc
@@ -392,10 +399,12 @@ class DuckDBDialect(Dialect):
         if value_names_columns(write_elem):
             # A value naming a bare column (value, key) is written outside
             # the subquery, where json_each's columns would take the name.
+            # COALESCE: FALSE for a NULL value, as the EXISTS form is.
+            w.write("COALESCE(")
             write_elem()
             w.write(" IN (SELECT json_extract_string(value, '$') FROM json_each(")
             write_array()
-            w.write(") WHERE json_extract_string(value, '$') IS NOT NULL)")
+            w.write(") WHERE json_extract_string(value, '$') IS NOT NULL), FALSE)")
             return
         w.write("EXISTS (SELECT 1 FROM json_each(")
         write_array()
@@ -412,10 +421,12 @@ class DuckDBDialect(Dialect):
         if value_names_columns(write_elem):
             # A value naming a bare column (value, key) is written outside
             # the subquery, where json_each's columns would take the name.
+            # COALESCE: FALSE for a NULL value, as the EXISTS form is.
+            w.write("COALESCE(")
             write_elem()
             w.write(" IN (SELECT json_extract_string(value, '$') FROM json_each(")
             write_array()
-            w.write(") WHERE json_extract_string(value, '$') IS NOT NULL)")
+            w.write(") WHERE json_extract_string(value, '$') IS NOT NULL), FALSE)")
             return
         w.write("EXISTS (SELECT 1 FROM json_each(")
         write_array()

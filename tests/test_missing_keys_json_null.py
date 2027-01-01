@@ -114,10 +114,13 @@ class TestJsonNullNestedPath:
 
     def test_in_a_json_list_below_not(self):
         assert _convert("!(p.meta.brand in p.meta.labels)", PG) == (
+            # A key of a JSON column is dyn: a CASE on its type (v0.34.0),
+            # NULL for a missing value.
             "NOT (CASE WHEN jsonb_typeof(p.meta->'brand') = 'null' THEN FALSE ELSE CASE WHEN"
-            " p.meta->>'brand' IS NOT NULL AND p.meta->'labels' IS NOT NULL THEN"
-            " COALESCE(p.meta->>'brand' = ANY(ARRAY(SELECT"
-            " jsonb_array_elements_text(p.meta->'labels'))), FALSE) END END)"
+            " p.meta->>'brand' IS NOT NULL THEN CASE jsonb_typeof(p.meta->'labels') WHEN"
+            " 'array' THEN COALESCE(p.meta->>'brand' = ANY(ARRAY(SELECT"
+            " jsonb_array_elements_text(p.meta->'labels'))), FALSE) WHEN 'object' THEN"
+            " p.meta->'labels'->(p.meta->>'brand') IS NOT NULL END END END)"
         )
 
     def test_in_an_empty_list_below_not(self):

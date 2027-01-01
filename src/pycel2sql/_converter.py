@@ -2299,11 +2299,11 @@ class Converter(Interpreter[Token, None]):
         dialect's form is NULL for a NULL list or value already
         (``Dialect.json_array_membership_is_null_safe``).
         """
-        if not self._is_json_value(lhs):
-            target = self._dyn_json_membership_target(rhs)
-            if target is not None:
-                self._write_dyn_json_membership(lhs, rhs, target, top=top)
-                return True
+        # The CASE follows the type of the list, whatever the value is.
+        target = self._dyn_json_membership_target(rhs)
+        if target is not None:
+            self._write_dyn_json_membership(lhs, rhs, target, top=top)
+            return True
         dyn_variable = self._is_dyn_json_variable(rhs)
         member = self._unwrap_to_member_dot(rhs)
         if member is None and not dyn_variable:
@@ -2565,10 +2565,25 @@ class Converter(Interpreter[Token, None]):
             self._write_comparison_operand(lhs, rhs, bare_json=False)
 
         write_elem = ValueWriter(write_elem_sql, names_columns=self._may_name_bare_column(lhs))
+        # A JSON value as the value looked for (SPEC.md, "A JSON value in a
+        # list"): the dialect's hook for it, and NULL where it is missing,
+        # as CEL fails there, where a key test would be FALSE.
+        json_elem = self._is_json_value(lhs)
 
         def write_list_form(write_array: Callable[[], None]) -> None:
-            self._dialect.write_json_array_membership(self._w, json_func, write_elem, write_array)
+            if json_elem:
+                self._dialect.write_json_value_in_json_array(
+                    self._w, json_func, write_elem, write_array
+                )
+            else:
+                self._dialect.write_json_array_membership(
+                    self._w, json_func, write_elem, write_array
+                )
 
+        if json_elem:
+            self._w.write("CASE WHEN ")
+            write_elem()
+            self._w.write(" IS NOT NULL THEN ")
         self._dialect.write_dyn_json_membership(
             self._w,
             write_elem,
@@ -2581,6 +2596,8 @@ class Converter(Interpreter[Token, None]):
             element_type=element_type,
             element_test=element_test,
         )
+        if json_elem:
+            self._w.write(" END")
 
     # json_each's columns (SQLite; DuckDB's json_each has the same).
     _JSON_EACH_COLUMNS = frozenset(
@@ -2591,16 +2608,22 @@ class Converter(Interpreter[Token, None]):
         """Whether the SQL of ``tree`` may name, without a table, a column
         that json_each has too (``key in page``, a column ``key``): inside a
         subquery over json_each the name would be json_each's own column.
-        A name read as ``x.f`` is qualified. One pass over ``tree``."""
+        Only a field of a table, ``t.f``, is qualified: a method on a bare
+        column (``key.lowerAscii()``, ``LOWER(key)``) or a subscript of one
+        still names it. One pass over ``tree``."""
         if not isinstance(tree, Tree):
             return False
         qualified: set[int] = set()
         for node in tree.iter_subtrees():
-            if node.data in ("member_dot", "member_dot_arg", "member_index") and node.children:
+            if node.data == "member_dot" and node.children:
                 inner: Branch = node.children[0]
                 while isinstance(inner, Tree) and inner.data != "ident" and len(inner.children) == 1:
                     inner = inner.children[0]
-                if isinstance(inner, Tree) and inner.data == "ident":
+                if (
+                    isinstance(inner, Tree)
+                    and inner.data == "ident"
+                    and str(inner.children[0]) in self._schemas
+                ):
                     qualified.add(id(inner))
         for node in tree.iter_subtrees():
             if node.data != "ident" or id(node) in qualified or not node.children:
@@ -8003,9 +8026,17 @@ class Converter(Interpreter[Token, None]):
             write_base, keys = self._json_path_base(
                 root_node, parts, root_is_column=root_is_column
             )
-            if not keys or json_path_reads_nothing(keys):
-                # A JSON column itself, or a read through an index that
-                # reads nothing: no number.
+            if not keys:
+                # A JSON column itself (t.n): its value has no number read
+                # of the forms of a key.
+                raise UnsupportedDialectFeatureError(
+                    "a list index that is a JSON column itself is not supported",
+                    "an index read from JSON is read from a key of a JSON value",
+                )
+            if json_path_reads_nothing(keys):
+                # A read through an index that reads nothing: NULL, as CEL
+                # fails there.
+                self._dialect.check_json_list_index()
                 self._w.write("NULL")
                 return
 

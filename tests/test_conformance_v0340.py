@@ -266,18 +266,18 @@ KEY_COLUMNS = {"t": Schema([FieldSchema("key", "text"), FieldSchema("value", "te
         (
             SQLiteDialect(),
             "key in tree.page",
-            "CASE json_type(tree, '$.page') WHEN 'array' THEN key IN (SELECT value FROM"
-            " json_each(json_extract(tree, '$.page')) WHERE value IS NOT NULL) WHEN 'object'"
-            " THEN key IN (SELECT key FROM json_each(json_extract(tree, '$.page')) WHERE key"
-            " IS NOT NULL) END",
+            "CASE json_type(tree, '$.page') WHEN 'array' THEN COALESCE(key IN (SELECT value"
+            " FROM json_each(json_extract(tree, '$.page')) WHERE value IS NOT NULL), FALSE)"
+            " WHEN 'object' THEN COALESCE(key IN (SELECT key FROM json_each(json_extract(tree,"
+            " '$.page')) WHERE key IS NOT NULL), FALSE) END",
         ),
         (
             DuckDBDialect(),
             "value in tree.page",
-            "CASE json_type(tree->'page') WHEN 'ARRAY' THEN value IN (SELECT"
+            "CASE json_type(tree->'page') WHEN 'ARRAY' THEN COALESCE(value IN (SELECT"
             " json_extract_string(value, '$') FROM json_each(tree->'page') WHERE"
-            " json_extract_string(value, '$') IS NOT NULL) WHEN 'OBJECT' THEN"
-            " list_contains(json_keys(tree->'page'), value) END",
+            " json_extract_string(value, '$') IS NOT NULL), FALSE) WHEN 'OBJECT' THEN"
+            " COALESCE(list_contains(json_keys(tree->'page'), value), FALSE) END",
         ),
     ],
 )
@@ -292,7 +292,7 @@ def test_column_alias_named_like_json_each_is_not_shadowed() -> None:
     out = convert(
         "k in tree.page", dialect=SQLiteDialect(), json_variables=DYN, column_aliases={"k": "key"}
     )
-    assert "WHERE key = key" not in out and "key IN (SELECT key FROM json_each(" in out
+    assert "WHERE key = key" not in out and "COALESCE(key IN (SELECT key FROM json_each(" in out
 
 
 def test_depth_through_a_computed_index() -> None:
@@ -307,3 +307,76 @@ def test_depth_in_has_after_an_index(index: str) -> None:
     # 6. has() through any kind of index is held to max_depth.
     with pytest.raises(MaxDepthExceededError):
         convert(f"has(tree.a.b[{index}].c)", json_variables=DYN, max_depth=3)
+
+
+
+# Copilot review of the Python PR, and the cross-library items.
+
+def test_json_value_in_a_dyn_value_takes_the_case() -> None:
+    # 1 / L: the CASE follows the list's type, whatever the value is.
+    assert convert('doc.k in doc.o', json_variables={"doc": "dyn"}) == (
+        "CASE WHEN doc->>'k' IS NOT NULL THEN CASE jsonb_typeof(doc->'o') WHEN 'array' THEN"
+        " doc->>'k' = ANY(ARRAY(SELECT jsonb_array_elements_text(doc->'o'))) WHEN 'object'"
+        " THEN doc->'o'->(doc->>'k') IS NOT NULL END END"
+    )
+
+
+@pytest.mark.parametrize("dialect", [SQLiteDialect(), DuckDBDialect()], ids=lambda d: type(d).__name__)
+def test_method_on_a_bare_column_is_not_shadowed(dialect: Dialect) -> None:
+    # 2 / K: LOWER(key) still names key.
+    out = convert(
+        "key.lowerAscii() in tree.page", dialect=dialect, json_variables=DYN, schemas=KEY_COLUMNS
+    )
+    assert "= LOWER(key)" not in out and "COALESCE(LOWER(key) IN (SELECT" in out
+
+
+def test_index_that_is_a_json_column_is_refused() -> None:
+    # 3 / M: never a bare NULL index.
+    schemas = {"t": Schema([FieldSchema("n", "jsonb", is_json=True, is_jsonb=True)])}
+    for dialect in ALL:
+        with pytest.raises(UnsupportedDialectFeatureError):
+            convert('tree.labels[t.n] == "x"', dialect=dialect, json_variables=DYN, schemas=schemas)
+
+
+def test_compound_key_is_parenthesized_on_postgres() -> None:
+    # 4 / B: -> binds more tightly than ||.
+    assert convert('"a" + "b" in tree', json_variables=DYN).endswith(
+        "WHEN 'object' THEN tree->('a' || 'b') IS NOT NULL END"
+    )
+    result = convert_parameterized('"a" + "b" in tree', json_variables=DYN)
+    assert "tree->($3 || $4)::text IS NOT NULL" in result.sql
+    # A simple key is unchanged.
+    assert convert('"a" in tree', json_variables=DYN).endswith("THEN tree->'a' IS NOT NULL END")
+    assert "tree->$2::text IS NOT NULL" in convert_parameterized('"a" in tree', json_variables=DYN).sql
+
+
+@pytest.mark.parametrize("dialect", [SQLiteDialect(), DuckDBDialect()], ids=lambda d: type(d).__name__)
+@pytest.mark.parametrize("column", ["key", "value"])
+def test_null_outer_column_is_false(dialect: Dialect, column: str) -> None:
+    # 5, 6 / J: COALESCE to FALSE, as the EXISTS form was.
+    out = convert(f"!({column} in tree.page)", dialect=dialect, json_variables=DYN, schemas=KEY_COLUMNS)
+    assert f"COALESCE({column} IN (SELECT" in out and out.count(", FALSE)") == 2
+
+
+def test_cross_library_items_already_held() -> None:
+    # A: a typed JSON index goes through the number index writer.
+    out = convert('tree.labels[m.one] == "x"', json_variables={"tree": "dyn", "m": "int"})
+    assert "jsonb_typeof(m->'one') = 'number'" in out
+    # C: a json column writes json_typeof.
+    schemas = {"t": Schema([FieldSchema("j", "json", is_json=True, is_jsonb=False)])}
+    out = convert('"a" in t.j.x', schemas=schemas)
+    assert "jsonb_typeof" not in out and "json_typeof(t.j->'x')" in out
+    # D: size() of a string element stays a string length.
+    out = convert("size(d.labels[0]) == 1", json_variables={"d": "list<string>"})
+    assert out.startswith("LENGTH(")
+    # E: an index computed from a JSON read in index form, as in field form.
+    assert convert('tree.rows[tree["n"]]["a"]["b"] == "x"', json_variables=DYN) == convert(
+        'tree.rows[tree.n].a.b == "x"', json_variables=DYN
+    )
+    # F: has() through a computed index on a loop element keeps the element check.
+    cel = "tree.rows.exists(r, has(r.children[age].a.b))"
+    assert "r.type = 'object'" in convert(
+        cel, dialect=SQLiteDialect(), json_variables=DYN, schemas=AGE
+    )
+    with pytest.raises(UnsupportedDialectFeatureError):
+        convert(cel, dialect=SparkDialect(), json_variables=DYN, schemas=AGE)

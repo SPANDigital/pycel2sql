@@ -498,15 +498,16 @@ class SQLiteDialect(Dialect):
     def _write_value_outside(
         w: StringIO, write_elem: WriteFunc, write_array: WriteFunc, column: str
     ) -> None:
-        """``v IN (SELECT value FROM json_each(x) WHERE value IS NOT NULL)``:
-        a value that names a bare column (``key``, ``value``) is written
-        outside the subquery, where json_each's own columns would take the
-        name. Without the NULLs, IN is FALSE where nothing matches, as EXISTS
-        is."""
+        """``COALESCE(v IN (SELECT value FROM json_each(x) WHERE value IS NOT
+        NULL), FALSE)``: a value that names a bare column (``key``,
+        ``value``) is written outside the subquery, where json_each's own
+        columns would take the name. FALSE where nothing matches and for a
+        NULL value, as the EXISTS form is."""
+        w.write("COALESCE(")
         write_elem()
         w.write(f" IN (SELECT {column} FROM json_each(")
         write_array()
-        w.write(f") WHERE {column} IS NOT NULL)")
+        w.write(f") WHERE {column} IS NOT NULL), FALSE)")
 
     def write_nested_json_array_membership(
         self, w: StringIO, write_elem: WriteFunc, write_array: WriteFunc

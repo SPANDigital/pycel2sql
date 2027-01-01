@@ -63,7 +63,10 @@ class TestMySQLArrays:
             # (conformance SPEC.md, "Missing keys and JSON null").
             ("!(t.page.title in t.page.labels)",
              "NOT (CASE WHEN JSON_TYPE(t.page->'$.title') = 'NULL' THEN FALSE"
-             " ELSE t.page->>'$.title' MEMBER OF(t.page->'$.labels') END)"),
+             " ELSE CASE WHEN t.page->>'$.title' IS NOT NULL THEN CASE"
+             " JSON_TYPE(t.page->'$.labels') WHEN 'ARRAY' THEN t.page->>'$.title'"
+             " MEMBER OF(t.page->'$.labels') WHEN 'OBJECT' THEN t.page->>'$.title'"
+             " MEMBER OF(JSON_KEYS(t.page->'$.labels')) END END END)"),
             ("!(ctx.k in ctx.list)", "NOT (ctx->>'$.k' MEMBER OF(ctx->'$.list'))"),
             ('ctx.k in ["a"]', "ctx->>'$.k' MEMBER OF(JSON_ARRAY('a'))"),
             ("ctx.k in ctx.list", "ctx->>'$.k' MEMBER OF(ctx->'$.list')"),
