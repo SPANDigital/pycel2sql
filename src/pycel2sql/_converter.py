@@ -699,6 +699,36 @@ def _generated_name(base: str, n: int, max_length: int | None) -> str:
     return base + suffix
 
 
+def _paren_chain_operand(node: Branch) -> Tree[Token] | None:
+    """For the operand of a field or index step that is parenthesized,
+    ``(t.doc)`` or ``((tree)["a"])``, the innermost ``member`` node inside
+    the parentheses, seen through every pair and the single-child precedence
+    wrappers between them. None where the operand has no parentheses or holds
+    more than a single chain (``(a + b)``). Parentheses are no node of CEL's
+    syntax tree (conformance SPEC.md, "Limits"), so ``(x).k`` is ``x.k``."""
+    crossed = False
+    last_member: Tree[Token] | None = None
+    current: Branch = node
+    while isinstance(current, Tree) and len(current.children) == 1:
+        if current.data == "paren_expr":
+            crossed = True
+        elif current.data == "member":
+            last_member = current
+        inner = current.children[0]
+        if not isinstance(inner, Tree):
+            break
+        current = inner
+    if not crossed or last_member is None:
+        return None
+    # The innermost member must sit inside the last pair of parentheses.
+    probe: Branch = last_member
+    while isinstance(probe, Tree) and len(probe.children) == 1:
+        if probe.data == "paren_expr":
+            return None
+        probe = probe.children[0]
+    return last_member
+
+
 # The class of a node for _fold_json_key_indexes: a JSON value, or the name
 # of a table of the schemas.
 _JSON_VALUE = ""
@@ -766,7 +796,14 @@ def _fold_json_key_indexes(
                     cls = name
         elif data in ("member", "primary") and len(children) == 1:
             cls = classes.get(id(children[0]))
-        elif data == "member_dot" and len(children) == 2:
+        elif data in ("member_dot", "member_index") and len(children) == 2:
+            # A parenthesized operand that is a JSON value or a table is the
+            # operand itself: the parentheses are dropped, so the chain is
+            # one path for every reader of the tree (_collect_json_chain).
+            operand = _paren_chain_operand(children[0])
+            if operand is not None and classes.get(id(operand)) is not None:
+                children[0] = operand
+        if data == "member_dot" and len(children) == 2:
             inner_cls = classes.get(id(children[0]))
             if inner_cls == _JSON_VALUE or (
                 inner_cls is not None and is_json_column(inner_cls, str(children[1]))
@@ -7333,6 +7370,10 @@ class Converter(Interpreter[Token, None]):
             else:
                 break
             node = node.children[0]
+            # Parentheses around the operand are no step (_paren_chain_operand).
+            inner = _paren_chain_operand(node)
+            if inner is not None:
+                node = inner
             # Unwrap single-child wrappers
             while isinstance(node, Tree) and node.data in ("member", "primary") and len(node.children) == 1:
                 node = node.children[0]

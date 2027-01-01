@@ -179,3 +179,29 @@ def test_json_column_checked_under_has(form: str, column: str, dialect: object) 
 @pytest.mark.parametrize("form", HAS_FORMS)
 def test_normal_json_column_under_has_converts(form: str, dialect: object) -> None:
     assert "t.doc" in convert(form.format(c="doc"), dialect=dialect, schemas=SCHEMAS)  # type: ignore[arg-type]
+
+
+PARENS = {"schemas": SCHEMAS, "json_variables": DYN}
+# Each parenthesized chain and the same chain without parentheses.
+PAREN_CHAINS = [
+    ('(t.doc)["a"]["b"] == "x"', 't.doc.a.b == "x"'),
+    ('(t.doc.a)["b"] == "x"', 't.doc.a.b == "x"'),
+    ('((tree)["a"]).b == "x"', 'tree.a.b == "x"'),
+    ('(t.doc).a.b == "x"', 't.doc.a.b == "x"'),
+    ('(tree.a).b == "x"', 'tree.a.b == "x"'),
+    ('((t.doc).a).b != "x"', 't.doc.a.b != "x"'),
+    ('(tree.a).n > 4', "tree.a.n > 4"),
+    ("has((t.doc.a).b)", "has(t.doc.a.b)"),
+    ('has((tree)["a"].b)', "has(tree.a.b)"),
+    ('size((tree.a)["l"]) == 0', "size(tree.a.l) == 0"),
+    ("size((t.doc).a.l) == 0", "size(t.doc.a.l) == 0"),
+    ('"p" in (tree["a"]).l', '"p" in tree.a.l'),
+    ('"p" in (t.doc)["a"].l', '"p" in t.doc.a.l'),
+    ('(tree).a.l.exists(v, v == "p")', 'tree.a.l.exists(v, v == "p")'),
+]
+
+
+@pytest.mark.parametrize("dialect", DIALECTS, ids=_ids)
+@pytest.mark.parametrize(("parenthesized", "plain"), PAREN_CHAINS)
+def test_parentheses_are_no_step_of_a_chain(parenthesized: str, plain: str, dialect: object) -> None:
+    assert _outcome(parenthesized, dialect, **PARENS) == _outcome(plain, dialect, **PARENS)
