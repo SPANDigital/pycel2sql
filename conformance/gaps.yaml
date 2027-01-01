@@ -61,4 +61,461 @@
 # touches it.
 
 
-[]
+- id: json/json_array_objects_has_nested
+  dialects:
+  - spark
+  reason: Spark has() of a path reads the parent with get_json_object, which takes a string holding object text for an object; the suite wants the from_json/map_contains_key form (SPEC.md, "has() on BigQuery and Spark").
+- id: json/json_array_objects_has_nested_json_column
+  dialects:
+  - spark
+  reason: Spark has() of a path reads the parent with get_json_object, which takes a string holding object text for an object; the suite wants the from_json/map_contains_key form (SPEC.md, "has() on BigQuery and Spark").
+- id: json/json_dyn_list_objects_has_nested
+  dialects:
+  - spark
+  reason: Spark has() of a path reads the parent with get_json_object, which takes a string holding object text for an object; the suite wants the from_json/map_contains_key form (SPEC.md, "has() on BigQuery and Spark").
+- id: json/json_dyn_list_objects_has_nested_json_column
+  dialects:
+  - spark
+  reason: Spark has() of a path reads the parent with get_json_object, which takes a string holding object text for an object; the suite wants the from_json/map_contains_key form (SPEC.md, "has() on BigQuery and Spark").
+- id: json/json_has_field
+  dialects:
+  - postgresql
+  reason: PostgreSQL one-key has() is x ? 'k', true where x is a list holding the string k; the suite wants x->'k' IS NOT NULL (SPEC.md, "has() where CEL fails").
+- id: json/json_has_field_negated
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: has() away from the top has no guard that its parent is an object, so !has() selects rows where CEL fails (SPEC.md, "has() where CEL fails").
+- id: json/json_has_nested_field
+  dialects:
+  - spark
+  reason: Spark has() of a path reads the parent with get_json_object, which takes a string holding object text for an object; the suite wants the from_json/map_contains_key form (SPEC.md, "has() on BigQuery and Spark").
+- id: json/key_reserved_word_has
+  dialects:
+  - postgresql
+  reason: PostgreSQL one-key has() is x ? 'k', true where x is a list holding the string k; the suite wants x->'k' IS NOT NULL (SPEC.md, "has() where CEL fails").
+- id: key_chains/after_index_equals_negated
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: A list index with keys after it is read as text (->>0), not kept as a JSON step of one path; MySQL lacks the ARRAY guard, PostgreSQL has() uses jsonb_extract_path, Spark has() parses the whole list (SPEC.md, "A chain after a list index").
+- id: key_chains/after_index_exists
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: A list index with keys after it is read as text (->>0), not kept as a JSON step of one path; MySQL lacks the ARRAY guard, PostgreSQL has() uses jsonb_extract_path, Spark has() parses the whole list (SPEC.md, "A chain after a list index").
+- id: key_chains/after_index_field_field_equals
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: A list index with keys after it is read as text (->>0), not kept as a JSON step of one path; MySQL lacks the ARRAY guard, PostgreSQL has() uses jsonb_extract_path, Spark has() parses the whole list (SPEC.md, "A chain after a list index").
+- id: key_chains/after_index_has
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: A list index with keys after it is read as text (->>0), not kept as a JSON step of one path; MySQL lacks the ARRAY guard, PostgreSQL has() uses jsonb_extract_path, Spark has() parses the whole list (SPEC.md, "A chain after a list index").
+- id: key_chains/after_index_has_json_column
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: A list index with keys after it is read as text (->>0), not kept as a JSON step of one path; MySQL lacks the ARRAY guard, PostgreSQL has() uses jsonb_extract_path, Spark has() parses the whole list (SPEC.md, "A chain after a list index").
+- id: key_chains/after_index_in
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: A list index with keys after it is read as text (->>0), not kept as a JSON step of one path; MySQL lacks the ARRAY guard, PostgreSQL has() uses jsonb_extract_path, Spark has() parses the whole list (SPEC.md, "A chain after a list index").
+- id: key_chains/after_index_index_index_equals
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: A list index with keys after it is read as text (->>0), not kept as a JSON step of one path; MySQL lacks the ARRAY guard, PostgreSQL has() uses jsonb_extract_path, Spark has() parses the whole list (SPEC.md, "A chain after a list index").
+- id: key_chains/after_index_json_column_not_equals
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: A list index with keys after it is read as text (->>0), not kept as a JSON step of one path; MySQL lacks the ARRAY guard, PostgreSQL has() uses jsonb_extract_path, Spark has() parses the whole list (SPEC.md, "A chain after a list index").
+- id: key_chains/after_index_list_index
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: A list index with keys after it is read as text (->>0), not kept as a JSON step of one path; MySQL lacks the ARRAY guard, PostgreSQL has() uses jsonb_extract_path, Spark has() parses the whole list (SPEC.md, "A chain after a list index").
+- id: key_chains/after_index_mixed_equals
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: A list index with keys after it is read as text (->>0), not kept as a JSON step of one path; MySQL lacks the ARRAY guard, PostgreSQL has() uses jsonb_extract_path, Spark has() parses the whole list (SPEC.md, "A chain after a list index").
+- id: key_chains/after_index_not_array_equals
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: A list index with keys after it is read as text (->>0), not kept as a JSON step of one path; MySQL lacks the ARRAY guard, PostgreSQL has() uses jsonb_extract_path, Spark has() parses the whole list (SPEC.md, "A chain after a list index").
+- id: key_chains/after_index_not_array_has
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: A list index with keys after it is read as text (->>0), not kept as a JSON step of one path; MySQL lacks the ARRAY guard, PostgreSQL has() uses jsonb_extract_path, Spark has() parses the whole list (SPEC.md, "A chain after a list index").
+- id: key_chains/after_index_not_array_not_equals
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: A list index with keys after it is read as text (->>0), not kept as a JSON step of one path; MySQL lacks the ARRAY guard, PostgreSQL has() uses jsonb_extract_path, Spark has() parses the whole list (SPEC.md, "A chain after a list index").
+- id: key_chains/after_index_not_array_not_has
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: A list index with keys after it is read as text (->>0), not kept as a JSON step of one path; MySQL lacks the ARRAY guard, PostgreSQL has() uses jsonb_extract_path, Spark has() parses the whole list (SPEC.md, "A chain after a list index").
+- id: key_chains/after_index_not_equals
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: A list index with keys after it is read as text (->>0), not kept as a JSON step of one path; MySQL lacks the ARRAY guard, PostgreSQL has() uses jsonb_extract_path, Spark has() parses the whole list (SPEC.md, "A chain after a list index").
+- id: key_chains/after_index_not_has
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: A list index with keys after it is read as text (->>0), not kept as a JSON step of one path; MySQL lacks the ARRAY guard, PostgreSQL has() uses jsonb_extract_path, Spark has() parses the whole list (SPEC.md, "A chain after a list index").
+- id: key_chains/after_index_number
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: A list index with keys after it is read as text (->>0), not kept as a JSON step of one path; MySQL lacks the ARRAY guard, PostgreSQL has() uses jsonb_extract_path, Spark has() parses the whole list (SPEC.md, "A chain after a list index").
+- id: key_chains/after_index_out_of_range_negated
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: A list index with keys after it is read as text (->>0), not kept as a JSON step of one path; MySQL lacks the ARRAY guard, PostgreSQL has() uses jsonb_extract_path, Spark has() parses the whole list (SPEC.md, "A chain after a list index").
+- id: key_chains/after_index_out_of_range_not_equals
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: A list index with keys after it is read as text (->>0), not kept as a JSON step of one path; MySQL lacks the ARRAY guard, PostgreSQL has() uses jsonb_extract_path, Spark has() parses the whole list (SPEC.md, "A chain after a list index").
+- id: key_chains/after_index_schema_json_column_equals
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: A list index with keys after it is read as text (->>0), not kept as a JSON step of one path; MySQL lacks the ARRAY guard, PostgreSQL has() uses jsonb_extract_path, Spark has() parses the whole list (SPEC.md, "A chain after a list index").
+- id: key_chains/after_index_schema_metadata_equals
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: A list index with keys after it is read as text (->>0), not kept as a JSON step of one path; MySQL lacks the ARRAY guard, PostgreSQL has() uses jsonb_extract_path, Spark has() parses the whole list (SPEC.md, "A chain after a list index").
+- id: key_chains/after_index_size
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: A list index with keys after it is read as text (->>0), not kept as a JSON step of one path; MySQL lacks the ARRAY guard, PostgreSQL has() uses jsonb_extract_path, Spark has() parses the whole list (SPEC.md, "A chain after a list index").
+- id: key_chains/after_index_starts_with
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: A list index with keys after it is read as text (->>0), not kept as a JSON step of one path; MySQL lacks the ARRAY guard, PostgreSQL has() uses jsonb_extract_path, Spark has() parses the whole list (SPEC.md, "A chain after a list index").
+- id: key_chains/has_field_field
+  dialects:
+  - spark
+  reason: Spark has() of a path reads the parent with get_json_object, which takes a string holding object text for an object; the suite wants the from_json/map_contains_key form (SPEC.md, "has() on BigQuery and Spark").
+- id: key_chains/has_field_index_field
+  dialects:
+  - spark
+  reason: Spark has() of a path reads the parent with get_json_object, which takes a string holding object text for an object; the suite wants the from_json/map_contains_key form (SPEC.md, "has() on BigQuery and Spark").
+- id: key_chains/has_index_field
+  dialects:
+  - spark
+  reason: Spark has() of a path reads the parent with get_json_object, which takes a string holding object text for an object; the suite wants the from_json/map_contains_key form (SPEC.md, "has() on BigQuery and Spark").
+- id: key_chains/has_one_key
+  dialects:
+  - postgresql
+  reason: PostgreSQL one-key has() is x ? 'k', true where x is a list holding the string k; the suite wants x->'k' IS NOT NULL (SPEC.md, "has() where CEL fails").
+- id: key_chains/has_schema_index_field
+  dialects:
+  - spark
+  reason: Spark has() of a path reads the parent with get_json_object, which takes a string holding object text for an object; the suite wants the from_json/map_contains_key form (SPEC.md, "has() on BigQuery and Spark").
+- id: key_chains/has_schema_json_column_index_field
+  dialects:
+  - spark
+  reason: Spark has() of a path reads the parent with get_json_object, which takes a string holding object text for an object; the suite wants the from_json/map_contains_key form (SPEC.md, "has() on BigQuery and Spark").
+- id: key_chains/has_schema_json_column_index_index_field
+  dialects:
+  - spark
+  reason: Spark has() of a path reads the parent with get_json_object, which takes a string holding object text for an object; the suite wants the from_json/map_contains_key form (SPEC.md, "has() on BigQuery and Spark").
+- id: key_chains/has_schema_metadata_index_field
+  dialects:
+  - spark
+  reason: Spark has() of a path reads the parent with get_json_object, which takes a string holding object text for an object; the suite wants the from_json/map_contains_key form (SPEC.md, "has() on BigQuery and Spark").
+- id: key_chains/loop_dyn_index_field_equals
+  dialects:
+  - opensearch
+  reason: OpenSearch refuses exists() over an index chain on a loop element (SPEC.md, "Chains on loop elements").
+- id: key_chains/loop_has_dyn_index_field
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: has() of an index chain on a loop element reads the first key as text (i->>'sku' ? 'code'); Spark also lacks the from_json form (SPEC.md, "Chains on loop elements").
+- id: key_chains/loop_has_index_field
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: has() of an index chain on a loop element reads the first key as text (i->>'sku' ? 'code'); Spark also lacks the from_json form (SPEC.md, "Chains on loop elements").
+- id: key_chains/loop_has_index_field_json_column
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: has() of an index chain on a loop element reads the first key as text (i->>'sku' ? 'code'); Spark also lacks the from_json form (SPEC.md, "Chains on loop elements").
+- id: key_chains/loop_index_equals
+  dialects:
+  - opensearch
+  reason: OpenSearch refuses exists() over an index chain on a loop element (SPEC.md, "Chains on loop elements").
+- id: key_chains/loop_index_equals_json_column
+  dialects:
+  - opensearch
+  reason: OpenSearch refuses exists() over an index chain on a loop element (SPEC.md, "Chains on loop elements").
+- id: key_chains/loop_index_index_equals
+  dialects:
+  - opensearch
+  reason: OpenSearch refuses exists() over an index chain on a loop element (SPEC.md, "Chains on loop elements").
+- id: key_chains/loop_index_number
+  dialects:
+  - opensearch
+  reason: OpenSearch refuses exists() over an index chain on a loop element (SPEC.md, "Chains on loop elements").
+- id: key_chains/loop_not_has_index_field
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: '!has() of an index chain on a loop element reads text and has no object guard (SPEC.md, "Chains on loop elements", "has() where CEL fails").'
+- id: key_chains/loop_tree_in_index_index
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: in over an index chain on a loop element reads the list as text (SPEC.md, "Chains on loop elements").
+- id: key_chains/loop_tree_index_index_equals
+  dialects:
+  - opensearch
+  reason: OpenSearch refuses exists() over an index chain on a loop element (SPEC.md, "Chains on loop elements").
+- id: key_chains/loop_tree_size_field_field
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: size() of a list on a loop element counts the characters of its text (SPEC.md, "Chains on loop elements").
+- id: key_chains/loop_tree_size_index_index
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: size() of a list on a loop element counts the characters of its text (SPEC.md, "Chains on loop elements").
+- id: key_chains/not_has_deep
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: has() away from the top has no guard that its parent is an object, so !has() selects rows where CEL fails (SPEC.md, "has() where CEL fails").
+- id: key_chains/not_has_field_field
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: has() away from the top has no guard that its parent is an object, so !has() selects rows where CEL fails (SPEC.md, "has() where CEL fails").
+- id: key_chains/not_has_index_field
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: has() away from the top has no guard that its parent is an object, so !has() selects rows where CEL fails (SPEC.md, "has() where CEL fails").
+- id: key_chains/not_has_one_key
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: has() away from the top has no guard that its parent is an object, so !has() selects rows where CEL fails (SPEC.md, "has() where CEL fails").
+- id: key_chains/not_has_one_key_json_column
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: has() away from the top has no guard that its parent is an object, so !has() selects rows where CEL fails (SPEC.md, "has() where CEL fails").
+- id: key_chains/not_has_schema_field_field
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: has() away from the top has no guard that its parent is an object, so !has() selects rows where CEL fails (SPEC.md, "has() where CEL fails").
+- id: key_chains/not_has_schema_json_column_field_field
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: has() away from the top has no guard that its parent is an object, so !has() selects rows where CEL fails (SPEC.md, "has() where CEL fails").
+- id: key_chains/paren_after_index
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: A list index with keys after it is read as text (->>0), not kept as a JSON step of one path; MySQL lacks the ARRAY guard, PostgreSQL has() uses jsonb_extract_path, Spark has() parses the whole list (SPEC.md, "A chain after a list index").
+- id: key_chains/paren_has
+  dialects:
+  - spark
+  reason: Spark has() of a path reads the parent with get_json_object, which takes a string holding object text for an object; the suite wants the from_json/map_contains_key form (SPEC.md, "has() on BigQuery and Spark").
+- id: key_chains/paren_loop_element
+  dialects:
+  - opensearch
+  reason: OpenSearch refuses exists() over an index chain on a loop element (SPEC.md, "Chains on loop elements").
+- id: key_chains/paren_not_has
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: has() away from the top has no guard that its parent is an object, so !has() selects rows where CEL fails (SPEC.md, "has() where CEL fails").
+- id: limits/key_chain_after_index_at_depth_limit
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - postgresql
+  - spark
+  - sqlite
+  reason: A list index with keys after it is read as text (->>0), not kept as a JSON step of one path; MySQL lacks the ARRAY guard, PostgreSQL has() uses jsonb_extract_path, Spark has() parses the whole list (SPEC.md, "A chain after a list index").
