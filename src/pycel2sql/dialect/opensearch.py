@@ -26,7 +26,7 @@ from io import StringIO
 from pycel2sql import _reserved_words
 from pycel2sql._errors import UnsupportedDialectFeatureError
 from pycel2sql._utils import BRACES_COUNT_ONLY, _validate_regex_common, validate_sql_field_name
-from pycel2sql.dialect._base import Dialect, WriteFunc
+from pycel2sql.dialect._base import Dialect, WriteFunc, json_list_step_index
 
 # The dialect's reserved words: conformance SPEC.md, appendix "Reserved
 # words" (generated into pycel2sql._reserved_words).
@@ -385,7 +385,10 @@ class OpenSearchDialect(Dialect):
         self, w: StringIO, write_base: WriteFunc, field_name: str, is_final: bool
     ) -> None:
         # object and flat_object sub-fields are addressed by dot path, whether
-        # or not the access is the last step of the path.
+        # or not the access is the last step of the path. A dotted path has
+        # no list index (conformance SPEC.md, "A chain after a list index").
+        if json_list_step_index(field_name) is not None:
+            raise _unsupported("list indexing")
         self.validate_field_name(field_name)
         write_base()
         w.write(f".{field_name}")

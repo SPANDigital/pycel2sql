@@ -13,7 +13,12 @@ from pycel2sql._analysis_types import (
     PatternType,
 )
 from pycel2sql._utils import convert_re2_to_posix, validate_field_name
-from pycel2sql.dialect._base import Dialect, WriteFunc
+from pycel2sql.dialect._base import (
+    Dialect,
+    WriteFunc,
+    json_list_step_index,
+    json_path_has_list_step,
+)
 
 # An optionally signed run of digits, as the converter writes an integer literal.
 _INTEGER_LITERAL_RE = re.compile(r"-?[0-9]+")
@@ -219,6 +224,10 @@ class PostgresDialect(Dialect):
         self, w: StringIO, write_base: WriteFunc, field_name: str, is_final: bool
     ) -> None:
         write_base()
+        step = json_list_step_index(field_name)
+        if step is not None:
+            w.write(f"->>{step}" if is_final else f"->{step}")
+            return
         escaped = field_name.replace("'", "''")
         if is_final:
             w.write(f"->>'{escaped}'")
@@ -240,21 +249,24 @@ class PostgresDialect(Dialect):
     def write_json_existence(
         self, w: StringIO, is_jsonb: bool, field_name: str, write_base: WriteFunc
     ) -> None:
+        # x->'k', on jsonb as on json: x ? 'k' is true where x is a list
+        # holding the string k, or that string itself, where CEL fails
+        # (conformance SPEC.md, "has() where CEL fails", key_chains/
+        # has_one_key). -> gives the JSON value null for a JSON null.
         escaped = field_name.replace("'", "''")
-        if is_jsonb:
-            write_base()
-            w.write(f" ? '{escaped}'")
-        else:
-            write_base()
-            w.write(f"->'{escaped}' IS NOT NULL")
+        write_base()
+        w.write(f"->'{escaped}' IS NOT NULL")
 
     def write_json_path_existence(
         self, w: StringIO, is_jsonb: bool, write_base: WriteFunc, keys: list[str]
     ) -> None:
         # The path as JSON: a key whose value is null gives the JSON value
         # null, which is not SQL NULL; ->> would give SQL NULL and miss it.
-        if not is_jsonb:
-            # -> takes json and jsonb alike, so a column declared json that is
+        if not is_jsonb or json_path_has_list_step(keys):
+            # After a list index, a chain of -> too: -> with an integer reads
+            # only an array, where jsonb_extract_path reads '0' as a key of an
+            # object as well (conformance SPEC.md, "A chain after a list
+            # index"). -> takes json and jsonb alike, so a column declared json that is
             # in fact jsonb still works (json_extract_path takes only json).
             self.write_json_path_as_json(w, write_base, keys)
             w.write(" IS NOT NULL")
@@ -262,7 +274,9 @@ class PostgresDialect(Dialect):
         w.write("jsonb_extract_path(")
         write_base()
         for key in keys:
-            escaped = key.replace("'", "''")
+            # A list index is named as text, which indexes an array.
+            step = json_list_step_index(key)
+            escaped = str(step) if step is not None else key.replace("'", "''")
             w.write(f", '{escaped}'")
         w.write(") IS NOT NULL")
 
@@ -285,6 +299,19 @@ class PostgresDialect(Dialect):
         w.write("jsonb_array_length(" if is_jsonb else "json_array_length(")
         write_expr()
         w.write(")")
+
+    def json_has_needs_object_guard(self) -> bool:
+        return True
+
+    def write_json_object_test(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], is_jsonb: bool
+    ) -> None:
+        w.write("jsonb_typeof(" if is_jsonb else "json_typeof(")
+        if keys:
+            self.write_json_path_as_json(w, write_base, keys)
+        else:
+            write_base()
+        w.write(") = 'object'")
 
     def write_json_null_test(
         self,

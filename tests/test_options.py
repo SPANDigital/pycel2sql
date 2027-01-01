@@ -179,4 +179,4 @@ class TestJsonVariables:
             "has(context.host)",
             json_variables={"context"},
         )
-        assert result == "context ? 'host'"
+        assert result == "context->'host' IS NOT NULL"

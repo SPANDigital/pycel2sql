@@ -10,7 +10,7 @@ from io import StringIO
 from pycel2sql import _reserved_words
 from pycel2sql._errors import UnsupportedDialectFeatureError
 from pycel2sql._utils import validate_sql_field_name
-from pycel2sql.dialect._base import Dialect, WriteFunc
+from pycel2sql.dialect._base import Dialect, WriteFunc, json_path
 
 # A literal datetime() modifier as write_duration writes it: '+1 hours'.
 _SIGNED_MODIFIER_RE = re.compile(r"'[+-][^']*'")
@@ -327,10 +327,10 @@ class SQLiteDialect(Dialect):
         # inner string's text to the outer call, which reads it as JSON, so a
         # JSON string whose text is an object would have fields (conformance
         # SPEC.md, "JSON lists").
-        path = ".".join(key.replace("'", "''") for key in keys)
+        path = json_path(keys)
         w.write("json_extract(")
         write_base()
-        w.write(f", '$.{path}')")
+        w.write(f", '{path}')")
 
     def write_json_path_as_json(
         self, w: StringIO, write_base: WriteFunc, keys: list[str]
@@ -342,10 +342,10 @@ class SQLiteDialect(Dialect):
     def write_json_list_index(
         self, w: StringIO, write_base: WriteFunc, keys: list[str], index: int
     ) -> None:
-        path = "".join("." + key.replace("'", "''") for key in keys)
+        path = json_path(keys)
         w.write("json_extract(")
         write_base()
-        w.write(f", '${path}[{index}]')")
+        w.write(f", '{path}[{index}]')")
 
     def json_uint_type(self) -> str | None:
         # json_extract gives a REAL above 2^63 - 1.
@@ -363,10 +363,10 @@ class SQLiteDialect(Dialect):
         self, w: StringIO, is_jsonb: bool, write_base: WriteFunc, keys: list[str]
     ) -> None:
         # json_type is 'null' for a JSON null and SQL NULL only for no value.
-        path = ".".join(key.replace("'", "''") for key in keys)
+        path = json_path(keys)
         w.write("json_type(")
         write_base()
-        w.write(f", '$.{path}') IS NOT NULL")
+        w.write(f", '{path}') IS NOT NULL")
 
     def write_json_array_elements(
         self, w: StringIO, is_jsonb: bool, as_text: bool, write_expr: WriteFunc
@@ -383,6 +383,18 @@ class SQLiteDialect(Dialect):
         write_expr()
         w.write(")")
 
+    def json_has_needs_object_guard(self) -> bool:
+        return True
+
+    def write_json_object_test(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], is_jsonb: bool
+    ) -> None:
+        w.write("json_type(")
+        write_base()
+        if keys:
+            w.write(f", '{json_path(keys)}'")
+        w.write(") = 'object'")
+
     def write_json_null_test(
         self,
         w: StringIO,
@@ -394,10 +406,10 @@ class SQLiteDialect(Dialect):
     ) -> None:
         # json_type of the read's one path, which is 'null' for a JSON null
         # and SQL NULL for a missing key: json_type(x, '$.a.b').
-        path = ".".join(key.replace("'", "''") for key in keys)
+        path = json_path(keys)
         w.write("json_type(")
         write_base()
-        w.write(f", '$.{path}') = 'null'")
+        w.write(f", '{path}') = 'null'")
 
     def write_json_list_index_null_test(
         self,
@@ -409,10 +421,10 @@ class SQLiteDialect(Dialect):
         *,
         missing_is_null: bool = False,
     ) -> None:
-        path = "".join("." + key.replace("'", "''") for key in keys)
+        path = json_path(keys)
         w.write("json_type(")
         write_base()
-        w.write(f", '${path}[{index}]') = 'null'")
+        w.write(f", '{path}[{index}]') = 'null'")
 
     def write_json_array_membership(
         self, w: StringIO, json_func: str, write_elem: WriteFunc, write_array: WriteFunc

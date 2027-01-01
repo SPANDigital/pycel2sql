@@ -123,7 +123,7 @@ class TestJsonPathExistence:
         )
 
     def test_single_key_unchanged(self):
-        assert convert("has(obj.a)", json_variables={"obj"}) == "obj ? 'a'"
+        assert convert("has(obj.a)", json_variables={"obj"}) == "obj->'a' IS NOT NULL"
 
 
 class TestJsonArrayColumn:

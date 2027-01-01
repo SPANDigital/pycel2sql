@@ -130,20 +130,26 @@ class TestDynListOfObjects:
         [
             (
                 PG,
-                "(SELECT CASE WHEN COUNT(*) = COUNT(v ? 'sku') THEN COUNT(CASE WHEN v ? 'sku'"
-                " THEN 1 END) = 1 END FROM jsonb_array_elements(t.meta->'variants') AS v)",
+                # has() away from the top is NULL where v is not an object
+                # (conformance SPEC.md, "has() where CEL fails").
+                "(SELECT CASE WHEN COUNT(*) = COUNT(CASE WHEN jsonb_typeof(v) = 'object'"
+                " THEN v->'sku' IS NOT NULL END) THEN COUNT(CASE WHEN CASE WHEN jsonb_typeof(v) ="
+                " 'object' THEN v->'sku' IS NOT NULL END THEN 1 END) = 1 END"
+                " FROM jsonb_array_elements(t.meta->'variants') AS v)",
             ),
             (
                 MY,
-                "(SELECT CASE WHEN COUNT(*) = COUNT(JSON_CONTAINS_PATH(v.value, 'one', '$.sku'))"
-                " THEN COUNT(CASE WHEN JSON_CONTAINS_PATH(v.value, 'one', '$.sku') THEN 1 END)"
-                " = 1 END FROM JSON_TABLE(t.meta->>'$.variants', '$[*]'"
+                "(SELECT CASE WHEN COUNT(*) = COUNT(CASE WHEN JSON_TYPE(v.value) = 'OBJECT'"
+                " THEN JSON_CONTAINS_PATH(v.value, 'one', '$.sku') END) THEN COUNT(CASE WHEN"
+                " CASE WHEN JSON_TYPE(v.value) = 'OBJECT' THEN JSON_CONTAINS_PATH(v.value,"
+                " 'one', '$.sku') END THEN 1 END) = 1 END FROM JSON_TABLE(t.meta->>'$.variants', '$[*]'"
                 " COLUMNS(value JSON PATH '$')) AS v)",
             ),
             (
                 DU,
-                "(SELECT CASE WHEN COUNT(*) = COUNT(json_exists(v, '$.sku')) THEN"
-                " COUNT(CASE WHEN json_exists(v, '$.sku') THEN 1 END) = 1 END"
+                "(SELECT CASE WHEN COUNT(*) = COUNT(CASE WHEN json_type(v) = 'OBJECT' THEN"
+                " json_exists(v, '$.sku') END) THEN COUNT(CASE WHEN CASE WHEN json_type(v) ="
+                " 'OBJECT' THEN json_exists(v, '$.sku') END THEN 1 END) = 1 END"
                 " FROM UNNEST(CAST(t.meta->'variants' AS JSON[])) AS _t(v))",
             ),
         ],
@@ -153,7 +159,7 @@ class TestDynListOfObjects:
 
     def test_filter_gives_json_elements(self):
         assert _convert("t.meta.variants.filter(v, has(v.sku))", PG) == (
-            "ARRAY(SELECT v FROM jsonb_array_elements(t.meta->'variants') AS v WHERE v ? 'sku')"
+            "ARRAY(SELECT v FROM jsonb_array_elements(t.meta->'variants') AS v WHERE v->'sku' IS NOT NULL)"
         )
 
     def test_bracketed_key(self):
