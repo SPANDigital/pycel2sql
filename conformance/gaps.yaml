@@ -61,4 +61,884 @@
 # touches it.
 
 
-[]
+- id: comprehensions/exists_not_equals_json_list_index
+  dialects:
+  - mysql
+  - postgresql
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_array_objects_has_nested
+  dialects:
+  - spark
+  reason: 'Real defect. v0.34.0: has() on a loop element: SQLite tests r.type = ''object'' first; Spark refuses'
+- id: json/json_array_objects_has_nested
+  dialects:
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: has() on a loop element: SQLite tests r.type = ''object'' first; Spark refuses'
+- id: json/json_array_objects_has_nested_json_column
+  dialects:
+  - spark
+  reason: 'Real defect. v0.34.0: has() on a loop element: SQLite tests r.type = ''object'' first; Spark refuses'
+- id: json/json_array_objects_has_nested_json_column
+  dialects:
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: has() on a loop element: SQLite tests r.type = ''object'' first; Spark refuses'
+- id: json/json_dyn_column_key_membership
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_dyn_column_key_membership
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Real defect. v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_dyn_column_key_membership_negated
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_dyn_column_key_membership_negated
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Real defect. v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_dyn_list_membership
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_dyn_list_membership
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_dyn_list_membership_negated
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_dyn_list_membership_negated
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_dyn_list_membership_null_element_negated
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_dyn_list_membership_null_element_negated
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_dyn_list_objects_has_nested
+  dialects:
+  - spark
+  reason: 'Real defect. v0.34.0: has() on a loop element: SQLite tests r.type = ''object'' first; Spark refuses'
+- id: json/json_dyn_list_objects_has_nested
+  dialects:
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: has() on a loop element: SQLite tests r.type = ''object'' first; Spark refuses'
+- id: json/json_dyn_list_objects_has_nested_json_column
+  dialects:
+  - spark
+  reason: 'Real defect. v0.34.0: has() on a loop element: SQLite tests r.type = ''object'' first; Spark refuses'
+- id: json/json_dyn_list_objects_has_nested_json_column
+  dialects:
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: has() on a loop element: SQLite tests r.type = ''object'' first; Spark refuses'
+- id: json/json_dyn_list_size_or_membership
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_dyn_list_size_or_membership
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_dyn_nested_list_membership
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_dyn_nested_list_membership
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_dyn_nested_list_membership_json_column
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_dyn_nested_list_membership_json_column
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_dyn_nested_list_membership_negated
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_dyn_nested_list_membership_negated
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_dyn_variable_list_index_equals_number
+  dialects:
+  - mysql
+  - postgresql
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_dyn_variable_list_index_equals_string
+  dialects:
+  - mysql
+  - postgresql
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_dyn_variable_list_index_greater
+  dialects:
+  - mysql
+  - postgresql
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_dyn_variable_list_index_null_element_equals_negated
+  dialects:
+  - mysql
+  - postgresql
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_dyn_variable_list_index_null_element_not_equals
+  dialects:
+  - mysql
+  - postgresql
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_dyn_variable_list_index_null_element_out_of_range
+  dialects:
+  - mysql
+  - postgresql
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_dyn_variable_membership
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_dyn_variable_membership
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_dyn_variable_membership_negated
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_dyn_variable_membership_negated
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_int_map_key_membership
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_int_map_key_membership
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Real defect. v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_list_index
+  dialects:
+  - mysql
+  - postgresql
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_list_index_concat_column
+  dialects:
+  - mysql
+  - postgresql
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_map_key_membership
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_map_key_membership
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Real defect. v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_map_key_membership_negated
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_map_key_membership_negated
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Real defect. v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_null_value_computed_index_not_equals
+  dialects:
+  - mysql
+  - postgresql
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_null_value_missing_key_equals_negated
+  dialects:
+  - mysql
+  - postgresql
+  reason: 'Text only (rows match). v0.34.0: a trailing list index (or one before another index) reads only a list (PostgreSQL jsonb and MySQL array guard)'
+- id: json/json_null_value_missing_key_not_equals
+  dialects:
+  - mysql
+  - postgresql
+  reason: 'Text only (rows match). v0.34.0: a trailing list index (or one before another index) reads only a list (PostgreSQL jsonb and MySQL array guard)'
+- id: json/json_typed_int_list_index
+  dialects:
+  - mysql
+  - postgresql
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_typed_int_list_index_divided
+  dialects:
+  - mysql
+  - postgresql
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: json/json_untyped_list_index_equals_string
+  dialects:
+  - mysql
+  - postgresql
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/after_index_in
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/after_index_in
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/after_index_list_index
+  dialects:
+  - mysql
+  - postgresql
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/has_corrupt_record_key
+  dialects:
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: Spark from_json needs map(''columnNameOfCorruptRecord'', ''-'') for an outermost _corrupt_record field'
+- id: key_chains/in_dyn_list_or_map
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/in_dyn_list_or_map
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Real defect. v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/in_dyn_list_or_map_key
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/in_dyn_list_or_map_key
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Real defect. v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/in_dyn_list_or_map_negated
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/in_dyn_list_or_map_negated
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Real defect. v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/in_field_field
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/in_field_field
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/in_index_field_negated
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/in_index_field_negated
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/in_index_index
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/in_index_index
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/in_map_key
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/in_map_key
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Real defect. v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/in_map_key_bracket_negated
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/in_map_key_bracket_negated
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Real defect. v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/in_map_key_dot
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/in_map_key_dot
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Real defect. v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/in_map_key_double_quote
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/in_map_key_double_quote
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Real defect. v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/in_map_key_json_column
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/in_map_key_json_column
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Real defect. v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/in_map_key_negated
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/in_map_key_negated
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Real defect. v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/in_map_key_not_plain
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/in_map_key_not_plain
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Real defect. v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/in_map_key_single_quote
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/in_map_key_single_quote
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Real defect. v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/in_schema_index_field
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/in_schema_index_field
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/in_schema_json_column_field_index
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/in_schema_json_column_field_index
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/index_computed_int
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: a computed list index must be normalised (JSON number, integral, 0..2147483647) before the read'
+- id: key_chains/index_computed_int
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Real defect. v0.34.0: a computed list index must be normalised (JSON number, integral, 0..2147483647) before the read'
+- id: key_chains/index_computed_int_negative_negated
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: a computed list index must be normalised (JSON number, integral, 0..2147483647) before the read'
+- id: key_chains/index_computed_int_negative_negated
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Real defect. v0.34.0: a computed list index must be normalised (JSON number, integral, 0..2147483647) before the read'
+- id: key_chains/index_computed_json
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: a computed list index must be normalised (JSON number, integral, 0..2147483647) before the read'
+- id: key_chains/index_computed_json
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Real defect. v0.34.0: a computed list index must be normalised (JSON number, integral, 0..2147483647) before the read'
+- id: key_chains/index_computed_json_not_has
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: a computed list index must be normalised (JSON number, integral, 0..2147483647) before the read'
+- id: key_chains/index_computed_json_not_has
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Real defect. v0.34.0: a computed list index must be normalised (JSON number, integral, 0..2147483647) before the read'
+- id: key_chains/index_computed_json_number
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: a computed list index must be normalised (JSON number, integral, 0..2147483647) before the read'
+- id: key_chains/index_computed_json_number
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Real defect. v0.34.0: a computed list index must be normalised (JSON number, integral, 0..2147483647) before the read'
+- id: key_chains/index_computed_json_trailing
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: a computed list index must be normalised (JSON number, integral, 0..2147483647) before the read'
+- id: key_chains/index_computed_json_trailing
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Real defect. v0.34.0: a computed list index must be normalised (JSON number, integral, 0..2147483647) before the read'
+- id: key_chains/index_computed_json_trailing_negated
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: a computed list index must be normalised (JSON number, integral, 0..2147483647) before the read'
+- id: key_chains/index_computed_json_trailing_negated
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Real defect. v0.34.0: a computed list index must be normalised (JSON number, integral, 0..2147483647) before the read'
+- id: key_chains/index_double_literal
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: a bad literal index (negative, >= 2^31, fractional) is a NULL read; [1u] and [1.0] read element 1'
+- id: key_chains/index_double_literal
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Real defect. v0.34.0: a bad literal index (negative, >= 2^31, fractional) is a NULL read; [1u] and [1.0] read element 1'
+- id: key_chains/index_fractional_literal_negated
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: a bad literal index (negative, >= 2^31, fractional) is a NULL read; [1u] and [1.0] read element 1'
+- id: key_chains/index_fractional_literal_negated
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Real defect. v0.34.0: a bad literal index (negative, >= 2^31, fractional) is a NULL read; [1u] and [1.0] read element 1'
+- id: key_chains/index_in
+  dialects:
+  - bigquery
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/index_in
+  dialects:
+  - duckdb
+  - postgresql
+  reason: 'Real defect. v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/index_in
+  dialects:
+  - mysql
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/index_index_equals_two_lists
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/index_index_equals_two_lists
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  reason: 'Real defect. v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/index_index_equals_two_lists
+  dialects:
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/index_index_not_equals_two_lists
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/index_index_not_equals_two_lists
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  reason: 'Real defect. v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/index_index_not_equals_two_lists
+  dialects:
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/index_largest_int64_literal_negated
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - opensearch
+  - postgresql
+  - spark
+  - sqlite
+  reason: 'Real defect. v0.34.0: a bad literal index (negative, >= 2^31, fractional) is a NULL read; [1u] and [1.0] read element 1'
+- id: key_chains/index_negative_literal
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - opensearch
+  - postgresql
+  - spark
+  - sqlite
+  reason: 'Real defect. v0.34.0: a bad literal index (negative, >= 2^31, fractional) is a NULL read; [1u] and [1.0] read element 1'
+- id: key_chains/index_negative_literal_negated
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - opensearch
+  - postgresql
+  - spark
+  - sqlite
+  reason: 'Real defect. v0.34.0: a bad literal index (negative, >= 2^31, fractional) is a NULL read; [1u] and [1.0] read element 1'
+- id: key_chains/index_past_int32_literal
+  dialects:
+  - bigquery
+  - duckdb
+  - mysql
+  - opensearch
+  - postgresql
+  - spark
+  - sqlite
+  reason: 'Real defect. v0.34.0: a bad literal index (negative, >= 2^31, fractional) is a NULL read; [1u] and [1.0] read element 1'
+- id: key_chains/index_past_int64_uint_literal
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: a bad literal index (negative, >= 2^31, fractional) is a NULL read; [1u] and [1.0] read element 1'
+- id: key_chains/index_past_int64_uint_literal
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Real defect. v0.34.0: a bad literal index (negative, >= 2^31, fractional) is a NULL read; [1u] and [1.0] read element 1'
+- id: key_chains/index_size
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: a trailing list index (or one before another index) reads only a list (PostgreSQL jsonb and MySQL array guard)'
+- id: key_chains/index_size
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Real defect. v0.34.0: a trailing list index (or one before another index) reads only a list (PostgreSQL jsonb and MySQL array guard)'
+- id: key_chains/index_uint_literal
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: a bad literal index (negative, >= 2^31, fractional) is a NULL read; [1u] and [1.0] read element 1'
+- id: key_chains/index_uint_literal
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  reason: 'Real defect. v0.34.0: a bad literal index (negative, >= 2^31, fractional) is a NULL read; [1u] and [1.0] read element 1'
+- id: key_chains/index_uint_literal
+  dialects:
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: a bad literal index (negative, >= 2^31, fractional) is a NULL read; [1u] and [1.0] read element 1'
+- id: key_chains/list_index_index_index
+  dialects:
+  - mysql
+  - postgresql
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/list_index_schema_index_field
+  dialects:
+  - mysql
+  - postgresql
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/loop_has_dyn_index_field
+  dialects:
+  - spark
+  reason: 'Real defect. v0.34.0: has() on a loop element: SQLite tests r.type = ''object'' first; Spark refuses'
+- id: key_chains/loop_has_dyn_index_field
+  dialects:
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: has() on a loop element: SQLite tests r.type = ''object'' first; Spark refuses'
+- id: key_chains/loop_has_index_field
+  dialects:
+  - spark
+  reason: 'Real defect. v0.34.0: has() on a loop element: SQLite tests r.type = ''object'' first; Spark refuses'
+- id: key_chains/loop_has_index_field
+  dialects:
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: has() on a loop element: SQLite tests r.type = ''object'' first; Spark refuses'
+- id: key_chains/loop_has_index_field_json_column
+  dialects:
+  - spark
+  reason: 'Real defect. v0.34.0: has() on a loop element: SQLite tests r.type = ''object'' first; Spark refuses'
+- id: key_chains/loop_has_index_field_json_column
+  dialects:
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: has() on a loop element: SQLite tests r.type = ''object'' first; Spark refuses'
+- id: key_chains/loop_not_has_index_field
+  dialects:
+  - spark
+  reason: 'Real defect. v0.34.0: has() on a loop element: SQLite tests r.type = ''object'' first; Spark refuses'
+- id: key_chains/loop_not_has_index_field
+  dialects:
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: has() on a loop element: SQLite tests r.type = ''object'' first; Spark refuses'
+- id: key_chains/loop_tree_all_has
+  dialects:
+  - spark
+  reason: 'Real defect. v0.34.0: has() on a loop element: SQLite tests r.type = ''object'' first; Spark refuses'
+- id: key_chains/loop_tree_all_has
+  dialects:
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: has() on a loop element: SQLite tests r.type = ''object'' first; Spark refuses'
+- id: key_chains/loop_tree_exists_has
+  dialects:
+  - spark
+  reason: 'Real defect. v0.34.0: has() on a loop element: SQLite tests r.type = ''object'' first; Spark refuses'
+- id: key_chains/loop_tree_exists_has
+  dialects:
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: has() on a loop element: SQLite tests r.type = ''object'' first; Spark refuses'
+- id: key_chains/loop_tree_exists_has_negated
+  dialects:
+  - spark
+  reason: 'Real defect. v0.34.0: has() on a loop element: SQLite tests r.type = ''object'' first; Spark refuses'
+- id: key_chains/loop_tree_exists_has_negated
+  dialects:
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: has() on a loop element: SQLite tests r.type = ''object'' first; Spark refuses'
+- id: key_chains/loop_tree_exists_has_one_key
+  dialects:
+  - spark
+  - sqlite
+  reason: 'Real defect. v0.34.0: has() on a loop element: SQLite tests r.type = ''object'' first; Spark refuses'
+- id: key_chains/loop_tree_exists_not_has
+  dialects:
+  - spark
+  - sqlite
+  reason: 'Real defect. v0.34.0: has() on a loop element: SQLite tests r.type = ''object'' first; Spark refuses'
+- id: key_chains/loop_tree_exists_not_has_one_key
+  dialects:
+  - spark
+  - sqlite
+  reason: 'Real defect. v0.34.0: has() on a loop element: SQLite tests r.type = ''object'' first; Spark refuses'
+- id: key_chains/loop_tree_exists_one_has
+  dialects:
+  - spark
+  reason: 'Real defect. v0.34.0: has() on a loop element: SQLite tests r.type = ''object'' first; Spark refuses'
+- id: key_chains/loop_tree_exists_one_has
+  dialects:
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: has() on a loop element: SQLite tests r.type = ''object'' first; Spark refuses'
+- id: key_chains/loop_tree_filter_has
+  dialects:
+  - spark
+  reason: 'Real defect. v0.34.0: has() on a loop element: SQLite tests r.type = ''object'' first; Spark refuses'
+- id: key_chains/loop_tree_in_field_field
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/loop_tree_in_field_field
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/loop_tree_in_index_index
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/loop_tree_in_index_index
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/not_has_corrupt_record_key
+  dialects:
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: Spark from_json needs map(''columnNameOfCorruptRecord'', ''-'') for an outermost _corrupt_record field'
+- id: key_chains/paren_in
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/paren_in
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/trailing_index_equals
+  dialects:
+  - mysql
+  - postgresql
+  reason: 'Real defect. v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/trailing_index_equals_negated
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/trailing_index_equals_negated
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Real defect. v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/trailing_index_not_equals
+  dialects:
+  - bigquery
+  - spark
+  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
+- id: key_chains/trailing_index_not_equals
+  dialects:
+  - duckdb
+  - mysql
+  - postgresql
+  - sqlite
+  reason: 'Real defect. v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
