@@ -699,6 +699,129 @@ def _generated_name(base: str, n: int, max_length: int | None) -> str:
     return base + suffix
 
 
+def _paren_chain_operand(node: Branch) -> Tree[Token] | None:
+    """For the operand of a field or index step that is parenthesized,
+    ``(t.doc)`` or ``((tree)["a"])``, the innermost ``member`` node inside
+    the parentheses, seen through every pair and the single-child precedence
+    wrappers between them. None where the operand has no parentheses or holds
+    more than a single chain (``(a + b)``). Parentheses are no node of CEL's
+    syntax tree (conformance SPEC.md, "Limits"), so ``(x).k`` is ``x.k``."""
+    crossed = False
+    last_member: Tree[Token] | None = None
+    current: Branch = node
+    while isinstance(current, Tree) and len(current.children) == 1:
+        if current.data == "paren_expr":
+            crossed = True
+        elif current.data == "member":
+            last_member = current
+        inner = current.children[0]
+        if not isinstance(inner, Tree):
+            break
+        current = inner
+    if not crossed or last_member is None:
+        return None
+    # The innermost member must sit inside the last pair of parentheses.
+    probe: Branch = last_member
+    while isinstance(probe, Tree) and len(probe.children) == 1:
+        if probe.data == "paren_expr":
+            return None
+        probe = probe.children[0]
+    return last_member
+
+
+# The class of a node for _fold_json_key_indexes: a JSON value, or the name
+# of a table of the schemas.
+_JSON_VALUE = ""
+
+
+def _fold_json_key_indexes(
+    tree: Branch,
+    is_json_variable: Callable[[str], bool],
+    is_table: Callable[[str], bool],
+    is_json_column: Callable[[str, str], bool],
+    validate_key: Callable[[str], None],
+) -> None:
+    """Rewrite, in ``tree`` itself, each index by a string literal on a JSON
+    value (``tree["a"]``, ``tree.a["b"]``, ``product.metadata["specs"]``) as
+    the field of that name (``tree.a``): the two are the same step, so a key
+    chain is the field chain with its keys and is written by the same path
+    builder in every context (conformance SPEC.md, "JSON key chains"). Each
+    key is checked by ``validate_key`` as it is folded, so a key that is not a
+    plain name is refused at any step of a chain ("Keys that are not plain
+    names").
+
+    A JSON value is a JSON variable (``is_json_variable``) that no iteration
+    variable around it hides, a JSON column of a table (``table.col``,
+    ``is_json_column``) and any field or key-index step on one. An index after
+    a list index (``t.rows[0]["a"]``) starts no chain and stays as it is.
+
+    One pass down the tree to record the iteration variables in scope, then
+    one pass up that classifies each node once from its child's class: linear
+    in the size of the tree, whatever the length of a chain. Iterative."""
+    order: list[tuple[Tree[Token], frozenset[str]]] = []
+    pending: list[tuple[Branch, frozenset[str]]] = [(tree, frozenset())]
+    while pending:
+        node, scope = pending.pop()
+        if not isinstance(node, Tree):
+            continue
+        order.append((node, scope))
+        children = node.children
+        if (
+            node.data == "member_dot_arg"
+            and len(children) > 2
+            and str(children[1]) in _BINDING_MACROS
+            and isinstance(children[2], Tree)
+        ):
+            args = children[2].children
+            var_node = _ident_node(args[0]) if args else None
+            if var_node is not None:
+                inner = scope | {str(var_node.children[0])}
+                pending.extend((arg, inner) for arg in args[1:])
+                pending.append((args[0], scope))
+                pending.append((children[0], scope))
+                continue
+        pending.extend((child, scope) for child in children if isinstance(child, Tree))
+    # A node's class: _JSON_VALUE, a table's name, or absent for neither.
+    classes: dict[int, str] = {}
+    for node, scope in reversed(order):
+        data = node.data
+        children = node.children
+        cls: str | None = None
+        if data == "ident":
+            name = str(children[0])
+            if name not in scope:
+                if is_json_variable(name):
+                    cls = _JSON_VALUE
+                elif is_table(name):
+                    cls = name
+        elif data in ("member", "primary") and len(children) == 1:
+            cls = classes.get(id(children[0]))
+        elif data in ("member_dot", "member_index") and len(children) == 2:
+            # A parenthesized operand that is a JSON value or a table is the
+            # operand itself: the parentheses are dropped, so the chain is
+            # one path for every reader of the tree (_collect_json_chain).
+            operand = _paren_chain_operand(children[0])
+            if operand is not None and classes.get(id(operand)) is not None:
+                children[0] = operand
+        if data == "member_dot" and len(children) == 2:
+            inner_cls = classes.get(id(children[0]))
+            if inner_cls == _JSON_VALUE or (
+                inner_cls is not None and is_json_column(inner_cls, str(children[1]))
+            ):
+                cls = _JSON_VALUE
+        elif data == "member_index" and len(children) == 2:
+            if classes.get(id(children[0])) == _JSON_VALUE:
+                key = _get_literal_token(children[1])
+                if key is not None and _is_string_token(key):
+                    raw_key = _strip_quotes(str(key))
+                    validate_key(raw_key)
+                    node.data = "member_dot"
+                    node.children = [children[0], Token("IDENT", raw_key)]
+                    cls = _JSON_VALUE
+        if cls is not None:
+            classes[id(node)] = cls
+
+
 def dismantle(tree: Branch) -> None:
     """Take the parse tree ``tree`` apart from the leaves up, iteratively, so
     that freeing it does not recurse once for each level of a deep tree,
@@ -924,6 +1047,13 @@ class Converter(Interpreter[Token, None]):
             self._column_aliases,
             self._dialect.generated_name_max_length(),
             self._dialect.validate_iteration_variable_name,
+        )
+        _fold_json_key_indexes(
+            tree,
+            self._json_variables.__contains__,
+            self._schemas.__contains__,
+            self._is_field_json,
+            self._dialect.validate_json_key,
         )
         self._accumulator_like_names = None
         self._free_names = None
@@ -4735,11 +4865,11 @@ class Converter(Interpreter[Token, None]):
                 # Nested JSON field existence: table.col.k1.k2...
                 if len(parts) >= 3:
                     column = parts[0]
-
-                    def write_column() -> None:
-                        self._visit_json_root(root_node)
-                        self._w.write(f".{column}")
-
+                    # The column through _json_path_base, which checks it as
+                    # a column name, as every JSON column base is.
+                    write_column, _ = self._json_path_base(
+                        root_node, parts, root_is_column=False
+                    )
                     self._dialect.write_json_path_existence(
                         self._w,
                         self._is_field_jsonb(table_name, column),
@@ -6887,10 +7017,12 @@ class Converter(Interpreter[Token, None]):
 
     def _json_value_type(self, root: str, parts: list[str]) -> str | None:
         """The declared CEL type of ``root.<parts>``, where ``root`` is a JSON
-        variable and the path is one key: the type of the variable's values."""
-        if len(parts) != 1:
+        variable and the path is one key: the type of the variable's values.
+        Below a ``dyn`` variable every key is ``dyn``, at any depth."""
+        value_type = self._json_value_types.get(root)
+        if len(parts) != 1 and value_type != "dyn":
             return None
-        return self._json_value_types.get(root)
+        return value_type
 
     def _json_list_element_type(self, tree: Branch) -> str | None:
         """For ``v.k[i]`` (``tree``, parentheses ignored), ``i`` an int
@@ -6958,7 +7090,9 @@ class Converter(Interpreter[Token, None]):
         a field of a JSON column, or of the iteration variable of a
         comprehension over a JSON list of objects. Not a value of a JSON
         variable: that is a number only where its declared value type says so
-        (``_is_json_number_access``)."""
+        (``_is_json_number_access``), except a ``dyn`` one, whose keys are
+        ``dyn`` at any depth, as a JSON column's are (SPEC.md, "Missing keys
+        and JSON null", a key of a ``dyn`` variable)."""
         if self._is_untyped_json_element(tree):
             return True
         if self._json_access_steps(tree) == 0:
@@ -6970,6 +7104,7 @@ class Converter(Interpreter[Token, None]):
             root is not None
             and not self._is_comprehension_var(root)
             and self._is_json_variable_root(root)
+            and self._json_value_types.get(root) != "dyn"
         )
 
     def _write_as_json_number(self, tree: Branch) -> None:
@@ -7203,6 +7338,9 @@ class Converter(Interpreter[Token, None]):
         if root_is_column:
             return visit_root, parts
         json_col = parts[0]
+        # The JSON column is a column name, checked as one (reserved words,
+        # length); only the keys of the path below it are JSON keys.
+        self._dialect.validate_column_name(json_col)
 
         def write_base() -> None:
             visit_root()
@@ -7232,6 +7370,10 @@ class Converter(Interpreter[Token, None]):
             else:
                 break
             node = node.children[0]
+            # Parentheses around the operand are no step (_paren_chain_operand).
+            inner = _paren_chain_operand(node)
+            if inner is not None:
+                node = inner
             # Unwrap single-child wrappers
             while isinstance(node, Tree) and node.data in ("member", "primary") and len(node.children) == 1:
                 node = node.children[0]
