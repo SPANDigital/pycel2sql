@@ -299,7 +299,7 @@ def _checked_list_index(token: Token) -> int:
             "negative array index not supported",
             f"array index {idx} is negative",
         )
-    if idx > 2**31:
+    if idx > 2**31 - 1:
         raise InvalidArgumentsError(
             "array index overflow",
             f"array index {idx} is too large",

@@ -107,11 +107,14 @@ def test_negative_index_refused_in_a_path(cel: str) -> None:
         convert(cel, dialect=PG, json_variables=DYN)
 
 
-def test_index_at_int32_edge_keeps_member_index_rule() -> None:
-    # member_index accepts 2^31 (its check is > 2^31); a path step agrees.
-    assert convert('tree.rows[2147483648].a == "x"', dialect=PG, json_variables=DYN) == (
-        "tree->'rows'->2147483648->>'a' = 'x'"
+def test_index_at_int32_edge() -> None:
+    # PostgreSQL's JSON index operators take int4: 2^31 - 1 converts, 2^31 is refused.
+    assert convert('tree.rows[2147483647].a == "x"', dialect=PG, json_variables=DYN) == (
+        "tree->'rows'->2147483647->>'a' = 'x'"
     )
+    for cel in ('tree.rows[2147483648].a == "x"', 'tree.rows[2147483648] == "x"'):
+        with pytest.raises(InvalidArgumentsError):
+            convert(cel, dialect=PG, json_variables=DYN)
 
 
 def test_mysql_second_index_guards_first_list_only() -> None:
