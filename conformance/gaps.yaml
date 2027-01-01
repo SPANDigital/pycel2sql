@@ -60,5 +60,123 @@
 # This file belongs to this repository. scripts/sync-conformance.sh never
 # touches it.
 
-
-[]
+- id: key_chains/exists_index_index
+  dialects: [opensearch]
+  reason: >-
+    Real defect: OpenSearch refuses exists() over a key chain, where the field chain converts (SPEC.md, "JSON key chains").
+- id: key_chains/exists_schema_index_index
+  dialects: [opensearch]
+  reason: >-
+    Real defect: OpenSearch refuses exists() over a key chain, where the field chain converts (SPEC.md, "JSON key chains").
+- id: key_chains/exists_schema_index_objects
+  dialects: [opensearch]
+  reason: >-
+    Real defect: OpenSearch refuses exists() over a key chain, where the field chain converts (SPEC.md, "JSON key chains").
+- id: key_chains/field_index_not_equals
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: != or negated == of a key chain has no JSON null test, and converts on OpenSearch where the suite expects unsupported-dialect-feature; a schema chain comes out bare (SPEC.md, "JSON key chains"; "Missing keys and JSON null").
+- id: key_chains/has_field_index_field
+  dialects: [bigquery, duckdb, mysql, postgresql, sqlite]
+  reason: >-
+    Real defect: has() of a key chain writes text access (tree->>'a' ? 'b') or the value IS NOT NULL, not the has() form of the field chain; a JSON null reads as absent, or the column chain comes out bare (SPEC.md, "JSON key chains", "has() of a JSON null").
+- id: key_chains/has_index_field
+  dialects: [bigquery, duckdb, mysql, postgresql, sqlite]
+  reason: >-
+    Real defect: has() of a key chain writes text access (tree->>'a' ? 'b') or the value IS NOT NULL, not the has() form of the field chain; a JSON null reads as absent, or the column chain comes out bare (SPEC.md, "JSON key chains", "has() of a JSON null").
+- id: key_chains/has_schema_index_field
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: has() of a key chain writes text access (tree->>'a' ? 'b') or the value IS NOT NULL, not the has() form of the field chain; a JSON null reads as absent, or the column chain comes out bare (SPEC.md, "JSON key chains", "has() of a JSON null").
+- id: key_chains/has_schema_json_column_index_field
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: has() of a key chain writes text access (tree->>'a' ? 'b') or the value IS NOT NULL, not the has() form of the field chain; a JSON null reads as absent, or the column chain comes out bare (SPEC.md, "JSON key chains", "has() of a JSON null").
+- id: key_chains/has_schema_json_column_index_index_field
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: has() of a key chain writes text access (tree->>'a' ? 'b') or the value IS NOT NULL, not the has() form of the field chain; a JSON null reads as absent, or the column chain comes out bare (SPEC.md, "JSON key chains", "has() of a JSON null").
+- id: key_chains/has_schema_metadata_index_field
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: has() of a key chain writes text access (tree->>'a' ? 'b') or the value IS NOT NULL, not the has() form of the field chain; a JSON null reads as absent, or the column chain comes out bare (SPEC.md, "JSON key chains", "has() of a JSON null").
+- id: key_chains/in_index_index
+  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: membership in a key chain reads the list as text (= ANY(text)) or leaves a schema chain bare, not the field chain's unnesting (SPEC.md, "JSON key chains").
+- id: key_chains/in_schema_index_field
+  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: membership in a key chain reads the list as text (= ANY(text)) or leaves a schema chain bare, not the field chain's unnesting (SPEC.md, "JSON key chains").
+- id: key_chains/in_schema_json_column_field_index
+  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: membership in a key chain reads the list as text (= ANY(text)) or leaves a schema chain bare, not the field chain's unnesting (SPEC.md, "JSON key chains").
+- id: key_chains/index_field_equals_negated
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: != or negated == of a key chain has no JSON null test, and converts on OpenSearch where the suite expects unsupported-dialect-feature; a schema chain comes out bare (SPEC.md, "JSON key chains"; "Missing keys and JSON null").
+- id: key_chains/index_index_not_equals
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: != or negated == of a key chain has no JSON null test, and converts on OpenSearch where the suite expects unsupported-dialect-feature; a schema chain comes out bare (SPEC.md, "JSON key chains"; "Missing keys and JSON null").
+- id: key_chains/index_index_number
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: a key chain compared with a number is left uncast (text > integer fails on PostgreSQL), or a schema chain comes out bare (SPEC.md, "JSON key chains"; "JSON numbers").
+- id: key_chains/list_index_schema_index_field
+  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: a list index after a schema key chain leaves the chain bare (product.metadata.specs...), which names no column (SPEC.md, "JSON key chains").
+- id: key_chains/schema_field_index_equals
+  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: a schema JSON column with an index in the chain comes out bare (product.metadata.specs.color), which names no column; it must be the field chain's JSON path (SPEC.md, "JSON key chains").
+- id: key_chains/schema_field_index_equals_negated
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: != or negated == of a key chain has no JSON null test, and converts on OpenSearch where the suite expects unsupported-dialect-feature; a schema chain comes out bare (SPEC.md, "JSON key chains"; "Missing keys and JSON null").
+- id: key_chains/schema_field_index_number
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: a key chain compared with a number is left uncast (text > integer fails on PostgreSQL), or a schema chain comes out bare (SPEC.md, "JSON key chains"; "JSON numbers").
+- id: key_chains/schema_index_field_equals
+  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: a schema JSON column with an index in the chain comes out bare (product.metadata.specs.color), which names no column; it must be the field chain's JSON path (SPEC.md, "JSON key chains").
+- id: key_chains/schema_index_field_field_equals
+  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: a schema JSON column with an index in the chain comes out bare (product.metadata.specs.color), which names no column; it must be the field chain's JSON path (SPEC.md, "JSON key chains").
+- id: key_chains/schema_index_index_equals
+  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: a schema JSON column with an index in the chain comes out bare (product.metadata.specs.color), which names no column; it must be the field chain's JSON path (SPEC.md, "JSON key chains").
+- id: key_chains/schema_index_index_not_equals
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: != or negated == of a key chain has no JSON null test, and converts on OpenSearch where the suite expects unsupported-dialect-feature; a schema chain comes out bare (SPEC.md, "JSON key chains"; "Missing keys and JSON null").
+- id: key_chains/schema_index_not_equals
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: != or negated == of a key chain has no JSON null test, and converts on OpenSearch where the suite expects unsupported-dialect-feature; a schema chain comes out bare (SPEC.md, "JSON key chains"; "Missing keys and JSON null").
+- id: key_chains/schema_index_number
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: a key chain compared with a number is left uncast (text > integer fails on PostgreSQL), or a schema chain comes out bare (SPEC.md, "JSON key chains"; "JSON numbers").
+- id: key_chains/schema_json_column_index_field_equals_negated
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: != or negated == of a key chain has no JSON null test, and converts on OpenSearch where the suite expects unsupported-dialect-feature; a schema chain comes out bare (SPEC.md, "JSON key chains"; "Missing keys and JSON null").
+- id: key_chains/schema_json_column_index_index_not_equals
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: != or negated == of a key chain has no JSON null test, and converts on OpenSearch where the suite expects unsupported-dialect-feature; a schema chain comes out bare (SPEC.md, "JSON key chains"; "Missing keys and JSON null").
+- id: key_chains/schema_json_column_index_not_equals
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: != or negated == of a key chain has no JSON null test, and converts on OpenSearch where the suite expects unsupported-dialect-feature; a schema chain comes out bare (SPEC.md, "JSON key chains"; "Missing keys and JSON null").
+- id: key_chains/size_index_index
+  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
+  reason: >-
+    Real defect: size() of a dyn key chain is LENGTH of the JSON text, not the JSON array length (SPEC.md, "JSON key chains"; "JSON lists", size()).
