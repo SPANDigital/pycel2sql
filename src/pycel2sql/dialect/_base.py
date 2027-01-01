@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import enum
+import re
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from io import StringIO
@@ -33,6 +34,9 @@ class DialectName(enum.StrEnum):
 WriteFunc = Callable[[], None]
 
 
+_LIST_STEP_RE = re.compile(r"\[(0|[1-9][0-9]*)\]")
+
+
 def json_list_step(index: int) -> str:
     """A list index as a step of a JSON key path, ``[0]``: the keys of a path
     are plain names (conformance SPEC.md, "Keys that are not plain names"),
@@ -43,9 +47,18 @@ def json_list_step(index: int) -> str:
 def json_list_step_index(key: str) -> int | None:
     """The index of a list step made by ``json_list_step``, or None for a
     key."""
-    if key.startswith("[") and key.endswith("]"):
-        return int(key[1:-1])
-    return None
+    match = _LIST_STEP_RE.fullmatch(key)
+    return int(match.group(1)) if match else None
+
+
+def check_json_path_key(key: str) -> None:
+    """Refuse, with ``InvalidFieldNameError``, a step of a JSON path that is
+    neither a list step (``json_list_step``) nor a plain name: the dialects
+    write a key inside a SQL string or path, and accept nothing else there,
+    whoever calls them (conformance SPEC.md, "Keys that are not plain
+    names")."""
+    if json_list_step_index(key) is None:
+        validate_json_key_format(key)
 
 
 def json_path_has_list_step(keys: Sequence[str]) -> bool:
@@ -55,11 +68,20 @@ def json_path_has_list_step(keys: Sequence[str]) -> bool:
 
 def json_path(keys: Sequence[str], escape: Callable[[str], str] | None = None) -> str:
     """The JSON path ``$.a[0].b`` of ``keys``, list steps included, each key
-    escaped by ``escape`` (default: a quote doubled, for a SQL string)."""
+    escaped by ``escape`` (default: a quote doubled, for a SQL string). A key
+    that is neither a list step nor a plain name raises
+    ``InvalidFieldNameError``: nothing but a plain name or ``[n]`` reaches
+    the SQL string, whoever calls (conformance SPEC.md, "Keys that are not
+    plain names")."""
     esc = escape or (lambda key: key.replace("'", "''"))
-    return "$" + "".join(
-        key if json_list_step_index(key) is not None else "." + esc(key) for key in keys
-    )
+    parts = []
+    for key in keys:
+        if json_list_step_index(key) is not None:
+            parts.append(key)
+            continue
+        validate_json_key_format(key)
+        parts.append("." + esc(key))
+    return "$" + "".join(parts)
 """Callback that writes a sub-expression to the shared StringIO buffer."""
 
 
@@ -657,6 +679,7 @@ class Dialect(ABC):
         ``->>`` for the index, ``doc->'labels'->>0`` (PostgreSQL)."""
         write_base()
         for key in keys:
+            check_json_path_key(key)
             step = json_list_step_index(key)
             if step is not None:
                 w.write(f"->{step}")

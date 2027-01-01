@@ -26,7 +26,7 @@ from io import StringIO
 from pycel2sql import _reserved_words
 from pycel2sql._errors import UnsupportedDialectFeatureError
 from pycel2sql._utils import BRACES_COUNT_ONLY, _validate_regex_common, validate_sql_field_name
-from pycel2sql.dialect._base import Dialect, WriteFunc, json_list_step_index
+from pycel2sql.dialect._base import Dialect, WriteFunc, json_list_step_index, check_json_path_key
 
 # The dialect's reserved words: conformance SPEC.md, appendix "Reserved
 # words" (generated into pycel2sql._reserved_words).
@@ -384,6 +384,7 @@ class OpenSearchDialect(Dialect):
     def write_json_field_access(
         self, w: StringIO, write_base: WriteFunc, field_name: str, is_final: bool
     ) -> None:
+        check_json_path_key(field_name)
         # object and flat_object sub-fields are addressed by dot path, whether
         # or not the access is the last step of the path. A dotted path has
         # no list index (conformance SPEC.md, "A chain after a list index").
@@ -396,6 +397,7 @@ class OpenSearchDialect(Dialect):
     def write_json_existence(
         self, w: StringIO, is_jsonb: bool, field_name: str, write_base: WriteFunc
     ) -> None:
+        check_json_path_key(field_name)
         # OpenSearch does not index a JSON null, so a key whose value is null
         # cannot be told from a missing one, where CEL's has() is true of it.
         raise _unsupported("has() on a field of a JSON or map value")

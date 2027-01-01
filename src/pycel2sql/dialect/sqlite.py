@@ -10,7 +10,7 @@ from io import StringIO
 from pycel2sql import _reserved_words
 from pycel2sql._errors import UnsupportedDialectFeatureError
 from pycel2sql._utils import validate_sql_field_name
-from pycel2sql.dialect._base import Dialect, WriteFunc, json_path
+from pycel2sql.dialect._base import Dialect, WriteFunc, json_path, check_json_path_key
 
 # A literal datetime() modifier as write_duration writes it: '+1 hours'.
 _SIGNED_MODIFIER_RE = re.compile(r"'[+-][^']*'")
@@ -315,6 +315,7 @@ class SQLiteDialect(Dialect):
     def write_json_field_access(
         self, w: StringIO, write_base: WriteFunc, field_name: str, is_final: bool
     ) -> None:
+        check_json_path_key(field_name)
         escaped = field_name.replace("'", "''")
         w.write("json_extract(")
         write_base()
@@ -354,6 +355,7 @@ class SQLiteDialect(Dialect):
     def write_json_existence(
         self, w: StringIO, is_jsonb: bool, field_name: str, write_base: WriteFunc
     ) -> None:
+        check_json_path_key(field_name)
         escaped = field_name.replace("'", "''")
         w.write("json_type(")
         write_base()

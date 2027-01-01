@@ -288,6 +288,25 @@ def _int_literal(tree: Branch) -> int | None:
     return None
 
 
+def _checked_list_index(token: Token) -> int:
+    """The value of the int literal ``token`` used as a list index, refused
+    with ``InvalidArgumentsError`` where it is negative or too large. Every
+    reader of a literal list index checks it here: ``member_index`` and the
+    list step of a JSON path (``Converter._collect_json_chain``)."""
+    idx = int(str(token))
+    if idx < 0:
+        raise InvalidArgumentsError(
+            "negative array index not supported",
+            f"array index {idx} is negative",
+        )
+    if idx > 2**31:
+        raise InvalidArgumentsError(
+            "array index overflow",
+            f"array index {idx} is too large",
+        )
+    return idx
+
+
 def _children(node: Branch | None) -> list[Branch]:
     """Return a node's children, or [] for a leaf Token / None."""
     return node.children if isinstance(node, Tree) else []
@@ -3593,17 +3612,7 @@ class Converter(Interpreter[Token, None]):
 
         # Array index access
         if index_literal and _is_int_token(index_literal):
-            idx = int(str(index_literal))
-            if idx < 0:
-                raise InvalidArgumentsError(
-                    "negative array index not supported",
-                    f"array index {idx} is negative",
-                )
-            if idx > 2**31:
-                raise InvalidArgumentsError(
-                    "array index overflow",
-                    f"array index {idx} is too large",
-                )
+            idx = _checked_list_index(index_literal)
             if self._json_list_column(obj) is not None:
                 # A list that is the JSON column itself, a dyn variable or a
                 # repeated JSON column: the index is the path, read as text
@@ -7471,7 +7480,7 @@ class Converter(Interpreter[Token, None]):
                 if key is not None and parts and id(node) in self._json_list_steps:
                     # A list index with keys after it is a step of the one
                     # path, kept as JSON ("A chain after a list index").
-                    parts.append(json_list_step(int(str(key))))
+                    parts.append(json_list_step(_checked_list_index(key)))
                     node = node.children[0]
                     inner = _paren_chain_operand(node)
                     if inner is not None:

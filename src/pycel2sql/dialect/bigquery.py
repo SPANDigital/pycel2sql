@@ -8,6 +8,7 @@ from io import StringIO
 from pycel2sql import _reserved_words
 from pycel2sql._utils import convert_re2_to_re2_native, validate_sql_field_name
 from pycel2sql.dialect._base import (
+    check_json_path_key,
     Dialect,
     WriteFunc,
     json_path,
@@ -196,6 +197,7 @@ class BigQueryDialect(Dialect):
     def write_json_field_access(
         self, w: StringIO, write_base: WriteFunc, field_name: str, is_final: bool
     ) -> None:
+        check_json_path_key(field_name)
         escaped = field_name.replace("\\", "\\\\").replace("'", "\\'")
         if is_final:
             w.write("JSON_VALUE(")
@@ -254,6 +256,7 @@ class BigQueryDialect(Dialect):
     def write_json_existence(
         self, w: StringIO, is_jsonb: bool, field_name: str, write_base: WriteFunc
     ) -> None:
+        check_json_path_key(field_name)
         self.write_json_path_existence(w, is_jsonb, write_base, [field_name])
 
     def write_json_path_existence(

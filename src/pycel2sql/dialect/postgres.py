@@ -14,6 +14,7 @@ from pycel2sql._analysis_types import (
 )
 from pycel2sql._utils import convert_re2_to_posix, validate_field_name
 from pycel2sql.dialect._base import (
+    check_json_path_key,
     Dialect,
     WriteFunc,
     json_list_step_index,
@@ -223,6 +224,7 @@ class PostgresDialect(Dialect):
     def write_json_field_access(
         self, w: StringIO, write_base: WriteFunc, field_name: str, is_final: bool
     ) -> None:
+        check_json_path_key(field_name)
         write_base()
         step = json_list_step_index(field_name)
         if step is not None:
@@ -249,6 +251,7 @@ class PostgresDialect(Dialect):
     def write_json_existence(
         self, w: StringIO, is_jsonb: bool, field_name: str, write_base: WriteFunc
     ) -> None:
+        check_json_path_key(field_name)
         # x->'k', on jsonb as on json: x ? 'k' is true where x is a list
         # holding the string k, or that string itself, where CEL fails
         # (conformance SPEC.md, "has() where CEL fails", key_chains/
@@ -274,6 +277,7 @@ class PostgresDialect(Dialect):
         w.write("jsonb_extract_path(")
         write_base()
         for key in keys:
+            check_json_path_key(key)
             # A list index is named as text, which indexes an array.
             step = json_list_step_index(key)
             escaped = str(step) if step is not None else key.replace("'", "''")

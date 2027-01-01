@@ -8,7 +8,12 @@ import time
 import pytest
 
 from pycel2sql import convert
-from pycel2sql._errors import MaxDepthExceededError, UnsupportedDialectFeatureError
+from pycel2sql._errors import (
+    InvalidArgumentsError,
+    MaxDepthExceededError,
+    UnsupportedDialectFeatureError,
+)
+from pycel2sql.dialect.mysql import MySQLDialect
 from pycel2sql.dialect.bigquery import BigQueryDialect
 from pycel2sql.dialect.opensearch import OpenSearchDialect
 from pycel2sql.dialect.postgres import PostgresDialect
@@ -79,17 +84,37 @@ def test_spark_has_after_index() -> None:
         " map_contains_key(from_json(get_json_object(tree, '$.rows[0]'),"
         " 'STRUCT<`a`: MAP<STRING, STRING>>').`a`, 'b') END"
     )
-    # A parent that is the element itself.
-    assert convert("has(tree.rows[0].b)", dialect=SparkDialect(), json_variables=DYN) == (
-        "CASE WHEN get_json_object(tree, '$.rows[0]') IS NOT NULL THEN"
-        " map_contains_key(from_json(get_json_object(tree, '$.rows[0]'),"
-        " 'MAP<STRING, STRING>'), 'b') END"
+    # A key read directly off the element: Spark has no exact test (a string
+    # element holding object text would read as an object), so it refuses.
+    for cel in ("has(tree.rows[0].b)", "!has(tree.rows[0].b)", 'has(tree["rows"][0]["b"])'):
+        with pytest.raises(UnsupportedDialectFeatureError):
+            convert(cel, dialect=SparkDialect(), json_variables=DYN)
+
+
+@pytest.mark.parametrize("dialect", [PG, MySQLDialect(), SparkDialect()], ids=["pg", "my", "spark"])
+@pytest.mark.parametrize("index", [2**31 + 1, 2**63 - 1, 9999999999])
+def test_index_bounds_checked_in_a_path(dialect: object, index: int) -> None:
+    # The list step of a path takes the bounds checks of member_index: past
+    # the int32 edge, and at the int64 edge, both forms raise.
+    for cel in (f'tree.rows[{index}] == "x"', f'tree.rows[{index}].a == "x"', f"has(tree.rows[{index}].a.b)"):
+        with pytest.raises(InvalidArgumentsError):
+            convert(cel, dialect=dialect, json_variables=DYN)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("cel", ['tree.rows[-1] == "x"', 'tree.rows[-1].a == "x"'])
+def test_negative_index_refused_in_a_path(cel: str) -> None:
+    with pytest.raises(InvalidArgumentsError):
+        convert(cel, dialect=PG, json_variables=DYN)
+
+
+def test_index_at_int32_edge_keeps_member_index_rule() -> None:
+    # member_index accepts 2^31 (its check is > 2^31); a path step agrees.
+    assert convert('tree.rows[2147483648].a == "x"', dialect=PG, json_variables=DYN) == (
+        "tree->'rows'->2147483648->>'a' = 'x'"
     )
 
 
 def test_mysql_second_index_guards_first_list_only() -> None:
-    from pycel2sql.dialect.mysql import MySQLDialect
-
     assert convert(
         'tree.rows[0].a.labels[0] == "q"', dialect=MySQLDialect(), json_variables=DYN
     ) == "CASE WHEN JSON_TYPE(tree->'$.rows') = 'ARRAY' THEN tree->>'$.rows[0].a.labels[0]' END = 'q'"
@@ -108,3 +133,42 @@ def test_postgres_has_one_key_is_arrow_on_jsonb() -> None:
     assert convert("has(tree.rows[0].a.b)", dialect=PG, json_variables=DYN) == (
         "tree->'rows'->0->'a'->'b' IS NOT NULL"
     )
+
+
+_PATH_SHAPED_KEYS = ["[0]", "0abc", "1'--", "a[0]", "[1'--]", "a'b", 'a"b', "a\\b", "a`b", "a.b"]
+
+
+@pytest.mark.parametrize("key", _PATH_SHAPED_KEYS)
+@pytest.mark.parametrize("parameterized", [False, True], ids=["inline", "params"])
+def test_path_shaped_keys_refused_everywhere(key: str, parameterized: bool) -> None:
+    from pycel2sql import convert_parameterized
+    from pycel2sql._errors import InvalidFieldNameError
+    from pycel2sql.dialect import get_dialect
+
+    lit = '"' + key.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    for name in ("postgresql", "mysql", "sqlite", "duckdb", "bigquery", "spark", "opensearch"):
+        for cel in (f'tree[{lit}] == "x"', f'tree.rows[0][{lit}].b == "x"', f"!has(tree[{lit}].b)"):
+            with pytest.raises(InvalidFieldNameError):
+                (convert_parameterized if parameterized else convert)(
+                    cel, dialect=get_dialect(name), json_variables=DYN
+                )
+
+
+@pytest.mark.parametrize("key", [k for k in _PATH_SHAPED_KEYS if k != "[0]"])
+def test_dialect_path_writers_refuse_non_plain_keys(key: str) -> None:
+    from io import StringIO
+
+    from pycel2sql._errors import InvalidFieldNameError
+    from pycel2sql.dialect import get_dialect
+    from pycel2sql.dialect._base import json_path
+
+    with pytest.raises(InvalidFieldNameError):
+        json_path(["a", key])
+    for name in ("postgresql", "mysql", "sqlite", "duckdb", "bigquery", "spark", "opensearch"):
+        dialect = get_dialect(name)
+        w = StringIO()
+        for write in (dialect.write_json_path, dialect.write_json_path_as_json):
+            with pytest.raises(InvalidFieldNameError):
+                write(w, lambda: w.write("x"), ["a", key])
+        with pytest.raises(InvalidFieldNameError):
+            dialect.write_json_existence(w, True, key, lambda: w.write("x"))

@@ -40,6 +40,7 @@ from pycel2sql._utils import (
     mask_regex_literals,
 )
 from pycel2sql.dialect._base import (
+    check_json_path_key,
     Dialect,
     WriteFunc,
     json_list_step_index,
@@ -396,6 +397,7 @@ class SparkDialect(Dialect):
     def write_json_field_access(
         self, w: StringIO, write_base: WriteFunc, field_name: str, is_final: bool
     ) -> None:
+        check_json_path_key(field_name)
         # Spark's get_json_object always returns a string; the same function is
         # used for both intermediate and final access (no JSON_QUERY equivalent).
         escaped = field_name.replace("'", "''")
@@ -447,6 +449,7 @@ class SparkDialect(Dialect):
     def write_json_existence(
         self, w: StringIO, is_jsonb: bool, field_name: str, write_base: WriteFunc
     ) -> None:
+        check_json_path_key(field_name)
         self.write_json_path_existence(w, is_jsonb, write_base, [field_name])
 
     def write_json_path_existence(
@@ -462,6 +465,8 @@ class SparkDialect(Dialect):
         # the parent is missing or not an object, as CEL fails there (a string
         # holding object text included, which get_json_object would read as
         # an object).
+        for key in keys:
+            check_json_path_key(key)
         last = keys[-1].replace("'", "''")
         if len(keys) == 1:
             w.write("array_contains(json_object_keys(")
@@ -476,6 +481,15 @@ class SparkDialect(Dialect):
         steps = [i for i, key in enumerate(parent) if json_list_step_index(key) is not None]
         element = steps[-1] + 1 if steps else 0
         inside = parent[element:]
+        if steps and not inside:
+            # The key is read off the list element itself, which Spark has no
+            # exact test for: get_json_object gives a string element without
+            # its quotes, so the string "{\"b\":null}" would read as an
+            # object holding b, where CEL fails.
+            raise UnsupportedDialectFeatureError(
+                "has() of a key of a JSON list element is not supported by this dialect",
+                "SparkDialect has no exact test for a key read directly off a list element",
+            )
         schema = "MAP<STRING, STRING>"
         for key in reversed(inside):
             schema = f"STRUCT<`{key}`: {schema}>"

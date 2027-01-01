@@ -7,7 +7,7 @@ from io import StringIO
 
 from pycel2sql import _reserved_words
 from pycel2sql._utils import convert_re2_to_re2_native, validate_sql_field_name
-from pycel2sql.dialect._base import Dialect, WriteFunc, json_list_step_index, json_path
+from pycel2sql.dialect._base import Dialect, WriteFunc, json_list_step_index, json_path, check_json_path_key
 
 # The dialect's reserved words: conformance SPEC.md, appendix "Reserved
 # words" (generated into pycel2sql._reserved_words).
@@ -184,6 +184,7 @@ class DuckDBDialect(Dialect):
     def write_json_field_access(
         self, w: StringIO, write_base: WriteFunc, field_name: str, is_final: bool
     ) -> None:
+        check_json_path_key(field_name)
         write_base()
         step = json_list_step_index(field_name)
         if step is not None:
@@ -242,6 +243,7 @@ class DuckDBDialect(Dialect):
     def write_json_existence(
         self, w: StringIO, is_jsonb: bool, field_name: str, write_base: WriteFunc
     ) -> None:
+        check_json_path_key(field_name)
         escaped = field_name.replace("'", "''")
         w.write("json_exists(")
         write_base()
