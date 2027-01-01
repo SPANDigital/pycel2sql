@@ -4860,6 +4860,7 @@ class Converter(Interpreter[Token, None]):
         *,
         top: bool,
         negated: bool = False,
+        element_test: str | None = None,
     ) -> None:
         """``has()`` of the JSON path ``keys`` inside ``write_base``, whose
         form ``write_form`` writes. At the top FALSE and NULL select the same
@@ -4867,8 +4868,28 @@ class Converter(Interpreter[Token, None]):
         must be NULL there, and is guarded: ``CASE WHEN <parent is an object>
         THEN <form> END`` (``Dialect.write_json_has_guarded``; conformance
         SPEC.md, "JSON key chains", "``has()`` where CEL fails"). The operand
-        of ``NOT`` that is a ``CASE`` is in parentheses (``negated``)."""
+        of ``NOT`` that is a ``CASE`` is in parentheses (``negated``).
+
+        ``element_test`` (``Dialect.element_object_test``) is the test that
+        the loop element at the root is an object, made first, at the top
+        too; for one key it is the guard, for a path the test of the parent
+        joins it (SPEC.md, "``has()`` on a loop element")."""
         guard = not top and self._dialect.json_has_needs_object_guard()
+        if element_test is not None:
+            if negated:
+                self._w.write("(")
+            self._w.write(f"CASE WHEN {element_test}")
+            if guard and len(keys) > 1:
+                self._w.write(" AND ")
+                self._dialect.write_json_object_test(
+                    self._w, write_base, keys[:-1], is_jsonb
+                )
+            self._w.write(" THEN ")
+            write_form()
+            self._w.write(" END")
+            if negated:
+                self._w.write(")")
+            return
         parens = negated and (guard or self._dialect.json_path_existence_is_case(keys))
         if parens:
             self._w.write("(")
@@ -4881,6 +4902,25 @@ class Converter(Interpreter[Token, None]):
         if parens:
             self._w.write(")")
 
+    def _loop_element_has_test(self, root: str | None) -> str | None:
+        """For ``has()`` whose root is the iteration variable of a
+        comprehension over a JSON list: refuse it where the dialect cannot
+        write it (Spark), and give the dialect's test that the element is an
+        object (``Dialect.element_object_test``), or None. None for any other
+        root."""
+        if root is None or not self._is_comprehension_var(root):
+            return None
+        if root not in self._json_element_vars:
+            return None
+        if not self._dialect.supports_has_on_json_loop_element():
+            raise UnsupportedDialectFeatureError(
+                "has() of a key of an element of a JSON list in a comprehension"
+                " is not supported by this dialect",
+                f"{type(self._dialect).__name__} reads a string element holding JSON"
+                " text as an object",
+            )
+        return self._dialect.element_object_test(root)
+
     def _visit_has(
         self, args: list[Branch], *, top: bool = True, negated: bool = False
     ) -> None:
@@ -4892,6 +4932,7 @@ class Converter(Interpreter[Token, None]):
         if member_dot:
             table_name = self._get_root_ident(member_dot.children[0])
             field_name = str(member_dot.children[1])
+            element_test = self._loop_element_has_test(table_name)
             # Single-level has() against a flat JSONB variable:
             # has(context.host) -> dialect-specific JSON existence check.
             operand_node = _unwrap_to_data(member_dot.children[0], "member_index")
@@ -4916,6 +4957,7 @@ class Converter(Interpreter[Token, None]):
                     is_jsonb,
                     top=top,
                     negated=negated,
+                    element_test=element_test,
                 )
                 return
             # A path of two or more keys on a JSON variable: a key whose value
@@ -4937,6 +4979,7 @@ class Converter(Interpreter[Token, None]):
                     is_jsonb,
                     top=top,
                     negated=negated,
+                    element_test=element_test,
                 )
                 return
             # Check if the parent object (not the field itself) is a JSON field

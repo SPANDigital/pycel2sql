@@ -235,6 +235,21 @@ def _convert_re2_to_spark(pattern: str) -> tuple[str, bool]:
 # An optionally signed run of digits, as the converter writes an integer literal.
 _INTEGER_LITERAL_RE = re.compile(r"-?[0-9]+")
 
+
+_CORRUPT_RECORD_FIELD = "_corrupt_record"
+
+
+def struct_schema_options(outermost_field: str) -> str:
+    """The third argument of ``from_json`` with a struct schema whose
+    outermost field is ``outermost_field``, with its leading comma, or "".
+    ``from_json`` takes a field named ``_corrupt_record`` for the column of
+    corrupt records and refuses the schema unless it is a nullable STRING, so
+    that column is renamed ``-``, no key (conformance SPEC.md, "``has()`` on
+    BigQuery and Spark", "``_corrupt_record``"; 3.5.3 and 4.3.0)."""
+    if outermost_field == _CORRUPT_RECORD_FIELD:
+        return ", map('columnNameOfCorruptRecord', '-')"
+    return ""
+
 class SparkDialect(Dialect):
     """Apache Spark SQL dialect for CEL-to-SQL conversion."""
 
@@ -504,12 +519,18 @@ class SparkDialect(Dialect):
             w.write(f", '{json_path(parent[:element])}')")
         else:
             write_base()
-        w.write(f", '{schema}')")
+        w.write(f", '{schema}'{struct_schema_options(inside[0])})")
         for key in inside:
             w.write(f".`{key}`")
         w.write(f", '{last}')")
         if steps:
             w.write(" END")
+
+    def supports_has_on_json_loop_element(self) -> bool:
+        # from_json(..., 'ARRAY<STRING>') gives the string "{\"a\":{}}" and
+        # the object {"a":{}} the same text, and a lambda has no path for
+        # get_json_object (3.5.3 and 4.3.0).
+        return False
 
     def json_path_existence_is_case(self, keys: list[str]) -> bool:
         return json_path_has_list_step(keys[:-1])

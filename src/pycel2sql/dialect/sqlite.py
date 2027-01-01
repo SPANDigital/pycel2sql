@@ -744,6 +744,12 @@ class SQLiteDialect(Dialect):
     # AS x. json_each is table-valued (rows of key, value, type, ...): the
     # alias names the row, and the element is its value column.
 
+    def element_object_test(self, iter_var: str) -> str | None:
+        # json_each gives a string element in value as its bare text, which
+        # json_type(r.value, '$.a') parses as JSON: the element's type column
+        # tells them apart (3.51).
+        return f"{iter_var}.type = 'object'"
+
     def write_comprehension_element(self, w: StringIO, iter_var: str) -> None:
         w.write(f"{iter_var}.value")
 

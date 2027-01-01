@@ -768,6 +768,25 @@ class Dialect(ABC):
         write_form()
         w.write(" END")
 
+    def supports_has_on_json_loop_element(self) -> bool:
+        """Whether ``has()`` of a key of the iteration variable of a
+        comprehension over a JSON list can be written. False on Spark, whose
+        elements come through ``from_json(..., 'ARRAY<STRING>')``, which
+        gives a string holding JSON text and an object alike (conformance
+        SPEC.md, "``has()`` on BigQuery and Spark"). Default: True."""
+        return True
+
+    def element_object_test(self, iter_var: str) -> str | None:
+        """A condition true where the iteration variable ``iter_var`` of a
+        comprehension over a JSON list is an object, written before any
+        ``has()`` test on it, at the top too: SQLite's ``json_each`` gives a
+        string element as its bare text, which ``json_type(r.value, '$.a')``
+        parses, so ``r.type = 'object'`` (conformance SPEC.md, "JSON key
+        chains", "``has()`` on a loop element"). ``iter_var`` is an
+        identifier the converter has checked. Default: None, no test, where
+        an element stays JSON."""
+        return None
+
     def json_path_existence_is_case(self, keys: list[str]) -> bool:
         """Whether ``write_json_path_existence`` of ``keys`` writes a bare
         ``CASE ... END``, which ``NOT`` takes in parentheses. Default: False.
