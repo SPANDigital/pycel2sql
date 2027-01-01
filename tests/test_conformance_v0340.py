@@ -483,3 +483,40 @@ def test_null_column_is_in_no_map() -> None:
     # A literal keeps the pinned forms.
     out = convert('"q" in tree.a', dialect=MySQLDialect(), json_variables=DYN)
     assert "COALESCE" not in out
+
+
+ITEMS = {
+    "t": Schema([FieldSchema("items", "jsonb", is_json=True, repeated=True, element_type="jsonb")])
+}
+
+
+@pytest.mark.parametrize(
+    ("dialect", "raw"),
+    [
+        (PostgresDialect(), "ARRAY(SELECT i FROM json_array_elements(t.items) AS i)"),
+        (DuckDBDialect(), "ARRAY(SELECT i FROM UNNEST(CAST(t.items AS JSON[])) AS _t(i))"),
+        (MySQLDialect(), "JSON_ARRAYAGG(i.value)"),
+        (BigQueryDialect(), "ARRAY(SELECT i FROM UNNEST(JSON_QUERY_ARRAY(t.items)) AS i)"),
+    ],
+    ids=lambda v: type(v).__name__ if isinstance(v, Dialect) else "",
+)
+def test_identity_map_keeps_json_elements(dialect: Dialect, raw: str) -> None:
+    # The text of a loop element is for comparisons only: map(i, i) over a
+    # list of objects gives the JSON elements, as before.
+    out = convert("t.items.map(i, i).size() > 0", dialect=dialect, schemas=ITEMS)
+    assert raw in out
+    out = convert('t.items.map(i, i.sku == "a" ? i : i).size() > 0', dialect=dialect, schemas=ITEMS)
+    assert "#>>" not in out and "json_extract_string(i" not in out
+    assert "JSON_VALUE(i)" not in out and "i.value->>'$'" not in out
+
+
+def test_bigquery_int_index_from_a_json_variable_is_cast_to_int64() -> None:
+    # SAFE_OFFSET takes no FLOAT64: an int read from a JSON variable in the
+    # index arithmetic is cast to INT64.
+    out = convert(
+        'tree.labels[m.n + 1] == "x"',
+        dialect=BigQueryDialect(),
+        json_variables={"tree": "dyn", "m": "int"},
+    )
+    assert "SAFE_OFFSET(CASE WHEN CAST(JSON_VALUE(m, '$.n') AS INT64) + 1 BETWEEN" in out
+    assert "FLOAT64" not in out

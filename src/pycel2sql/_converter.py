@@ -1029,8 +1029,9 @@ class Converter(Interpreter[Token, None]):
         # Iteration variables bound to the elements of a JSON array of objects,
         # each a JSON value, and whether the column is jsonb.
         self._json_element_vars: dict[str, bool] = {}
-        # > 0 while a JSON loop element is written as JSON, not as its text.
-        self._raw_json_elements = 0
+        # > 0 while a JSON loop element standing bare is written as its
+        # text: an operand of a comparison (checklist P).
+        self._text_json_elements = 0
         # The list-index nodes on a JSON value (_fold_json_key_indexes): a
         # step of the JSON path where more steps follow ("A chain after a
         # list index").
@@ -4111,10 +4112,10 @@ class Converter(Interpreter[Token, None]):
         name = str(tree.children[0])
         # Don't validate or alias comprehension iteration variables
         if self._is_comprehension_var(name):
-            if name in self._json_element_vars and not self._raw_json_elements:
-                # An element held as JSON, standing bare as a value: its text
-                # (checklist P; a key read from it, membership in it and its
-                # size read it as JSON, under _raw_json_element()).
+            if name in self._json_element_vars and self._text_json_elements:
+                # An element held as JSON, an operand of a comparison: its
+                # text (checklist P). Anywhere else, a map() result among
+                # them, it stays JSON.
                 self._dialect.write_json_element_text(
                     self._w, name, self._json_element_vars[name]
                 )
@@ -4376,7 +4377,7 @@ class Converter(Interpreter[Token, None]):
             self._visit_child(tree)
             self._w.write(")")
             return
-        self._visit_child(tree)
+        self._visit_as_text(tree)
 
     @staticmethod
     def _is_negation(node: Branch) -> bool:
@@ -5333,7 +5334,7 @@ class Converter(Interpreter[Token, None]):
                 is_jsonb = self._json_root_is_jsonb(table_name)
 
                 def write_operand() -> None:
-                    self._visit_as_json(operand)
+                    self._visit_child(operand)
 
                 self._write_has_guarded(
                     lambda: self._dialect.write_json_existence(
@@ -5388,7 +5389,7 @@ class Converter(Interpreter[Token, None]):
                     parent = member_dot.children[0]
 
                     def write_parent() -> None:
-                        self._visit_as_json(parent)
+                        self._visit_child(parent)
 
                     self._write_has_guarded(
                         lambda: self._dialect.write_json_existence(
@@ -7130,17 +7131,16 @@ class Converter(Interpreter[Token, None]):
         name = str(bare.children[0])
         return name in self._json_element_vars and self._is_comprehension_var(name)
 
-    def _visit_as_json(self, node: Branch) -> None:
+    def _visit_as_text(self, node: Branch) -> None:
         """Visit ``node``; a JSON loop element standing bare is written as
-        JSON, not as its text: the JSON value a key is read from, membership
-        is tested in, or whose size is taken (checklist P). Only the element
-        itself: anything else is visited as anywhere else."""
+        its text (``Dialect.write_json_element_text``), as an operand of a
+        comparison reads it (checklist P)."""
         if self._is_bare_json_element(node):
-            self._raw_json_elements += 1
+            self._text_json_elements += 1
             try:
                 self._visit_child(node)
             finally:
-                self._raw_json_elements -= 1
+                self._text_json_elements -= 1
             return
         self._visit_child(node)
 
@@ -7718,7 +7718,7 @@ class Converter(Interpreter[Token, None]):
     def _write_as_json_number(self, tree: Branch) -> None:
         """Write the JSON value read as text ``tree`` as a number
         (``write_json_number``): ``(i->>'qty')::numeric``."""
-        self._dialect.write_json_number(self._w, lambda: self._visit_child(tree))
+        self._dialect.write_json_number(self._w, lambda: self._visit_as_text(tree))
 
     def _says_number(self, tree: Branch) -> bool:
         """True if ``tree`` is a number to CEL whatever its operands: a
@@ -7958,7 +7958,7 @@ class Converter(Interpreter[Token, None]):
 
         def visit_root() -> None:
             if isinstance(root_node, Tree):
-                self._visit_as_json(root_node)
+                self._visit_child(root_node)
             else:
                 self._w.write(str(root_node))
 
@@ -8065,7 +8065,10 @@ class Converter(Interpreter[Token, None]):
             self._depth += 1
             try:
                 self._check_limits()
-                self._visit_child(index)
+                # An int read from a JSON variable is cast to the integer
+                # type in the arithmetic (m.n + 1): BigQuery's SAFE_OFFSET
+                # takes no FLOAT64.
+                self._write_with_json_int_cast(index)
             finally:
                 self._depth -= 1
 
@@ -8161,7 +8164,7 @@ class Converter(Interpreter[Token, None]):
     def _visit_json_root(self, root_node: TreeT | Token) -> None:
         """Write the root of a JSON chain from ``_collect_json_chain``."""
         if isinstance(root_node, Tree):
-            self._visit_as_json(root_node)
+            self._visit_child(root_node)
         else:
             self._w.write(str(root_node))
 
