@@ -17,6 +17,7 @@ from __future__ import annotations
 import pytest
 
 from pycel2sql import convert
+from pycel2sql._errors import UnsupportedDialectFeatureError
 from pycel2sql.dialect.bigquery import BigQueryDialect
 from pycel2sql.dialect.duckdb import DuckDBDialect
 from pycel2sql.dialect.mysql import MySQLDialect
@@ -65,7 +66,7 @@ class TestJsonObjectElements:
             (
                 SQ,
                 "EXISTS (SELECT 1 FROM json_each(t.items) AS i"
-                " WHERE json_type(i.value, '$.sku') IS NOT NULL)",
+                " WHERE CASE WHEN i.type = 'object' THEN json_type(i.value, '$.sku') IS NOT NULL END)",
             ),
             (
                 DU,
@@ -121,12 +122,12 @@ class TestJsonObjectElements:
             " FROM json_array_elements(t.parts) AS p) END"
         )
 
-    def test_spark_elements_stay_strings(self):
-        # An object comes out of ARRAY<STRING> as its JSON text.
-        assert _convert("t.items.exists(i, has(i.sku.code))", SP) == (
-            "exists(from_json(t.items, 'ARRAY<STRING>'), i ->"
-            " map_contains_key(from_json(i, 'STRUCT<`sku`: MAP<STRING, STRING>>').`sku`, 'code'))"
-        )
+    def test_spark_refuses_has_on_elements(self):
+        # An object and a string holding JSON text both come out of
+        # ARRAY<STRING> as text, so has() of an element's key is refused
+        # (conformance v0.34.0, "has() on a loop element").
+        with pytest.raises(UnsupportedDialectFeatureError):
+            _convert("t.items.exists(i, has(i.sku.code))", SP)
 
     def test_iteration_variable_scope_ends(self):
         # Outside the comprehension a name is no longer a JSON element.
@@ -151,7 +152,9 @@ class TestTextElementsUnchanged:
 class TestNestedMembershipJsonColumn:
     def test_json_column_uses_json_functions(self):
         assert _convert('"m" in t.attrs.specs.finishes', PG) == (
-            "'m' = ANY(ARRAY(SELECT json_array_elements_text(t.attrs->'specs'->'finishes')))"
+            "CASE json_typeof(t.attrs->'specs'->'finishes') WHEN 'array' THEN"
+            " 'm' = ANY(ARRAY(SELECT json_array_elements_text(t.attrs->'specs'->'finishes')))"
+            " WHEN 'object' THEN t.attrs->'specs'->'finishes'->'m' IS NOT NULL END"
         )
 
     def test_json_variable_stays_jsonb(self):

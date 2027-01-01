@@ -63,12 +63,23 @@ class TestMySQLArrays:
             # (conformance SPEC.md, "Missing keys and JSON null").
             ("!(t.page.title in t.page.labels)",
              "NOT (CASE WHEN JSON_TYPE(t.page->'$.title') = 'NULL' THEN FALSE"
-             " ELSE t.page->>'$.title' MEMBER OF(t.page->'$.labels') END)"),
+             " ELSE CASE WHEN t.page->>'$.title' IS NOT NULL THEN CASE"
+             " JSON_TYPE(t.page->'$.labels') WHEN 'ARRAY' THEN t.page->>'$.title'"
+             " MEMBER OF(t.page->'$.labels') WHEN 'OBJECT' THEN t.page->>'$.title'"
+             " MEMBER OF(JSON_KEYS(t.page->'$.labels')) END END END)"),
             ("!(ctx.k in ctx.list)", "NOT (ctx->>'$.k' MEMBER OF(ctx->'$.list'))"),
             ('ctx.k in ["a"]', "ctx->>'$.k' MEMBER OF(JSON_ARRAY('a'))"),
             ("ctx.k in ctx.list", "ctx->>'$.k' MEMBER OF(ctx->'$.list')"),
-            # A column keeps JSON_OVERLAPS, also in a JSON array.
-            ("t.name in t.page.labels", "JSON_OVERLAPS(JSON_ARRAY(t.name), t.page->'$.labels')"),
+            # A column keeps JSON_OVERLAPS in a JSON array; in a map a NULL
+            # column is FALSE, as on PostgreSQL; a key of a JSON column is
+            # dyn, a CASE on its type (v0.34.0).
+            (
+                "t.name in t.page.labels",
+                "CASE JSON_TYPE(t.page->'$.labels') WHEN 'ARRAY' THEN"
+                " JSON_OVERLAPS(JSON_ARRAY(t.name), t.page->'$.labels') WHEN 'OBJECT' THEN"
+                " COALESCE(t.name MEMBER OF(JSON_KEYS(t.page->'$.labels')), CASE WHEN"
+                " t.page->'$.labels' IS NOT NULL THEN FALSE END) END",
+            ),
         ],
     )
     def test_json_value_membership(self, d, cel, want):

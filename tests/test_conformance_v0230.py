@@ -292,14 +292,14 @@ def _json(cel: str, dialect: object) -> str:
     ("dialect", "cel", "want"),
     [
         # An untyped JSON element is taken as the value it is compared with.
-        (PostgresDialect(), "ranks[0] == 5", "(ranks->>0)::numeric = 5"),
-        (MySQLDialect(), "ranks[0] > 2", "(ranks->>'$[0]') + 0 > 2"),
+        (PostgresDialect(), "ranks[0] == 5", "(CASE WHEN jsonb_typeof(ranks) = 'array' THEN ranks->>0 END)::numeric = 5"),
+        (MySQLDialect(), "ranks[0] > 2", "(CASE WHEN JSON_TYPE(ranks) = 'ARRAY' THEN ranks->>'$[0]' END) + 0 > 2"),
         (SQLiteDialect(), "ranks[0] > 2", "(json_extract(ranks, '$[0]')) + 0 > 2"),
         (DuckDBDialect(), "ranks[0] == 5", "(ranks->>0)::DOUBLE = 5"),
         (BigQueryDialect(), "ranks[0] == 5", "CAST(JSON_VALUE(ranks, '$[0]') AS FLOAT64) = 5"),
         (SparkDialect(), "ranks[0] == 5", "(get_json_object(ranks, '$[0]')) + 0 = 5"),
-        (PostgresDialect(), 'labels[0] == "x"', "labels->>0 = 'x'"),
-        (MySQLDialect(), 'labels[0] == "x"', "labels->>'$[0]' = 'x'"),
+        (PostgresDialect(), 'labels[0] == "x"', "CASE WHEN jsonb_typeof(labels) = 'array' THEN labels->>0 END = 'x'"),
+        (MySQLDialect(), 'labels[0] == "x"', "CASE WHEN JSON_TYPE(labels) = 'ARRAY' THEN labels->>'$[0]' END = 'x'"),
         (BigQueryDialect(), 'labels[0] == "x"', "JSON_VALUE(labels, '$[0]') = 'x'"),
         # A declared element type: a chain in parentheses serves the cast.
         (DuckDBDialect(), "nums_doc.nums[0] == 1", "(nums_doc->'nums'->>0)::DOUBLE = 1"),
@@ -312,11 +312,34 @@ def test_json_list_index_compared_with_a_value(dialect: object, cel: str, want: 
 @pytest.mark.parametrize(
     ("dialect", "want"),
     [
-        (PostgresDialect(), "'z' = ANY(ARRAY(SELECT jsonb_array_elements_text(labels)))"),
-        (MySQLDialect(), "JSON_OVERLAPS(JSON_ARRAY('z'), labels)"),
-        (SQLiteDialect(), "EXISTS (SELECT 1 FROM json_each(labels) WHERE value = 'z')"),
-        (BigQueryDialect(), "'z' IN UNNEST(JSON_VALUE_ARRAY(labels))"),
-        (SparkDialect(), "array_contains(from_json(labels, 'ARRAY<STRING>'), 'z')"),
+        # A dyn variable may hold a list or an object (v0.34.0).
+        (
+            PostgresDialect(),
+            "CASE jsonb_typeof(labels) WHEN 'array' THEN 'z' = ANY(ARRAY(SELECT"
+            " jsonb_array_elements_text(labels))) WHEN 'object' THEN labels->'z' IS NOT NULL END",
+        ),
+        (
+            MySQLDialect(),
+            "CASE JSON_TYPE(labels) WHEN 'ARRAY' THEN JSON_OVERLAPS(JSON_ARRAY('z'), labels)"
+            " WHEN 'OBJECT' THEN 'z' MEMBER OF(JSON_KEYS(labels)) END",
+        ),
+        (
+            SQLiteDialect(),
+            "CASE json_type(labels) WHEN 'array' THEN EXISTS (SELECT 1 FROM json_each(labels)"
+            " WHERE value = 'z') WHEN 'object' THEN EXISTS (SELECT 1 FROM json_each(labels)"
+            " WHERE key = 'z') END",
+        ),
+        (
+            BigQueryDialect(),
+            "CASE JSON_TYPE(labels) WHEN 'array' THEN 'z' IN UNNEST(JSON_VALUE_ARRAY(labels))"
+            " WHEN 'object' THEN labels['z'] IS NOT NULL END",
+        ),
+        (
+            SparkDialect(),
+            "CASE WHEN from_json(labels, 'ARRAY<STRING>') IS NOT NULL THEN"
+            " array_contains(from_json(labels, 'ARRAY<STRING>'), 'z') ELSE"
+            " map_contains_key(from_json(labels, 'MAP<STRING, STRING>'), 'z') END",
+        ),
     ],
 )
 def test_dyn_variable_is_a_json_list(dialect: object, want: str) -> None:
@@ -325,8 +348,9 @@ def test_dyn_variable_is_a_json_list(dialect: object, want: str) -> None:
 
 def test_dyn_variable_membership_is_guarded_below_not() -> None:
     assert _json('!("z" in labels)', PostgresDialect()) == (
-        "NOT (CASE WHEN labels IS NOT NULL THEN COALESCE("
-        "'z' = ANY(ARRAY(SELECT jsonb_array_elements_text(labels))), FALSE) END)"
+        "NOT (CASE jsonb_typeof(labels) WHEN 'array' THEN COALESCE("
+        "'z' = ANY(ARRAY(SELECT jsonb_array_elements_text(labels))), FALSE)"
+        " WHEN 'object' THEN labels->'z' IS NOT NULL END)"
     )
 
 

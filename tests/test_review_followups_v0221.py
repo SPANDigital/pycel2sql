@@ -289,23 +289,23 @@ def _typed(cel: str, dialect) -> str:
     ("dialect", "cel", "want"),
     [
         # Was nums_doc->'nums'->>0 = 1: text compared with an integer.
-        (PostgresDialect(), "nums_doc.nums[0] == 1", "(nums_doc->'nums'->>0)::numeric = 1"),
-        (PostgresDialect(), "nums_doc.nums[0] + 1 == 2", "(nums_doc->'nums'->>0)::numeric + 1 = 2"),
+        (PostgresDialect(), "nums_doc.nums[0] == 1", "(CASE WHEN jsonb_typeof(nums_doc->'nums') = 'array' THEN nums_doc->'nums'->>0 END)::numeric = 1"),
+        (PostgresDialect(), "nums_doc.nums[0] + 1 == 2", "(CASE WHEN jsonb_typeof(nums_doc->'nums') = 'array' THEN nums_doc->'nums'->>0 END)::numeric + 1 = 2"),
         (
             PostgresDialect(),
             "nums_doc.nums[0] / 2 == 0",
-            "CAST(nums_doc->'nums'->>0 AS BIGINT) / 2 = 0",
+            "CAST(CASE WHEN jsonb_typeof(nums_doc->'nums') = 'array' THEN nums_doc->'nums'->>0 END AS BIGINT) / 2 = 0",
         ),
-        (PostgresDialect(), "ratios.r[0] > 0.5", "(ratios->'r'->>0)::numeric > 0.5"),
+        (PostgresDialect(), "ratios.r[0] > 0.5", "(CASE WHEN jsonb_typeof(ratios->'r') = 'array' THEN ratios->'r'->>0 END)::numeric > 0.5"),
         (DuckDBDialect(), "nums_doc.nums[0] == 1", "(nums_doc->'nums'->>0)::DOUBLE = 1"),
-        (MySQLDialect(), "nums_doc.nums[0] == 1", "(nums_doc->>'$.nums[0]') + 0 = 1"),
+        (MySQLDialect(), "nums_doc.nums[0] == 1", "(CASE WHEN JSON_TYPE(nums_doc->'$.nums') = 'ARRAY' THEN nums_doc->>'$.nums[0]' END) + 0 = 1"),
         (
             SQLiteDialect(),
             "nums_doc.nums[0] == 1",
             "(json_extract(nums_doc, '$.nums[0]')) + 0 = 1",
         ),
         # A string element stays text.
-        (PostgresDialect(), 'doc.labels[0] == "a"', "doc->'labels'->>0 = 'a'"),
+        (PostgresDialect(), 'doc.labels[0] == "a"', "CASE WHEN jsonb_typeof(doc->'labels') = 'array' THEN doc->'labels'->>0 END = 'a'"),
     ],
 )
 def test_typed_json_list_element_is_a_number(dialect, cel: str, want: str) -> None:
@@ -319,12 +319,12 @@ def test_typed_json_list_element_is_a_number(dialect, cel: str, want: str) -> No
         (
             PostgresDialect(),
             '"prefix" + doc.labels[0] == "prefixa"',
-            "'prefix' || (doc->'labels'->>0) = 'prefixa'",
+            "'prefix' || (CASE WHEN jsonb_typeof(doc->'labels') = 'array' THEN doc->'labels'->>0 END) = 'prefixa'",
         ),
         (
             PostgresDialect(),
             'doc.labels[0] + "x" == "ax"',
-            "doc->'labels'->>0 || 'x' = 'ax'",
+            "CASE WHEN jsonb_typeof(doc->'labels') = 'array' THEN doc->'labels'->>0 END || 'x' = 'ax'",
         ),
         (
             DuckDBDialect(),

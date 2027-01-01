@@ -118,8 +118,10 @@ class TestJSONArrayMembership:
     instead of the converter emitting a broken `elem = <dialect output>` inline.
     """
 
-    _JSONB = {"t": Schema([FieldSchema(name="tags", type="jsonb", is_json=True, is_jsonb=True)])}
-    _JSON = {"t": Schema([FieldSchema(name="tags", type="json", is_json=True, is_jsonb=False)])}
+    # A repeated JSON column is a list; a JSON column that is not is a dyn
+    # value, whose membership is a CASE on its type (v0.34.0).
+    _JSONB = {"t": Schema([FieldSchema(name="tags", type="jsonb", repeated=True, is_json=True, is_jsonb=True)])}
+    _JSON = {"t": Schema([FieldSchema(name="tags", type="json", repeated=True, is_json=True, is_jsonb=False)])}
     _NESTED = {"t": Schema([FieldSchema(name="metadata", type="jsonb", is_json=True, is_jsonb=True)])}
 
     @pytest.mark.parametrize("dialect, expected", _expected_params({
@@ -144,12 +146,13 @@ class TestJSONArrayMembership:
         # The list inside the JSON value is extracted as JSON (->, JSON_QUERY),
         # not as text: jsonb_array_elements_text(text) does not exist, and
         # BigQuery's JSON_VALUE of an array is NULL.
-        "postgres": "'x' = ANY(ARRAY(SELECT jsonb_array_elements_text(t.metadata->'tags')))",
-        "duckdb": "EXISTS (SELECT 1 FROM json_each(t.metadata->'tags') WHERE json_extract_string(value, '$') = 'x')",
-        "bigquery": "'x' IN UNNEST(JSON_VALUE_ARRAY(JSON_QUERY(t.metadata, '$.tags')))",
-        "mysql": "JSON_OVERLAPS(JSON_ARRAY('x'), t.metadata->'$.tags')",
-        "spark": "array_contains(from_json(get_json_object(t.metadata, '$.tags'), 'ARRAY<STRING>'), 'x')",
-        "sqlite": "EXISTS (SELECT 1 FROM json_each(json_extract(t.metadata, '$.tags')) WHERE value = 'x')",
+        # A key of a JSON column is dyn: a CASE on its JSON type (v0.34.0).
+        "postgres": "CASE jsonb_typeof(t.metadata->'tags') WHEN 'array' THEN 'x' = ANY(ARRAY(SELECT jsonb_array_elements_text(t.metadata->'tags'))) WHEN 'object' THEN t.metadata->'tags'->'x' IS NOT NULL END",
+        "duckdb": "CASE json_type(t.metadata->'tags') WHEN 'ARRAY' THEN EXISTS (SELECT 1 FROM json_each(t.metadata->'tags') WHERE json_extract_string(value, '$') = 'x') WHEN 'OBJECT' THEN list_contains(json_keys(t.metadata->'tags'), 'x') END",
+        "bigquery": "CASE JSON_TYPE(JSON_QUERY(t.metadata, '$.tags')) WHEN 'array' THEN 'x' IN UNNEST(JSON_VALUE_ARRAY(JSON_QUERY(t.metadata, '$.tags'))) WHEN 'object' THEN JSON_QUERY(t.metadata, '$.tags')['x'] IS NOT NULL END",
+        "mysql": "CASE JSON_TYPE(t.metadata->'$.tags') WHEN 'ARRAY' THEN JSON_OVERLAPS(JSON_ARRAY('x'), t.metadata->'$.tags') WHEN 'OBJECT' THEN 'x' MEMBER OF(JSON_KEYS(t.metadata->'$.tags')) END",
+        "spark": "CASE WHEN from_json(t.metadata, 'STRUCT<`tags`: ARRAY<STRING>>').`tags` IS NOT NULL THEN array_contains(from_json(t.metadata, 'STRUCT<`tags`: ARRAY<STRING>>').`tags`, 'x') ELSE map_contains_key(from_json(t.metadata, 'STRUCT<`tags`: MAP<STRING, STRING>>').`tags`, 'x') END",
+        "sqlite": "CASE json_type(t.metadata, '$.tags') WHEN 'array' THEN EXISTS (SELECT 1 FROM json_each(json_extract(t.metadata, '$.tags')) WHERE value = 'x') WHEN 'object' THEN EXISTS (SELECT 1 FROM json_each(json_extract(t.metadata, '$.tags')) WHERE key = 'x') END",
     }))
     def test_nested_json_access(self, dialect, expected):
         assert convert('"x" in t.metadata.tags', dialect=dialect, schemas=self._NESTED) == expected

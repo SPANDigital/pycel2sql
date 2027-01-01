@@ -7,7 +7,14 @@ from io import StringIO
 
 from pycel2sql import _reserved_words
 from pycel2sql._utils import convert_re2_to_re2_native, validate_sql_field_name
-from pycel2sql.dialect._base import Dialect, WriteFunc, json_list_step_index, json_path, check_json_path_key
+from pycel2sql.dialect._base import (
+    Dialect,
+    WriteFunc,
+    check_json_path_key,
+    json_list_step_index,
+    json_step_writer,
+    value_names_columns,
+)
 
 # The dialect's reserved words: conformance SPEC.md, appendix "Reserved
 # words" (generated into pycel2sql._reserved_words).
@@ -91,6 +98,10 @@ class DuckDBDialect(Dialect):
 
     def int_division_operator(self) -> str | None:
         return "//"
+
+    def write_json_element_text(self, w: StringIO, iter_var: str, is_jsonb: bool) -> None:
+        # The element's text, a string without its quotes.
+        w.write(f"json_extract_string({iter_var}, '$')")
 
     def write_json_number(self, w: StringIO, write_access: WriteFunc) -> None:
         # A chain is parenthesized already (write_json_path,
@@ -190,6 +201,13 @@ class DuckDBDialect(Dialect):
         if step is not None:
             w.write(f"->>{step}" if is_final else f"->{step}")
             return
+        write_index = json_step_writer(field_name)
+        if write_index is not None:
+            # ->(K): 1.4.5 and 1.5.6 do not parse a bare expression there.
+            w.write("->>(" if is_final else "->(")
+            write_index()
+            w.write(")")
+            return
         escaped = field_name.replace("'", "''")
         if is_final:
             w.write(f"->>'{escaped}'")
@@ -252,10 +270,11 @@ class DuckDBDialect(Dialect):
     def write_json_path_existence(
         self, w: StringIO, is_jsonb: bool, write_base: WriteFunc, keys: list[str]
     ) -> None:
-        path = json_path(keys)
         w.write("json_exists(")
         write_base()
-        w.write(f", '{path}')")
+        w.write(", ")
+        self.write_json_path_sql(w, keys)
+        w.write(")")
 
     def json_list_concat_makes_text_elements(self) -> bool:
         return True
@@ -307,6 +326,14 @@ class DuckDBDialect(Dialect):
             write_base()
         w.write(") = 'OBJECT'")
 
+    def json_number_type_test(self) -> str | None:
+        return "IN ('BIGINT', 'UBIGINT', 'DOUBLE')"
+
+    def write_json_read_null_test(
+        self, w: StringIO, is_jsonb: bool, *, missing_is_null: bool = False
+    ) -> None:
+        w.write("json_type(NULL) = 'NULL'")
+
     def write_json_null_test(
         self,
         w: StringIO,
@@ -338,12 +365,51 @@ class DuckDBDialect(Dialect):
             write_base()
         w.write(f"->{index}) = 'NULL'")
 
+    def json_type_names(self) -> tuple[str, str]:
+        return ("ARRAY", "OBJECT")
+
+    def write_json_type(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], is_jsonb: bool
+    ) -> None:
+        w.write("json_type(")
+        if keys:
+            self.write_json_path_as_json(w, write_base, keys)
+        else:
+            write_base()
+        w.write(")")
+
+    def write_json_key_test(
+        self, w: StringIO, write_elem: WriteFunc, write_object: WriteFunc
+    ) -> None:
+        # COALESCE for a value naming a bare column, FALSE for NULL, as the
+        # forms of the list branch are.
+        coalesce = value_names_columns(write_elem)
+        if coalesce:
+            w.write("COALESCE(")
+        w.write("list_contains(json_keys(")
+        write_object()
+        w.write("), ")
+        write_elem()
+        w.write(")")
+        if coalesce:
+            w.write(", FALSE)")
+
     def write_json_array_membership(
         self, w: StringIO, json_func: str, write_elem: WriteFunc, write_array: WriteFunc
     ) -> None:
         # json_each's value is JSON: compared with a string, the string is cast
         # to JSON and fails to parse ("Malformed JSON"). Compare the element
         # as text instead.
+        if value_names_columns(write_elem):
+            # A value naming a bare column (value, key) is written outside
+            # the subquery, where json_each's columns would take the name.
+            # COALESCE: FALSE for a NULL value, as the EXISTS form is.
+            w.write("COALESCE(")
+            write_elem()
+            w.write(" IN (SELECT json_extract_string(value, '$') FROM json_each(")
+            write_array()
+            w.write(") WHERE json_extract_string(value, '$') IS NOT NULL), FALSE)")
+            return
         w.write("EXISTS (SELECT 1 FROM json_each(")
         write_array()
         w.write(") WHERE json_extract_string(value, '$') = ")
@@ -356,6 +422,16 @@ class DuckDBDialect(Dialect):
         # json_each's value is JSON: compared with a string, the string is cast
         # to JSON and fails to parse ("Malformed JSON"). Compare the element
         # as text instead.
+        if value_names_columns(write_elem):
+            # A value naming a bare column (value, key) is written outside
+            # the subquery, where json_each's columns would take the name.
+            # COALESCE: FALSE for a NULL value, as the EXISTS form is.
+            w.write("COALESCE(")
+            write_elem()
+            w.write(" IN (SELECT json_extract_string(value, '$') FROM json_each(")
+            write_array()
+            w.write(") WHERE json_extract_string(value, '$') IS NOT NULL), FALSE)")
+            return
         w.write("EXISTS (SELECT 1 FROM json_each(")
         write_array()
         w.write(") WHERE json_extract_string(value, '$') = ")

@@ -10,7 +10,13 @@ from io import StringIO
 from pycel2sql import _reserved_words
 from pycel2sql._errors import UnsupportedDialectFeatureError
 from pycel2sql._utils import validate_sql_field_name
-from pycel2sql.dialect._base import Dialect, WriteFunc, json_path, check_json_path_key
+from pycel2sql.dialect._base import (
+    Dialect,
+    WriteFunc,
+    check_json_path_key,
+    json_path,
+    value_names_columns,
+)
 
 # A literal datetime() modifier as write_duration writes it: '+1 hours'.
 _SIGNED_MODIFIER_RE = re.compile(r"'[+-][^']*'")
@@ -328,10 +334,11 @@ class SQLiteDialect(Dialect):
         # inner string's text to the outer call, which reads it as JSON, so a
         # JSON string whose text is an object would have fields (conformance
         # SPEC.md, "JSON lists").
-        path = json_path(keys)
         w.write("json_extract(")
         write_base()
-        w.write(f", '{path}')")
+        w.write(", ")
+        self.write_json_path_sql(w, keys)
+        w.write(")")
 
     def write_json_path_as_json(
         self, w: StringIO, write_base: WriteFunc, keys: list[str]
@@ -365,10 +372,11 @@ class SQLiteDialect(Dialect):
         self, w: StringIO, is_jsonb: bool, write_base: WriteFunc, keys: list[str]
     ) -> None:
         # json_type is 'null' for a JSON null and SQL NULL only for no value.
-        path = json_path(keys)
         w.write("json_type(")
         write_base()
-        w.write(f", '{path}') IS NOT NULL")
+        w.write(", ")
+        self.write_json_path_sql(w, keys)
+        w.write(") IS NOT NULL")
 
     def write_json_array_elements(
         self, w: StringIO, is_jsonb: bool, as_text: bool, write_expr: WriteFunc
@@ -394,7 +402,8 @@ class SQLiteDialect(Dialect):
         w.write("json_type(")
         write_base()
         if keys:
-            w.write(f", '{json_path(keys)}'")
+            w.write(", ")
+            self.write_json_path_sql(w, keys)
         w.write(") = 'object'")
 
     def write_json_null_test(
@@ -408,10 +417,11 @@ class SQLiteDialect(Dialect):
     ) -> None:
         # json_type of the read's one path, which is 'null' for a JSON null
         # and SQL NULL for a missing key: json_type(x, '$.a.b').
-        path = json_path(keys)
         w.write("json_type(")
         write_base()
-        w.write(f", '{path}') = 'null'")
+        w.write(", ")
+        self.write_json_path_sql(w, keys)
+        w.write(") = 'null'")
 
     def write_json_list_index_null_test(
         self,
@@ -428,18 +438,83 @@ class SQLiteDialect(Dialect):
         write_base()
         w.write(f", '{path}[{index}]') = 'null'")
 
+    def write_json_type(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], is_jsonb: bool
+    ) -> None:
+        w.write("json_type(")
+        write_base()
+        if keys:
+            w.write(", ")
+            self.write_json_path_sql(w, keys)
+        w.write(")")
+
+    def json_number_type_test(self) -> str | None:
+        return "IN ('integer', 'real')"
+
+    def write_json_index_number(
+        self,
+        w: StringIO,
+        write_base: WriteFunc,
+        keys: list[str],
+        is_jsonb: bool,
+        write_text: WriteFunc,
+    ) -> None:
+        # json_extract gives a JSON number as a number.
+        write_text()
+
+    def write_json_read_null_test(
+        self, w: StringIO, is_jsonb: bool, *, missing_is_null: bool = False
+    ) -> None:
+        w.write("json_type(NULL) = 'null'")
+
+    def write_json_key_test(
+        self, w: StringIO, write_elem: WriteFunc, write_object: WriteFunc
+    ) -> None:
+        if value_names_columns(write_elem):
+            self._write_value_outside(w, write_elem, write_object, "key")
+            return
+        w.write("EXISTS (SELECT 1 FROM json_each(")
+        write_object()
+        w.write(") WHERE key = ")
+        write_elem()
+        w.write(")")
+
+    def element_type_expr(self, iter_var: str) -> str | None:
+        return f"{iter_var}.type"
+
     def write_json_array_membership(
         self, w: StringIO, json_func: str, write_elem: WriteFunc, write_array: WriteFunc
     ) -> None:
+        if value_names_columns(write_elem):
+            self._write_value_outside(w, write_elem, write_array, "value")
+            return
         w.write("EXISTS (SELECT 1 FROM json_each(")
         write_array()
         w.write(") WHERE value = ")
         write_elem()
         w.write(")")
 
+    @staticmethod
+    def _write_value_outside(
+        w: StringIO, write_elem: WriteFunc, write_array: WriteFunc, column: str
+    ) -> None:
+        """``COALESCE(v IN (SELECT value FROM json_each(x) WHERE value IS NOT
+        NULL), FALSE)``: a value that names a bare column (``key``,
+        ``value``) is written outside the subquery, where json_each's own
+        columns would take the name. FALSE where nothing matches and for a
+        NULL value, as the EXISTS form is."""
+        w.write("COALESCE(")
+        write_elem()
+        w.write(f" IN (SELECT {column} FROM json_each(")
+        write_array()
+        w.write(f") WHERE {column} IS NOT NULL), FALSE)")
+
     def write_nested_json_array_membership(
         self, w: StringIO, write_elem: WriteFunc, write_array: WriteFunc
     ) -> None:
+        if value_names_columns(write_elem):
+            self._write_value_outside(w, write_elem, write_array, "value")
+            return
         w.write("EXISTS (SELECT 1 FROM json_each(")
         write_array()
         w.write(") WHERE value = ")
@@ -743,6 +818,12 @@ class SQLiteDialect(Dialect):
     # write_comprehension_source: inherits the base default, json_each(...)
     # AS x. json_each is table-valued (rows of key, value, type, ...): the
     # alias names the row, and the element is its value column.
+
+    def element_object_test(self, iter_var: str) -> str | None:
+        # json_each gives a string element in value as its bare text, which
+        # json_type(r.value, '$.a') parses as JSON: the element's type column
+        # tells them apart (3.51).
+        return f"{iter_var}.type = 'object'"
 
     def write_comprehension_element(self, w: StringIO, iter_var: str) -> None:
         w.write(f"{iter_var}.value")

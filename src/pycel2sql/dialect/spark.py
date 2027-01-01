@@ -43,9 +43,11 @@ from pycel2sql.dialect._base import (
     check_json_path_key,
     Dialect,
     WriteFunc,
-    json_list_step_index,
+    is_json_list_step,
+    json_list_step,
     json_path,
     json_path_has_list_step,
+    value_may_be_null,
 )
 
 # The dialect's reserved words: conformance SPEC.md, appendix "Reserved
@@ -235,6 +237,21 @@ def _convert_re2_to_spark(pattern: str) -> tuple[str, bool]:
 # An optionally signed run of digits, as the converter writes an integer literal.
 _INTEGER_LITERAL_RE = re.compile(r"-?[0-9]+")
 
+
+_CORRUPT_RECORD_FIELD = "_corrupt_record"
+
+
+def struct_schema_options(outermost_field: str) -> str:
+    """The third argument of ``from_json`` with a struct schema whose
+    outermost field is ``outermost_field``, with its leading comma, or "".
+    ``from_json`` takes a field named ``_corrupt_record`` for the column of
+    corrupt records and refuses the schema unless it is a nullable STRING, so
+    that column is renamed ``-``, no key (conformance SPEC.md, "``has()`` on
+    BigQuery and Spark", "``_corrupt_record``"; 3.5.3 and 4.3.0)."""
+    if outermost_field == _CORRUPT_RECORD_FIELD:
+        return ", map('columnNameOfCorruptRecord', '-')"
+    return ""
+
 class SparkDialect(Dialect):
     """Apache Spark SQL dialect for CEL-to-SQL conversion."""
 
@@ -411,10 +428,59 @@ class SparkDialect(Dialect):
         # One path, get_json_object(x, '$.a.b'): a nested get_json_object
         # reads the inner string's text as JSON, so a JSON string whose text
         # is an object would have fields (conformance SPEC.md, "JSON lists").
-        path = json_path(keys)
         w.write("get_json_object(")
         write_base()
-        w.write(f", '{path}')")
+        w.write(", ")
+        self.write_json_path_sql(w, keys)
+        w.write(")")
+
+    def write_json_path_concat(self, w: StringIO, segments: list[str | WriteFunc]) -> None:
+        # concat() of the parts: get_json_object and variant_get take a
+        # computed path (3.5.3 and 4.3.0).
+        w.write("concat(")
+        for n, segment in enumerate(segments):
+            if n:
+                w.write(", ")
+            if isinstance(segment, str):
+                w.write(f"'{segment}'")
+            else:
+                segment()
+        w.write(")")
+
+    def list_index_int_type(self) -> str:
+        return "INT"
+
+    def write_json_index_number(
+        self,
+        w: StringIO,
+        write_base: WriteFunc,
+        keys: list[str],
+        is_jsonb: bool,
+        write_text: WriteFunc,
+    ) -> None:
+        # from_json of a DOUBLE field is NULL for a string, a null and a
+        # missing key, where get_json_object reads the string "0" as 0
+        # (conformance SPEC.md, "An index into a JSON list").
+        if not keys or json_path_has_list_step(keys):
+            raise UnsupportedDialectFeatureError(
+                "a list index read from a JSON list element is not supported by this dialect",
+                "SparkDialect reads an index from JSON only through keys",
+            )
+        for key in keys:
+            check_json_path_key(key)
+        schema = "DOUBLE"
+        for key in reversed(keys):
+            schema = f"STRUCT<`{key}`: {schema}>"
+        w.write("from_json(")
+        write_base()
+        w.write(f", '{schema}'{struct_schema_options(keys[0])})")
+        for key in keys:
+            w.write(f".`{key}`")
+
+    def write_json_read_null_test(
+        self, w: StringIO, is_jsonb: bool, *, missing_is_null: bool = False
+    ) -> None:
+        w.write("schema_of_variant(NULL) = 'VOID'" if missing_is_null else "is_variant_null(NULL)")
 
     def write_json_path_as_json(
         self, w: StringIO, write_base: WriteFunc, keys: list[str]
@@ -478,7 +544,7 @@ class SparkDialect(Dialect):
         # with get_json_object and parsed by itself; the form is NULL unless
         # get_json_object finds the parent, which it does only through lists
         # and objects (conformance SPEC.md, "has() on BigQuery and Spark").
-        steps = [i for i, key in enumerate(parent) if json_list_step_index(key) is not None]
+        steps = [i for i, key in enumerate(parent) if is_json_list_step(key)]
         element = steps[-1] + 1 if steps else 0
         inside = parent[element:]
         if steps and not inside:
@@ -496,19 +562,134 @@ class SparkDialect(Dialect):
         if steps:
             w.write("CASE WHEN get_json_object(")
             write_base()
-            w.write(f", '{json_path(parent)}') IS NOT NULL THEN ")
+            w.write(", ")
+            self.write_json_path_sql(w, parent)
+            w.write(") IS NOT NULL THEN ")
         w.write("map_contains_key(from_json(")
         if steps:
             w.write("get_json_object(")
             write_base()
-            w.write(f", '{json_path(parent[:element])}')")
+            w.write(", ")
+            self.write_json_path_sql(w, parent[:element])
+            w.write(")")
         else:
             write_base()
-        w.write(f", '{schema}')")
+        w.write(f", '{schema}'{struct_schema_options(inside[0])})")
         for key in inside:
             w.write(f".`{key}`")
         w.write(f", '{last}')")
         if steps:
+            w.write(" END")
+
+    def supports_has_on_json_loop_element(self) -> bool:
+        # from_json(..., 'ARRAY<STRING>') gives the string "{\"a\":{}}" and
+        # the object {"a":{}} the same text, and a lambda has no path for
+        # get_json_object (3.5.3 and 4.3.0).
+        return False
+
+    def map_key_membership_is_call(self) -> bool:
+        return True
+
+    def write_dyn_json_membership(
+        self,
+        w: StringIO,
+        write_elem: WriteFunc,
+        write_base: WriteFunc,
+        keys: list[str],
+        is_jsonb: bool,
+        write_list_form: Callable[[WriteFunc], None],
+        *,
+        coalesce: bool,
+        map_only: bool,
+        element_type: str | None = None,
+        element_test: str | None = None,
+    ) -> None:
+        # The value is read with from_json from the root of the path, once
+        # as a list and once as a map, each NULL for any other value (3.5.3
+        # and 4.3.0); after a list index the root is the element, read with
+        # get_json_object under the test that the key after the index is
+        # there, as for has() (conformance SPEC.md, "Membership in a dyn
+        # value").
+        for key in keys:
+            check_json_path_key(key)
+        steps = [i for i, key in enumerate(keys) if is_json_list_step(key)]
+        element = steps[-1] + 1 if steps else 0
+        inside = keys[element:]
+        if steps and not inside:
+            # The value is the list element itself: get_json_object gives a
+            # string element holding JSON text as that text, which from_json
+            # would read as a list or an object, where CEL fails
+            # (key_chains/index_in: the suite gives no Spark form).
+            raise UnsupportedDialectFeatureError(
+                "membership in a JSON list element is not supported by this dialect",
+                "SparkDialect has no exact test for a value read at a trailing list index",
+            )
+
+        def write_root() -> None:
+            if steps:
+                w.write("get_json_object(")
+                write_base()
+                w.write(", ")
+                self.write_json_path_sql(w, keys[:element])
+                w.write(")")
+            else:
+                write_base()
+
+        def write_read(leaf: str) -> None:
+            schema = leaf
+            for key in reversed(inside):
+                schema = f"STRUCT<`{key}`: {schema}>"
+            w.write("from_json(")
+            write_root()
+            options = struct_schema_options(inside[0]) if inside else ""
+            w.write(f", '{schema}'{options})")
+            for key in inside:
+                w.write(f".`{key}`")
+
+        def write_map_test() -> None:
+            if value_may_be_null(write_elem):
+                # A NULL column is in no map: FALSE, where map_contains_key
+                # is NULL; NULL for a value that is not a map.
+                w.write("COALESCE(map_contains_key(")
+                write_read("MAP<STRING, STRING>")
+                w.write(", ")
+                write_elem()
+                w.write("), CASE WHEN ")
+                write_read("MAP<STRING, STRING>")
+                w.write(" IS NOT NULL THEN FALSE END)")
+                return
+            w.write("map_contains_key(")
+            write_read("MAP<STRING, STRING>")
+            w.write(", ")
+            write_elem()
+            w.write(")")
+
+        tested = bool(steps and inside)
+        if tested:
+            w.write("CASE WHEN get_json_object(")
+            write_base()
+            w.write(", ")
+            self.write_json_path_sql(w, keys[: element + 1])
+            w.write(") IS NOT NULL THEN ")
+        if map_only:
+            write_map_test()
+        else:
+            w.write("CASE WHEN ")
+            write_read("ARRAY<STRING>")
+            w.write(" IS NOT NULL THEN ")
+            if coalesce:
+                w.write("COALESCE(")
+            w.write("array_contains(")
+            write_read("ARRAY<STRING>")
+            w.write(", ")
+            write_elem()
+            w.write(")")
+            if coalesce:
+                w.write(", FALSE)")
+            w.write(" ELSE ")
+            write_map_test()
+            w.write(" END")
+        if tested:
             w.write(" END")
 
     def json_path_existence_is_case(self, keys: list[str]) -> bool:
@@ -568,8 +749,9 @@ class SparkDialect(Dialect):
         # NULL there. Where the test must be NULL for a missing key, it is
         # schema_of_variant(...) = 'VOID' (conformance SPEC.md, "Two values
         # that can be null").
-        path = json_path(keys)
-        self._write_variant_null_test(w, write_base, path, missing_is_null)
+        self._write_variant_null_test(
+            w, write_base, lambda: self.write_json_path_sql(w, keys), missing_is_null
+        )
 
     def write_json_list_index_null_test(
         self,
@@ -582,21 +764,27 @@ class SparkDialect(Dialect):
         missing_is_null: bool = False,
     ) -> None:
         # Spark 4.0 or later, as write_json_null_test.
-        path = json_path(keys)
-        self._write_variant_null_test(w, write_base, f"{path}[{index}]", missing_is_null)
+        full = [*keys, json_list_step(index)]
+        self._write_variant_null_test(
+            w, write_base, lambda: self.write_json_path_sql(w, full), missing_is_null
+        )
 
     @staticmethod
     def _write_variant_null_test(
-        w: StringIO, write_base: WriteFunc, path: str, missing_is_null: bool
+        w: StringIO, write_base: WriteFunc, write_path: WriteFunc, missing_is_null: bool
     ) -> None:
         if missing_is_null:
             w.write("schema_of_variant(variant_get(parse_json(")
             write_base()
-            w.write(f"), '{path}')) = 'VOID'")
+            w.write("), ")
+            write_path()
+            w.write(")) = 'VOID'")
         else:
             w.write("is_variant_null(variant_get(parse_json(")
             write_base()
-            w.write(f"), '{path}'))")
+            w.write("), ")
+            write_path()
+            w.write("))")
 
     def json_array_membership_needs_coalesce(self) -> bool:
         # array_contains is NULL when the array or the value is NULL, and for

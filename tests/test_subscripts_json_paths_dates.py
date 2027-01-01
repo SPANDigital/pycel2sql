@@ -157,7 +157,7 @@ class TestJsonPath:
 
 class TestDuckDBJsonArrayMembership:
     def test_schema_field(self):
-        schemas = {"product": Schema([FieldSchema("tags", type="json", is_json=True)])}
+        schemas = {"product": Schema([FieldSchema("tags", type="json", repeated=True, is_json=True)])}
         assert convert('"a" in product.tags', dialect=DuckDBDialect(), schemas=schemas) == (
             "EXISTS (SELECT 1 FROM json_each(product.tags)"
             " WHERE json_extract_string(value, '$') = 'a')"
@@ -170,7 +170,7 @@ class TestDuckDBJsonArrayMembership:
         )
 
     def test_parameterized(self):
-        schemas = {"product": Schema([FieldSchema("tags", type="json", is_json=True)])}
+        schemas = {"product": Schema([FieldSchema("tags", type="json", repeated=True, is_json=True)])}
         result = convert_parameterized('"a" in product.tags', dialect=DuckDBDialect(), schemas=schemas)
         assert result.sql == (
             "EXISTS (SELECT 1 FROM json_each(product.tags)"

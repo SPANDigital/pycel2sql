@@ -178,8 +178,8 @@ _CASES: dict[str, dict[str, str]] = {
         "opensearch": "CONCAT(page.title, name) = 'x'",
     },
     'name + doc.labels[0] == "x"': {
-        "postgresql": "name || (doc->'labels'->>0) = 'x'",
-        "mysql": "CONCAT(name, doc->>'$.labels[0]') = 'x'",
+        "postgresql": "name || (CASE WHEN jsonb_typeof(doc->'labels') = 'array' THEN doc->'labels'->>0 END) = 'x'",
+        "mysql": "CONCAT(name, CASE WHEN JSON_TYPE(doc->'$.labels') = 'ARRAY' THEN doc->>'$.labels[0]' END) = 'x'",
         "sqlite": "name || json_extract(doc, '$.labels[0]') = 'x'",
         "duckdb": "name || (doc->'labels'->>0) = 'x'",
         "bigquery": "name || JSON_VALUE(doc, '$.labels[0]') = 'x'",
@@ -288,8 +288,8 @@ _INDEX_CASES: dict[str, dict[str, str]] = {
         'opensearch': 'REFUSED: list indexing is not supported in OpenSearch SQL',
     },
     'doc.labels[0] + name == "x"': {
-        'postgresql': "doc->'labels'->>0 || name = 'x'",
-        'mysql': "CONCAT(doc->>'$.labels[0]', name) = 'x'",
+        'postgresql': "CASE WHEN jsonb_typeof(doc->'labels') = 'array' THEN doc->'labels'->>0 END || name = 'x'",
+        'mysql': "CONCAT(CASE WHEN JSON_TYPE(doc->'$.labels') = 'ARRAY' THEN doc->>'$.labels[0]' END, name) = 'x'",
         'sqlite': "json_extract(doc, '$.labels[0]') || name = 'x'",
         'duckdb': "(doc->'labels'->>0) || name = 'x'",
         'bigquery': "JSON_VALUE(doc, '$.labels[0]') || name = 'x'",

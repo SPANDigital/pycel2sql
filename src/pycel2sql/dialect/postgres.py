@@ -17,7 +17,9 @@ from pycel2sql.dialect._base import (
     check_json_path_key,
     Dialect,
     WriteFunc,
+    is_json_list_step,
     json_list_step_index,
+    json_step_writer,
     json_path_has_list_step,
 )
 
@@ -39,6 +41,11 @@ _TYPE_MAP: dict[str, str] = {
 
 _NUMBER_ELEMENT_TYPES = frozenset({"int", "double"})
 _NUMBER_ARRAY_TYPES = {"int": "BIGINT[]", "double": "DOUBLE PRECISION[]"}
+
+
+# A key written as a literal: a string literal or a parameter. Any other
+# right operand of -> is parenthesized.
+_SIMPLE_KEY_RE = re.compile(r"'(?:[^']|'')*'|\$[0-9]+")
 
 class PostgresDialect(Dialect):
     """PostgreSQL dialect for CEL-to-SQL conversion."""
@@ -230,11 +237,96 @@ class PostgresDialect(Dialect):
         if step is not None:
             w.write(f"->>{step}" if is_final else f"->{step}")
             return
+        write_index = json_step_writer(field_name)
+        if write_index is not None:
+            # ->(K), K an int4: jsonb -> bigint does not exist (16 and 17).
+            w.write("->>(" if is_final else "->(")
+            write_index()
+            w.write(")")
+            return
         escaped = field_name.replace("'", "''")
         if is_final:
             w.write(f"->>'{escaped}'")
         else:
             w.write(f"->'{escaped}'")
+
+    def json_number_type_test(self) -> str | None:
+        return "= 'number'"
+
+    def write_int_list_index_value(self, w: StringIO, write_index: WriteFunc) -> None:
+        w.write("CAST(")
+        write_index()
+        w.write(" AS INTEGER)")
+
+    def write_json_read_null_test(
+        self, w: StringIO, is_jsonb: bool, *, missing_is_null: bool = False
+    ) -> None:
+        w.write("jsonb_typeof(NULL) = 'null'" if is_jsonb else "json_typeof(NULL) = 'null'")
+
+    @staticmethod
+    def _read_lists(keys: list[str]) -> list[list[str]]:
+        """The paths of the lists a jsonb path indexes where the index is the
+        last step or is followed by another index: ``->`` and ``->>`` of
+        jsonb with an integer read a scalar as a list of one, where CEL fails
+        (conformance SPEC.md, "JSON key chains", "An index reads only a
+        list"). A key after an index finds nothing in a scalar."""
+        last = len(keys) - 1
+        return [
+            keys[:i]
+            for i, key in enumerate(keys)
+            if is_json_list_step(key) and (i == last or is_json_list_step(keys[i + 1]))
+        ]
+
+    def _write_array_guarded(
+        self,
+        w: StringIO,
+        write_base: WriteFunc,
+        keys: list[str],
+        is_jsonb: bool,
+        write_read: WriteFunc,
+    ) -> None:
+        """``CASE WHEN jsonb_typeof(<list>) = 'array' AND ... THEN <read>
+        END`` for each list of ``_read_lists``, on jsonb; the read alone
+        where there is none, and on json, whose ``->`` gives NULL for a
+        scalar."""
+        lists = self._read_lists(keys) if is_jsonb else []
+        if not lists:
+            write_read()
+            return
+        w.write("CASE WHEN ")
+        for n, path in enumerate(lists):
+            if n:
+                w.write(" AND ")
+            w.write("jsonb_typeof(")
+            if path:
+                Dialect.write_json_path_as_json(self, w, write_base, path)
+            else:
+                write_base()
+            w.write(") = 'array'")
+        w.write(" THEN ")
+        write_read()
+        w.write(" END")
+
+    def write_json_value(
+        self,
+        w: StringIO,
+        write_base: WriteFunc,
+        keys: list[str],
+        *,
+        as_json: bool,
+        is_jsonb: bool,
+    ) -> None:
+        if as_json:
+            read = lambda: Dialect.write_json_path_as_json(self, w, write_base, keys)  # noqa: E731
+        else:
+            read = lambda: Dialect.write_json_path(self, w, write_base, keys)  # noqa: E731
+        self._write_array_guarded(w, write_base, keys, is_jsonb, read)
+
+    def _write_json_guarded(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], is_jsonb: bool
+    ) -> None:
+        """The path ``keys`` as JSON, under the guard of ``_read_lists``."""
+        self.write_json_value(w, write_base, keys, as_json=True, is_jsonb=is_jsonb)
 
     def list_concat_needs_null_guard(self) -> bool:
         # ARRAY['a'] || NULL::text[] is {a} (16 and 17).
@@ -271,14 +363,15 @@ class PostgresDialect(Dialect):
             # object as well (conformance SPEC.md, "A chain after a list
             # index"). -> takes json and jsonb alike, so a column declared json that is
             # in fact jsonb still works (json_extract_path takes only json).
-            self.write_json_path_as_json(w, write_base, keys)
+            self._write_json_guarded(w, write_base, keys, is_jsonb)
             w.write(" IS NOT NULL")
             return
         w.write("jsonb_extract_path(")
         write_base()
         for key in keys:
             check_json_path_key(key)
-            # A list index is named as text, which indexes an array.
+            # A list index is named as text, which indexes an array. (A path
+            # with a list step took the branch above.)
             step = json_list_step_index(key)
             escaped = str(step) if step is not None else key.replace("'", "''")
             w.write(f", '{escaped}'")
@@ -310,6 +403,7 @@ class PostgresDialect(Dialect):
     def write_json_object_test(
         self, w: StringIO, write_base: WriteFunc, keys: list[str], is_jsonb: bool
     ) -> None:
+        # No array test: an object is never a scalar read as a list of one.
         w.write("jsonb_typeof(" if is_jsonb else "json_typeof(")
         if keys:
             self.write_json_path_as_json(w, write_base, keys)
@@ -327,7 +421,7 @@ class PostgresDialect(Dialect):
         missing_is_null: bool = False,
     ) -> None:
         w.write("jsonb_typeof(" if is_jsonb else "json_typeof(")
-        self.write_json_path_as_json(w, write_base, keys)
+        self._write_json_guarded(w, write_base, keys, is_jsonb)
         w.write(") = 'null'")
 
     def write_json_list_index_null_test(
@@ -346,6 +440,38 @@ class PostgresDialect(Dialect):
         else:
             write_base()
         w.write(f"->{index}) = 'null'")
+
+    def write_json_type(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], is_jsonb: bool
+    ) -> None:
+        w.write("jsonb_typeof(" if is_jsonb else "json_typeof(")
+        if keys:
+            self._write_json_guarded(w, write_base, keys, is_jsonb)
+        else:
+            write_base()
+        w.write(")")
+
+    def write_json_key_test(
+        self, w: StringIO, write_elem: WriteFunc, write_object: WriteFunc
+    ) -> None:
+        # x->'k', the key as a value: -> takes any text, where a path would
+        # read a dot or a bracket as another step. A parameter is cast to
+        # text, as -> also takes an integer.
+        # A key that is not a literal is parenthesized: -> binds more
+        # tightly than ||, so x->'a' || 'b' would read the key a, and
+        # x->tree->>'a' would read tree as the key.
+        write_object()
+        w.write("->")
+        start = w.tell()
+        write_elem()
+        text = w.getvalue()[start:]
+        if _SIMPLE_KEY_RE.fullmatch(text) is None:
+            w.seek(start)
+            w.truncate()
+            w.write(f"({text})::text" if "$" in text else f"({text})")
+        elif text.startswith("$"):
+            w.write("::text")
+        w.write(" IS NOT NULL")
 
     def write_json_array_membership(
         self, w: StringIO, json_func: str, write_elem: WriteFunc, write_array: WriteFunc
@@ -611,3 +737,8 @@ class PostgresDialect(Dialect):
             PatternType.ARRAY_COMPREHENSION,
             PatternType.JSON_ARRAY_COMPREHENSION,
         ]
+
+    def write_json_element_text(self, w: StringIO, iter_var: str, is_jsonb: bool) -> None:
+        # The element's text, a string without its quotes: r #>> '{}'. The
+        # bare jsonb compared with 'x' reads 'x' as JSON and fails.
+        w.write(f"({iter_var} #>> '{{}}')")

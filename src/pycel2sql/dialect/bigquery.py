@@ -12,7 +12,9 @@ from pycel2sql.dialect._base import (
     Dialect,
     WriteFunc,
     json_path,
+    json_path_has_computed_step,
     json_path_has_list_step,
+    json_step_writer,
 )
 
 
@@ -216,13 +218,48 @@ class BigQueryDialect(Dialect):
         write_base()
         w.write(f", '{path}[{index}]')")
 
+    def _rebase_computed(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str]
+    ) -> tuple[WriteFunc, list[str]]:
+        """A path through a computed index read from the element itself:
+        ``JSON_QUERY_ARRAY(x, '$.rows')[SAFE_OFFSET(K)]`` and the keys after
+        the last computed index, as a JSON path takes no expression
+        (conformance SPEC.md, "An index into a JSON list"). SAFE_OFFSET is
+        NULL past the end and for a NULL ``K``."""
+        last = max(
+            (i for i, key in enumerate(keys) if json_step_writer(key) is not None), default=-1
+        )
+        if last < 0:
+            return write_base, keys
+        write_index = json_step_writer(keys[last])
+        assert write_index is not None
+        inner_base, inner_keys = self._rebase_computed(w, write_base, keys[:last])
+
+        def write_element() -> None:
+            w.write("JSON_QUERY_ARRAY(")
+            inner_base()
+            if inner_keys:
+                w.write(f", '{json_path(inner_keys, _escape_path_key)}'")
+            w.write(")[SAFE_OFFSET(")
+            write_index()
+            w.write(")]")
+
+        return write_element, keys[last + 1 :]
+
     def write_json_path(
         self, w: StringIO, write_base: WriteFunc, keys: list[str]
     ) -> None:
         # A path with a list index in it is one path, as JSON_VALUE(doc,
         # '$.labels[0]') is (conformance SPEC.md, "A chain after a list
         # index"); one without is a JSON_QUERY per key.
-        if not json_path_has_list_step(keys):
+        rebased = json_path_has_computed_step(keys)
+        write_base, keys = self._rebase_computed(w, write_base, keys)
+        if not keys:
+            w.write("JSON_VALUE(")
+            write_base()
+            w.write(")")
+            return
+        if not rebased and not json_path_has_list_step(keys):
             super().write_json_path(w, write_base, keys)
             return
         w.write("JSON_VALUE(")
@@ -232,7 +269,12 @@ class BigQueryDialect(Dialect):
     def write_json_path_as_json(
         self, w: StringIO, write_base: WriteFunc, keys: list[str]
     ) -> None:
-        if not json_path_has_list_step(keys):
+        rebased = json_path_has_computed_step(keys)
+        write_base, keys = self._rebase_computed(w, write_base, keys)
+        if not keys:
+            write_base()
+            return
+        if not rebased and not json_path_has_list_step(keys):
             super().write_json_path_as_json(w, write_base, keys)
             return
         w.write("JSON_QUERY(")
@@ -266,6 +308,11 @@ class BigQueryDialect(Dialect):
         # value is JSON null, and SQL NULL only for a missing key; JSON_VALUE
         # gives SQL NULL for both (the conformance suite's SPEC.md, "has() on
         # BigQuery and Spark"). The form assumes a JSON column.
+        write_base, keys = self._rebase_computed(w, write_base, keys)
+        if not keys:
+            write_base()
+            w.write(" IS NOT NULL")
+            return
         path = json_path(keys, _escape_path_key)
         w.write("JSON_QUERY(")
         write_base()
@@ -352,6 +399,40 @@ class BigQueryDialect(Dialect):
         w.write("JSON_TYPE(JSON_QUERY(")
         write_base()
         w.write(f", '{path}[{index}]')) = 'null'")
+
+    def write_json_type(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], is_jsonb: bool
+    ) -> None:
+        # JSON_TYPE takes JSON: this assumes a JSON column.
+        w.write("JSON_TYPE(")
+        if keys:
+            self.write_json_path_as_json(w, write_base, keys)
+        else:
+            write_base()
+        w.write(")")
+
+    def list_index_int_type(self) -> str:
+        return "INT64"
+
+    def json_number_type_test(self) -> str | None:
+        return "= 'number'"
+
+    def write_json_read_null_test(
+        self, w: StringIO, is_jsonb: bool, *, missing_is_null: bool = False
+    ) -> None:
+        w.write("JSON_TYPE(NULL) = 'null'")
+
+    def write_json_key_test(
+        self, w: StringIO, write_elem: WriteFunc, write_object: WriteFunc
+    ) -> None:
+        # The JSON subscript operator takes the field name as a STRING value,
+        # and is SQL NULL where the field is not found or the value is not an
+        # object, JSON null for a field holding null. JSON_KEYS quotes a key
+        # "containing special characters" (GoogleSQL, JSON functions).
+        write_object()
+        w.write("[")
+        write_elem()
+        w.write("] IS NOT NULL")
 
     def write_json_array_membership(
         self, w: StringIO, json_func: str, write_elem: WriteFunc, write_array: WriteFunc
@@ -635,3 +716,7 @@ class BigQueryDialect(Dialect):
 
     def supports_jsonb(self) -> bool:
         return False
+
+    def write_json_element_text(self, w: StringIO, iter_var: str, is_jsonb: bool) -> None:
+        # JSON is not comparable with a STRING: the element's scalar value.
+        w.write(f"JSON_VALUE({iter_var})")
