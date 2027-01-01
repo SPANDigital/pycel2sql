@@ -7,7 +7,19 @@ from io import StringIO
 
 from pycel2sql import _reserved_words
 from pycel2sql._utils import convert_re2_to_re2_native, validate_sql_field_name
-from pycel2sql.dialect._base import Dialect, WriteFunc
+from pycel2sql.dialect._base import (
+    check_json_path_key,
+    Dialect,
+    WriteFunc,
+    json_path,
+    json_path_has_list_step,
+)
+
+
+def _escape_path_key(key: str) -> str:
+    """A key of a JSON path in a GoogleSQL string literal."""
+    return key.replace("\\", "\\\\").replace("'", "\\'")
+
 
 # The dialect's reserved words: conformance SPEC.md, appendix "Reserved
 # words" (generated into pycel2sql._reserved_words).
@@ -185,6 +197,7 @@ class BigQueryDialect(Dialect):
     def write_json_field_access(
         self, w: StringIO, write_base: WriteFunc, field_name: str, is_final: bool
     ) -> None:
+        check_json_path_key(field_name)
         escaped = field_name.replace("\\", "\\\\").replace("'", "\\'")
         if is_final:
             w.write("JSON_VALUE(")
@@ -198,12 +211,33 @@ class BigQueryDialect(Dialect):
     def write_json_list_index(
         self, w: StringIO, write_base: WriteFunc, keys: list[str], index: int
     ) -> None:
-        path = "".join(
-            "." + key.replace("\\", "\\\\").replace("'", "\\'") for key in keys
-        )
+        path = json_path(keys, _escape_path_key)
         w.write("JSON_VALUE(")
         write_base()
-        w.write(f", '${path}[{index}]')")
+        w.write(f", '{path}[{index}]')")
+
+    def write_json_path(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str]
+    ) -> None:
+        # A path with a list index in it is one path, as JSON_VALUE(doc,
+        # '$.labels[0]') is (conformance SPEC.md, "A chain after a list
+        # index"); one without is a JSON_QUERY per key.
+        if not json_path_has_list_step(keys):
+            super().write_json_path(w, write_base, keys)
+            return
+        w.write("JSON_VALUE(")
+        write_base()
+        w.write(f", '{json_path(keys, _escape_path_key)}')")
+
+    def write_json_path_as_json(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str]
+    ) -> None:
+        if not json_path_has_list_step(keys):
+            super().write_json_path_as_json(w, write_base, keys)
+            return
+        w.write("JSON_QUERY(")
+        write_base()
+        w.write(f", '{json_path(keys, _escape_path_key)}')")
 
     def supports_lists_of_lists(self) -> bool:
         # GoogleSQL has no ARRAY<ARRAY<...>>.
@@ -222,6 +256,7 @@ class BigQueryDialect(Dialect):
     def write_json_existence(
         self, w: StringIO, is_jsonb: bool, field_name: str, write_base: WriteFunc
     ) -> None:
+        check_json_path_key(field_name)
         self.write_json_path_existence(w, is_jsonb, write_base, [field_name])
 
     def write_json_path_existence(
@@ -231,12 +266,10 @@ class BigQueryDialect(Dialect):
         # value is JSON null, and SQL NULL only for a missing key; JSON_VALUE
         # gives SQL NULL for both (the conformance suite's SPEC.md, "has() on
         # BigQuery and Spark"). The form assumes a JSON column.
-        path = ".".join(
-            key.replace("\\", "\\\\").replace("'", "\\'") for key in keys
-        )
+        path = json_path(keys, _escape_path_key)
         w.write("JSON_QUERY(")
         write_base()
-        w.write(f", '$.{path}') IS NOT NULL")
+        w.write(f", '{path}') IS NOT NULL")
 
     def json_list_concat_makes_text_elements(self) -> bool:
         return True
@@ -277,6 +310,20 @@ class BigQueryDialect(Dialect):
         write_expr()
         w.write("))")
 
+    def json_has_needs_object_guard(self) -> bool:
+        return True
+
+    def write_json_object_test(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], is_jsonb: bool
+    ) -> None:
+        # JSON_TYPE takes JSON: this assumes a JSON column.
+        w.write("JSON_TYPE(")
+        if keys:
+            self.write_json_path_as_json(w, write_base, keys)
+        else:
+            write_base()
+        w.write(") = 'object'")
+
     def write_json_null_test(
         self,
         w: StringIO,
@@ -301,12 +348,10 @@ class BigQueryDialect(Dialect):
         *,
         missing_is_null: bool = False,
     ) -> None:
-        path = "".join(
-            "." + key.replace("\\", "\\\\").replace("'", "\\'") for key in keys
-        )
+        path = json_path(keys, _escape_path_key)
         w.write("JSON_TYPE(JSON_QUERY(")
         write_base()
-        w.write(f", '${path}[{index}]')) = 'null'")
+        w.write(f", '{path}[{index}]')) = 'null'")
 
     def write_json_array_membership(
         self, w: StringIO, json_func: str, write_elem: WriteFunc, write_array: WriteFunc

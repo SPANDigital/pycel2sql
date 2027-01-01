@@ -8,7 +8,14 @@ from io import StringIO
 from pycel2sql import _reserved_words
 from pycel2sql._errors import UnsupportedDialectFeatureError
 from pycel2sql._utils import convert_re2_to_mysql, validate_sql_field_name
-from pycel2sql.dialect._base import Dialect, WriteFunc
+from pycel2sql.dialect._base import (
+    check_json_path_key,
+    Dialect,
+    WriteFunc,
+    json_list_step,
+    json_list_step_index,
+    json_path,
+)
 
 # The dialect's reserved words: conformance SPEC.md, appendix "Reserved
 # words" (generated into pycel2sql._reserved_words).
@@ -285,6 +292,7 @@ class MySQLDialect(Dialect):
     def write_json_field_access(
         self, w: StringIO, write_base: WriteFunc, field_name: str, is_final: bool
     ) -> None:
+        check_json_path_key(field_name)
         write_base()
         escaped = field_name.replace("'", "''")
         if is_final:
@@ -292,46 +300,136 @@ class MySQLDialect(Dialect):
         else:
             w.write(f"->'$.{escaped}'")
 
+    @staticmethod
+    def _indexed_lists(keys: list[str]) -> list[list[str]]:
+        """The paths of the lists that a path indexes with more steps after
+        the index: MySQL reads ``[0]`` of a value that is not an array as the
+        value itself, where CEL fails (conformance SPEC.md, "A chain after a
+        list index"). A list index that is the last step has none."""
+        return [
+            keys[:i]
+            for i, key in enumerate(keys[:-1])
+            if json_list_step_index(key) is not None
+        ]
+
+    def _write_array_tests(
+        self, w: StringIO, write_base: WriteFunc, lists: list[list[str]]
+    ) -> None:
+        """``JSON_TYPE(x->'$.rows') = 'ARRAY'`` for each list, joined by AND."""
+        for n, path in enumerate(lists):
+            if n:
+                w.write(" AND ")
+            w.write("JSON_TYPE(")
+            write_base()
+            if path:
+                w.write(f"->'{json_path(path)}'")
+            w.write(") = 'ARRAY'")
+
+    def _write_array_guarded(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], write_read: WriteFunc
+    ) -> None:
+        """A read of the path ``keys``, made only where each list it indexes
+        is an array: ``CASE WHEN JSON_TYPE(x->'$.rows') = 'ARRAY' THEN <read>
+        END``, NULL elsewhere; the read alone where it indexes none."""
+        lists = self._indexed_lists(keys)
+        if not lists:
+            write_read()
+            return
+        w.write("CASE WHEN ")
+        self._write_array_tests(w, write_base, lists)
+        w.write(" THEN ")
+        write_read()
+        w.write(" END")
+
     def write_json_path(
         self, w: StringIO, write_base: WriteFunc, keys: list[str]
     ) -> None:
         # -> and ->> take a column on the left, not an expression, so a nested
         # access is one path: col->>'$.a.b', never col->'$.a'->>'$.b'.
-        write_base()
-        path = ".".join(key.replace("'", "''") for key in keys)
-        w.write(f"->>'$.{path}'")
+        def read() -> None:
+            write_base()
+            w.write(f"->>'{json_path(keys)}'")
+
+        self._write_array_guarded(w, write_base, keys, read)
 
     def write_json_list_index(
         self, w: StringIO, write_base: WriteFunc, keys: list[str], index: int
     ) -> None:
         # One path, as in write_json_path: col->>'$.labels[0]'.
+        def read() -> None:
+            write_base()
+            w.write(f"->>'{json_path(keys)}[{index}]'")
+
+        self._write_array_guarded(w, write_base, [*keys, json_list_step(index)], read)
+
+    def _write_json_path_as_json_unguarded(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str]
+    ) -> None:
         write_base()
-        path = "".join("." + key.replace("'", "''") for key in keys)
-        w.write(f"->>'${path}[{index}]'")
+        w.write(f"->'{json_path(keys)}'")
 
     def write_json_path_as_json(
         self, w: StringIO, write_base: WriteFunc, keys: list[str]
     ) -> None:
         # One path, as in write_json_path, with -> so the value stays JSON.
-        write_base()
-        path = ".".join(key.replace("'", "''") for key in keys)
-        w.write(f"->'$.{path}'")
+        self._write_array_guarded(
+            w,
+            write_base,
+            keys,
+            lambda: self._write_json_path_as_json_unguarded(w, write_base, keys),
+        )
 
     def write_json_existence(
         self, w: StringIO, is_jsonb: bool, field_name: str, write_base: WriteFunc
     ) -> None:
+        check_json_path_key(field_name)
         escaped = field_name.replace("'", "''")
         w.write("JSON_CONTAINS_PATH(")
         write_base()
         w.write(f", 'one', '$.{escaped}')")
 
+    def _write_json_path_existence_unguarded(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str]
+    ) -> None:
+        w.write("JSON_CONTAINS_PATH(")
+        write_base()
+        w.write(f", 'one', '{json_path(keys)}')")
+
     def write_json_path_existence(
         self, w: StringIO, is_jsonb: bool, write_base: WriteFunc, keys: list[str]
     ) -> None:
-        path = ".".join(key.replace("'", "''") for key in keys)
-        w.write("JSON_CONTAINS_PATH(")
-        write_base()
-        w.write(f", 'one', '$.{path}')")
+        self._write_array_guarded(
+            w,
+            write_base,
+            keys,
+            lambda: self._write_json_path_existence_unguarded(w, write_base, keys),
+        )
+
+    def json_path_existence_is_case(self, keys: list[str]) -> bool:
+        return bool(self._indexed_lists(keys))
+
+    def write_json_has_guarded(
+        self,
+        w: StringIO,
+        write_base: WriteFunc,
+        keys: list[str],
+        is_jsonb: bool,
+        write_form: WriteFunc,
+    ) -> None:
+        # The test that each indexed list is an array joins the test of the
+        # parent, around the bare JSON_CONTAINS_PATH (conformance SPEC.md, "A
+        # chain after a list index").
+        lists = self._indexed_lists(keys)
+        if not lists:
+            super().write_json_has_guarded(w, write_base, keys, is_jsonb, write_form)
+            return
+        w.write("CASE WHEN ")
+        self._write_array_tests(w, write_base, lists)
+        w.write(" AND ")
+        self.write_json_object_test(w, write_base, keys[:-1], is_jsonb)
+        w.write(" THEN ")
+        self._write_json_path_existence_unguarded(w, write_base, keys)
+        w.write(" END")
 
     def write_json_array_elements(
         self, w: StringIO, is_jsonb: bool, as_text: bool, write_expr: WriteFunc
@@ -347,6 +445,21 @@ class MySQLDialect(Dialect):
         w.write("JSON_LENGTH(")
         write_expr()
         w.write(")")
+
+    def json_has_needs_object_guard(self) -> bool:
+        return True
+
+    def write_json_object_test(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], is_jsonb: bool
+    ) -> None:
+        # The parent itself, read without the array test: that is written
+        # beside it (write_json_has_guarded).
+        w.write("JSON_TYPE(")
+        if keys:
+            self._write_json_path_as_json_unguarded(w, write_base, keys)
+        else:
+            write_base()
+        w.write(") = 'OBJECT'")
 
     def write_json_null_test(
         self,
@@ -372,10 +485,15 @@ class MySQLDialect(Dialect):
         missing_is_null: bool = False,
     ) -> None:
         # One path, as in write_json_list_index, with -> so it stays JSON.
-        path = "".join("." + key.replace("'", "''") for key in keys)
+        full = [*keys, json_list_step(index)]
         w.write("JSON_TYPE(")
-        write_base()
-        w.write(f"->'${path}[{index}]') = 'NULL'")
+        self._write_array_guarded(
+            w,
+            write_base,
+            full,
+            lambda: self._write_json_path_as_json_unguarded(w, write_base, full),
+        )
+        w.write(") = 'NULL'")
 
     def json_array_membership_is_null_safe(self) -> bool:
         # JSON_OVERLAPS and MEMBER OF are NULL for a NULL list or value.

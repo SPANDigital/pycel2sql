@@ -56,7 +56,7 @@ class TestJsonObjectElements:
     @pytest.mark.parametrize(
         ("dialect", "expected"),
         [
-            (PG, "EXISTS (SELECT 1 FROM jsonb_array_elements(t.items) AS i WHERE i ? 'sku')"),
+            (PG, "EXISTS (SELECT 1 FROM jsonb_array_elements(t.items) AS i WHERE i->'sku' IS NOT NULL)"),
             (
                 MY,
                 "(SELECT COUNT(*) FROM JSON_TABLE(t.items, '$[*]' COLUMNS(value JSON PATH '$'))"
@@ -113,24 +113,26 @@ class TestJsonObjectElements:
     def test_all_json_column(self):
         # all() over a list of objects reading a field of the element
         # (conformance SPEC.md, "Missing keys and JSON null"), guarded as a
-        # repeated JSON column ("NULL list columns").
+        # repeated JSON column ("NULL list columns"). has() away from the top
+        # is NULL where the parent is not an object ("has() where CEL fails").
         assert _convert("t.parts.all(p, has(p.sku.code))", PG) == (
             "CASE WHEN t.parts IS NOT NULL THEN FALSE NOT IN (SELECT"
-            " p->'sku'->'code' IS NOT NULL FROM json_array_elements(t.parts) AS p) END"
+            " CASE WHEN json_typeof(p->'sku') = 'object' THEN p->'sku'->'code' IS NOT NULL END"
+            " FROM json_array_elements(t.parts) AS p) END"
         )
 
     def test_spark_elements_stay_strings(self):
         # An object comes out of ARRAY<STRING> as its JSON text.
         assert _convert("t.items.exists(i, has(i.sku.code))", SP) == (
             "exists(from_json(t.items, 'ARRAY<STRING>'), i ->"
-            " array_contains(json_object_keys(get_json_object(i, '$.sku')), 'code'))"
+            " map_contains_key(from_json(i, 'STRUCT<`sku`: MAP<STRING, STRING>>').`sku`, 'code'))"
         )
 
     def test_iteration_variable_scope_ends(self):
         # Outside the comprehension a name is no longer a JSON element.
         sql = _convert('t.items.exists(i, has(i.sku)) && t.tags.exists(i, i == "x")', PG)
         assert sql == (
-            "EXISTS (SELECT 1 FROM jsonb_array_elements(t.items) AS i WHERE i ? 'sku')"
+            "EXISTS (SELECT 1 FROM jsonb_array_elements(t.items) AS i WHERE i->'sku' IS NOT NULL)"
             " AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(t.tags) AS i WHERE i = 'x')"
         )
 

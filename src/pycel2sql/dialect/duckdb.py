@@ -7,7 +7,7 @@ from io import StringIO
 
 from pycel2sql import _reserved_words
 from pycel2sql._utils import convert_re2_to_re2_native, validate_sql_field_name
-from pycel2sql.dialect._base import Dialect, WriteFunc
+from pycel2sql.dialect._base import Dialect, WriteFunc, json_list_step_index, json_path, check_json_path_key
 
 # The dialect's reserved words: conformance SPEC.md, appendix "Reserved
 # words" (generated into pycel2sql._reserved_words).
@@ -184,7 +184,12 @@ class DuckDBDialect(Dialect):
     def write_json_field_access(
         self, w: StringIO, write_base: WriteFunc, field_name: str, is_final: bool
     ) -> None:
+        check_json_path_key(field_name)
         write_base()
+        step = json_list_step_index(field_name)
+        if step is not None:
+            w.write(f"->>{step}" if is_final else f"->{step}")
+            return
         escaped = field_name.replace("'", "''")
         if is_final:
             w.write(f"->>'{escaped}'")
@@ -238,6 +243,7 @@ class DuckDBDialect(Dialect):
     def write_json_existence(
         self, w: StringIO, is_jsonb: bool, field_name: str, write_base: WriteFunc
     ) -> None:
+        check_json_path_key(field_name)
         escaped = field_name.replace("'", "''")
         w.write("json_exists(")
         write_base()
@@ -246,10 +252,10 @@ class DuckDBDialect(Dialect):
     def write_json_path_existence(
         self, w: StringIO, is_jsonb: bool, write_base: WriteFunc, keys: list[str]
     ) -> None:
-        path = ".".join(key.replace("'", "''") for key in keys)
+        path = json_path(keys)
         w.write("json_exists(")
         write_base()
-        w.write(f", '$.{path}')")
+        w.write(f", '{path}')")
 
     def json_list_concat_makes_text_elements(self) -> bool:
         return True
@@ -287,6 +293,19 @@ class DuckDBDialect(Dialect):
         w.write("json_array_length(")
         write_expr()
         w.write(")")
+
+    def json_has_needs_object_guard(self) -> bool:
+        return True
+
+    def write_json_object_test(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], is_jsonb: bool
+    ) -> None:
+        w.write("json_type(")
+        if keys:
+            self.write_json_path_as_json(w, write_base, keys)
+        else:
+            write_base()
+        w.write(") = 'OBJECT'")
 
     def write_json_null_test(
         self,

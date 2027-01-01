@@ -16,6 +16,7 @@ execute the PostgreSQL, MySQL and DuckDB forms.
 import pytest
 
 from pycel2sql import convert, convert_parameterized
+from pycel2sql._errors import InvalidFieldNameError
 from pycel2sql.dialect.bigquery import BigQueryDialect
 from pycel2sql.dialect.duckdb import DuckDBDialect
 from pycel2sql.dialect.mysql import MySQLDialect
@@ -132,9 +133,10 @@ class TestJsonPath:
         cel = 'tags["corpus"]["section"] == "x"'
         assert convert(cel, dialect=dialect, json_variables={"tags"}) == expected
 
-    def test_mysql_quote_in_key_is_escaped_once(self):
-        # Field names are validated as identifiers; the escaping still applies
-        # to every key of the joined path.
+    def test_mysql_quote_in_key_is_refused(self):
+        # From 0.36.0 a dialect path writer accepts only plain names and list
+        # steps ([0]), whoever calls it (conformance SPEC.md, "Keys that are
+        # not plain names"); up to 0.35.0 it escaped the quote.
         dialect = MySQLDialect()
         out = []
 
@@ -142,8 +144,8 @@ class TestJsonPath:
             def write(self, s: str) -> None:
                 out.append(s)
 
-        dialect.write_json_path(W(), lambda: out.append("c"), ["a'b", "d"])  # type: ignore[arg-type]
-        assert "".join(out) == "c->>'$.a''b.d'"
+        with pytest.raises(InvalidFieldNameError):
+            dialect.write_json_path(W(), lambda: out.append("c"), ["a'b", "d"])  # type: ignore[arg-type]
 
     def test_parameterized(self):
         result = convert_parameterized(

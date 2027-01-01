@@ -109,12 +109,13 @@ def test_chain_steps_count_toward_depth(step: str) -> None:
         assert time.perf_counter() - start < 5
 
 
-def test_chain_after_list_index_unchanged() -> None:
-    """An index after a numeric list index starts no key chain."""
+def test_chain_after_list_index_is_one_path() -> None:
+    """From v0.33.0 a list index is a step of the path, kept as JSON, and
+    the keys after it continue the chain ("A chain after a list index")."""
     pg = PostgresDialect()
     assert (
         convert('tree.rows[0]["a"]["b"] == "x"', dialect=pg, json_variables=DYN)
-        == "tree->'rows'->>0->'a'->>'b' = 'x'"
+        == "tree->'rows'->0->'a'->>'b' = 'x'"
     )
 
 

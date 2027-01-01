@@ -661,6 +661,6 @@ class TestHasLongPath:
 
     def test_spark(self) -> None:
         assert _convert("spark", "product", "has(product.metadata.specs.a.b)") == (
-            "array_contains(json_object_keys("
-            "get_json_object(product.metadata, '$.specs.a')), 'b')"
+            "map_contains_key(from_json(product.metadata, "
+            "'STRUCT<`specs`: STRUCT<`a`: MAP<STRING, STRING>>>').`specs`.`a`, 'b')"
         )

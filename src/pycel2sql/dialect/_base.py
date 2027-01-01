@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import enum
+import re
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from io import StringIO
@@ -31,6 +32,56 @@ class DialectName(enum.StrEnum):
 
 
 WriteFunc = Callable[[], None]
+
+
+_LIST_STEP_RE = re.compile(r"\[(0|[1-9][0-9]*)\]")
+
+
+def json_list_step(index: int) -> str:
+    """A list index as a step of a JSON key path, ``[0]``: the keys of a path
+    are plain names (conformance SPEC.md, "Keys that are not plain names"),
+    so a step in brackets is never a key ("A chain after a list index")."""
+    return f"[{index}]"
+
+
+def json_list_step_index(key: str) -> int | None:
+    """The index of a list step made by ``json_list_step``, or None for a
+    key."""
+    match = _LIST_STEP_RE.fullmatch(key)
+    return int(match.group(1)) if match else None
+
+
+def check_json_path_key(key: str) -> None:
+    """Refuse, with ``InvalidFieldNameError``, a step of a JSON path that is
+    neither a list step (``json_list_step``) nor a plain name: the dialects
+    write a key inside a SQL string or path, and accept nothing else there,
+    whoever calls them (conformance SPEC.md, "Keys that are not plain
+    names")."""
+    if json_list_step_index(key) is None:
+        validate_json_key_format(key)
+
+
+def json_path_has_list_step(keys: Sequence[str]) -> bool:
+    """Whether a JSON key path holds a list index."""
+    return any(json_list_step_index(key) is not None for key in keys)
+
+
+def json_path(keys: Sequence[str], escape: Callable[[str], str] | None = None) -> str:
+    """The JSON path ``$.a[0].b`` of ``keys``, list steps included, each key
+    escaped by ``escape`` (default: a quote doubled, for a SQL string). A key
+    that is neither a list step nor a plain name raises
+    ``InvalidFieldNameError``: nothing but a plain name or ``[n]`` reaches
+    the SQL string, whoever calls (conformance SPEC.md, "Keys that are not
+    plain names")."""
+    esc = escape or (lambda key: key.replace("'", "''"))
+    parts = []
+    for key in keys:
+        if json_list_step_index(key) is not None:
+            parts.append(key)
+            continue
+        validate_json_key_format(key)
+        parts.append("." + esc(key))
+    return "$" + "".join(parts)
 """Callback that writes a sub-expression to the shared StringIO buffer."""
 
 
@@ -628,6 +679,11 @@ class Dialect(ABC):
         ``->>`` for the index, ``doc->'labels'->>0`` (PostgreSQL)."""
         write_base()
         for key in keys:
+            check_json_path_key(key)
+            step = json_list_step_index(key)
+            if step is not None:
+                w.write(f"->{step}")
+                continue
             escaped = key.replace("'", "''")
             w.write(f"->'{escaped}'")
         w.write(f"->>{index}")
@@ -682,6 +738,55 @@ class Dialect(ABC):
         """
         self.write_json_path(w, write_base, keys)
         w.write(" IS NOT NULL")
+
+    def json_has_needs_object_guard(self) -> bool:
+        """Whether ``has()`` of a JSON key, away from the top of the
+        condition, is guarded by a test that its parent is an object:
+        ``CASE WHEN <parent is an object> THEN <has() form> END``, NULL where
+        CEL fails (conformance SPEC.md, "JSON key chains", "``has()`` where
+        CEL fails"). Default: False, for a dialect whose form is NULL wherever
+        the parent is not an object already (Spark) or that has no form
+        (OpenSearch). Override with ``write_json_object_test``."""
+        return False
+
+    def write_json_has_guarded(
+        self,
+        w: StringIO,
+        write_base: WriteFunc,
+        keys: list[str],
+        is_jsonb: bool,
+        write_form: WriteFunc,
+    ) -> None:
+        """``has()`` of the path ``keys`` (at least one) inside the JSON value
+        ``write_base`` away from the top, where ``json_has_needs_object_guard``:
+        ``CASE WHEN <parent is an object> THEN <has() form> END``, the form
+        written by ``write_form``. Override where the guard has more to test
+        (MySQL, a list index on the way)."""
+        w.write("CASE WHEN ")
+        self.write_json_object_test(w, write_base, keys[:-1], is_jsonb)
+        w.write(" THEN ")
+        write_form()
+        w.write(" END")
+
+    def json_path_existence_is_case(self, keys: list[str]) -> bool:
+        """Whether ``write_json_path_existence`` of ``keys`` writes a bare
+        ``CASE ... END``, which ``NOT`` takes in parentheses. Default: False.
+        """
+        return False
+
+    def write_json_object_test(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], is_jsonb: bool
+    ) -> None:
+        """A condition true where the value at ``keys`` (none: the value
+        ``write_base`` itself) is a JSON object, and FALSE or NULL where it is
+        missing, NULL or of another type: PostgreSQL ``jsonb_typeof(x->'a') =
+        'object'``. The value is read as the JSON null test reads it
+        (``write_json_null_test``). Default: raise, as no guard is written
+        (``json_has_needs_object_guard``)."""
+        raise UnsupportedDialectFeatureError(
+            "testing that a JSON value is an object is not supported by this dialect",
+            f"{type(self).__name__} has no JSON object test",
+        )
 
     def write_json_null_test(
         self,
