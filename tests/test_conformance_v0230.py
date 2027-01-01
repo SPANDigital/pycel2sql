@@ -312,11 +312,34 @@ def test_json_list_index_compared_with_a_value(dialect: object, cel: str, want: 
 @pytest.mark.parametrize(
     ("dialect", "want"),
     [
-        (PostgresDialect(), "'z' = ANY(ARRAY(SELECT jsonb_array_elements_text(labels)))"),
-        (MySQLDialect(), "JSON_OVERLAPS(JSON_ARRAY('z'), labels)"),
-        (SQLiteDialect(), "EXISTS (SELECT 1 FROM json_each(labels) WHERE value = 'z')"),
-        (BigQueryDialect(), "'z' IN UNNEST(JSON_VALUE_ARRAY(labels))"),
-        (SparkDialect(), "array_contains(from_json(labels, 'ARRAY<STRING>'), 'z')"),
+        # A dyn variable may hold a list or an object (v0.34.0).
+        (
+            PostgresDialect(),
+            "CASE jsonb_typeof(labels) WHEN 'array' THEN 'z' = ANY(ARRAY(SELECT"
+            " jsonb_array_elements_text(labels))) WHEN 'object' THEN labels->'z' IS NOT NULL END",
+        ),
+        (
+            MySQLDialect(),
+            "CASE JSON_TYPE(labels) WHEN 'ARRAY' THEN JSON_OVERLAPS(JSON_ARRAY('z'), labels)"
+            " WHEN 'OBJECT' THEN 'z' MEMBER OF(JSON_KEYS(labels)) END",
+        ),
+        (
+            SQLiteDialect(),
+            "CASE json_type(labels) WHEN 'array' THEN EXISTS (SELECT 1 FROM json_each(labels)"
+            " WHERE value = 'z') WHEN 'object' THEN EXISTS (SELECT 1 FROM json_each(labels)"
+            " WHERE key = 'z') END",
+        ),
+        (
+            BigQueryDialect(),
+            "CASE JSON_TYPE(labels) WHEN 'array' THEN 'z' IN UNNEST(JSON_VALUE_ARRAY(labels))"
+            " WHEN 'object' THEN labels['z'] IS NOT NULL END",
+        ),
+        (
+            SparkDialect(),
+            "CASE WHEN from_json(labels, 'ARRAY<STRING>') IS NOT NULL THEN"
+            " array_contains(from_json(labels, 'ARRAY<STRING>'), 'z') ELSE"
+            " map_contains_key(from_json(labels, 'MAP<STRING, STRING>'), 'z') END",
+        ),
     ],
 )
 def test_dyn_variable_is_a_json_list(dialect: object, want: str) -> None:
@@ -325,8 +348,9 @@ def test_dyn_variable_is_a_json_list(dialect: object, want: str) -> None:
 
 def test_dyn_variable_membership_is_guarded_below_not() -> None:
     assert _json('!("z" in labels)', PostgresDialect()) == (
-        "NOT (CASE WHEN labels IS NOT NULL THEN COALESCE("
-        "'z' = ANY(ARRAY(SELECT jsonb_array_elements_text(labels))), FALSE) END)"
+        "NOT (CASE jsonb_typeof(labels) WHEN 'array' THEN COALESCE("
+        "'z' = ANY(ARRAY(SELECT jsonb_array_elements_text(labels))), FALSE)"
+        " WHEN 'object' THEN labels->'z' IS NOT NULL END)"
     )
 
 

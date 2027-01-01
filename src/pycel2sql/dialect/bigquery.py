@@ -353,6 +353,29 @@ class BigQueryDialect(Dialect):
         write_base()
         w.write(f", '{path}[{index}]')) = 'null'")
 
+    def write_json_type(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], is_jsonb: bool
+    ) -> None:
+        # JSON_TYPE takes JSON: this assumes a JSON column.
+        w.write("JSON_TYPE(")
+        if keys:
+            self.write_json_path_as_json(w, write_base, keys)
+        else:
+            write_base()
+        w.write(")")
+
+    def write_json_key_test(
+        self, w: StringIO, write_elem: WriteFunc, write_object: WriteFunc
+    ) -> None:
+        # The JSON subscript operator takes the field name as a STRING value,
+        # and is SQL NULL where the field is not found or the value is not an
+        # object, JSON null for a field holding null. JSON_KEYS quotes a key
+        # "containing special characters" (GoogleSQL, JSON functions).
+        write_object()
+        w.write("[")
+        write_elem()
+        w.write("] IS NOT NULL")
+
     def write_json_array_membership(
         self, w: StringIO, json_func: str, write_elem: WriteFunc, write_array: WriteFunc
     ) -> None:

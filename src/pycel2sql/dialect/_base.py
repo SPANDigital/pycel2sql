@@ -966,6 +966,89 @@ class Dialect(ABC):
         Default: False."""
         return False
 
+    def json_type_names(self) -> tuple[str, str]:
+        """The names ``write_json_type`` gives a JSON array and a JSON object.
+        Default: ``('array', 'object')``."""
+        return ("array", "object")
+
+    def write_json_type(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], is_jsonb: bool
+    ) -> None:
+        """The JSON type of the value at ``keys`` (none: ``write_base``
+        itself), NULL where it is missing, named as ``json_type_names`` says:
+        PostgreSQL ``jsonb_typeof(x->'a')``. Default: raise, where ``in``
+        over a ``dyn`` value has no form (OpenSearch)."""
+        raise UnsupportedDialectFeatureError(
+            "membership in a JSON value is not supported by this dialect",
+            f"{type(self).__name__} has no JSON type test",
+        )
+
+    def write_json_key_test(
+        self, w: StringIO, write_elem: WriteFunc, write_object: WriteFunc
+    ) -> None:
+        """A condition true where the JSON object ``write_object`` has the key
+        ``write_elem`` writes, a key holding JSON null included. The key is a
+        value, a literal or a parameter, and never written into a path
+        (conformance SPEC.md, "Membership in a ``dyn`` value"). Default:
+        raise (OpenSearch)."""
+        raise UnsupportedDialectFeatureError(
+            "membership in a JSON object is not supported by this dialect",
+            f"{type(self).__name__} has no JSON key test",
+        )
+
+    def map_key_membership_is_call(self) -> bool:
+        """Whether ``write_dyn_json_membership`` of a map writes one function
+        call, which needs no parentheses under ``NOT``. Default: False."""
+        return False
+
+    def write_dyn_json_membership(
+        self,
+        w: StringIO,
+        write_elem: WriteFunc,
+        write_base: WriteFunc,
+        keys: list[str],
+        is_jsonb: bool,
+        write_list_form: Callable[[WriteFunc], None],
+        *,
+        coalesce: bool,
+        map_only: bool,
+    ) -> None:
+        """``v in x`` for the value ``x`` at ``keys`` (none: ``write_base``
+        itself) of CEL type ``dyn``: ``CASE <JSON type of x> WHEN 'array'
+        THEN <list form> WHEN 'object' THEN <key test> END``, NULL for any
+        other value, as CEL fails there (conformance SPEC.md, "Membership in
+        a ``dyn`` value"). ``write_list_form`` writes the membership in a
+        JSON list given a writer of the list; with ``coalesce`` it is
+        ``COALESCE(<form>, FALSE)``. With ``map_only`` ``x`` is a map held
+        in JSON, and only the object branch is written: ``CASE WHEN <x is an
+        object> THEN <key test> END``."""
+
+        def write_value() -> None:
+            if keys:
+                self.write_json_value(w, write_base, keys, as_json=True, is_jsonb=is_jsonb)
+            else:
+                write_base()
+
+        if map_only:
+            w.write("CASE WHEN ")
+            self.write_json_object_test(w, write_base, keys, is_jsonb)
+            w.write(" THEN ")
+            self.write_json_key_test(w, write_elem, write_value)
+            w.write(" END")
+            return
+        array_name, object_name = self.json_type_names()
+        w.write("CASE ")
+        self.write_json_type(w, write_base, keys, is_jsonb)
+        w.write(f" WHEN '{array_name}' THEN ")
+        if coalesce:
+            w.write("COALESCE(")
+        write_list_form(write_value)
+        if coalesce:
+            w.write(", FALSE)")
+        w.write(f" WHEN '{object_name}' THEN ")
+        self.write_json_key_test(w, write_elem, write_value)
+        w.write(" END")
+
     @abstractmethod
     def write_json_array_elements(
         self, w: StringIO, is_jsonb: bool, as_text: bool, write_expr: WriteFunc

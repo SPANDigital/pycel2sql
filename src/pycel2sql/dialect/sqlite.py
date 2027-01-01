@@ -428,6 +428,24 @@ class SQLiteDialect(Dialect):
         write_base()
         w.write(f", '{path}[{index}]') = 'null'")
 
+    def write_json_type(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], is_jsonb: bool
+    ) -> None:
+        w.write("json_type(")
+        write_base()
+        if keys:
+            w.write(f", '{json_path(keys)}'")
+        w.write(")")
+
+    def write_json_key_test(
+        self, w: StringIO, write_elem: WriteFunc, write_object: WriteFunc
+    ) -> None:
+        w.write("EXISTS (SELECT 1 FROM json_each(")
+        write_object()
+        w.write(") WHERE key = ")
+        write_elem()
+        w.write(")")
+
     def write_json_array_membership(
         self, w: StringIO, json_func: str, write_elem: WriteFunc, write_array: WriteFunc
     ) -> None:

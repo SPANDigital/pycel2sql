@@ -532,6 +532,85 @@ class SparkDialect(Dialect):
         # get_json_object (3.5.3 and 4.3.0).
         return False
 
+    def map_key_membership_is_call(self) -> bool:
+        return True
+
+    def write_dyn_json_membership(
+        self,
+        w: StringIO,
+        write_elem: WriteFunc,
+        write_base: WriteFunc,
+        keys: list[str],
+        is_jsonb: bool,
+        write_list_form: Callable[[WriteFunc], None],
+        *,
+        coalesce: bool,
+        map_only: bool,
+    ) -> None:
+        # The value is read with from_json from the root of the path, once
+        # as a list and once as a map, each NULL for any other value (3.5.3
+        # and 4.3.0); after a list index the root is the element, read with
+        # get_json_object under the test that the key after the index is
+        # there, as for has() (conformance SPEC.md, "Membership in a dyn
+        # value").
+        for key in keys:
+            check_json_path_key(key)
+        steps = [i for i, key in enumerate(keys) if json_list_step_index(key) is not None]
+        element = steps[-1] + 1 if steps else 0
+        inside = keys[element:]
+
+        def write_root() -> None:
+            if steps:
+                w.write("get_json_object(")
+                write_base()
+                w.write(f", '{json_path(keys[:element])}')")
+            else:
+                write_base()
+
+        def write_read(leaf: str) -> None:
+            schema = leaf
+            for key in reversed(inside):
+                schema = f"STRUCT<`{key}`: {schema}>"
+            w.write("from_json(")
+            write_root()
+            options = struct_schema_options(inside[0]) if inside else ""
+            w.write(f", '{schema}'{options})")
+            for key in inside:
+                w.write(f".`{key}`")
+
+        def write_map_test() -> None:
+            w.write("map_contains_key(")
+            write_read("MAP<STRING, STRING>")
+            w.write(", ")
+            write_elem()
+            w.write(")")
+
+        tested = bool(steps and inside)
+        if tested:
+            w.write("CASE WHEN get_json_object(")
+            write_base()
+            w.write(f", '{json_path(keys[: element + 1])}') IS NOT NULL THEN ")
+        if map_only:
+            write_map_test()
+        else:
+            w.write("CASE WHEN ")
+            write_read("ARRAY<STRING>")
+            w.write(" IS NOT NULL THEN ")
+            if coalesce:
+                w.write("COALESCE(")
+            w.write("array_contains(")
+            write_read("ARRAY<STRING>")
+            w.write(", ")
+            write_elem()
+            w.write(")")
+            if coalesce:
+                w.write(", FALSE)")
+            w.write(" ELSE ")
+            write_map_test()
+            w.write(" END")
+        if tested:
+            w.write(" END")
+
     def json_path_existence_is_case(self, keys: list[str]) -> bool:
         return json_path_has_list_step(keys[:-1])
 

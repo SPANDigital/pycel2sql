@@ -67,8 +67,14 @@ class TestMySQLArrays:
             ("!(ctx.k in ctx.list)", "NOT (ctx->>'$.k' MEMBER OF(ctx->'$.list'))"),
             ('ctx.k in ["a"]', "ctx->>'$.k' MEMBER OF(JSON_ARRAY('a'))"),
             ("ctx.k in ctx.list", "ctx->>'$.k' MEMBER OF(ctx->'$.list')"),
-            # A column keeps JSON_OVERLAPS, also in a JSON array.
-            ("t.name in t.page.labels", "JSON_OVERLAPS(JSON_ARRAY(t.name), t.page->'$.labels')"),
+            # A column keeps JSON_OVERLAPS in a JSON array; a key of a JSON
+            # column is dyn, a CASE on its type (v0.34.0).
+            (
+                "t.name in t.page.labels",
+                "CASE JSON_TYPE(t.page->'$.labels') WHEN 'ARRAY' THEN"
+                " JSON_OVERLAPS(JSON_ARRAY(t.name), t.page->'$.labels') WHEN 'OBJECT' THEN"
+                " t.name MEMBER OF(JSON_KEYS(t.page->'$.labels')) END",
+            ),
         ],
     )
     def test_json_value_membership(self, d, cel, want):

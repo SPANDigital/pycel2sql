@@ -2190,6 +2190,11 @@ class Converter(Interpreter[Token, None]):
         dialect's form is NULL for a NULL list or value already
         (``Dialect.json_array_membership_is_null_safe``).
         """
+        if not self._is_json_value(lhs):
+            target = self._dyn_json_membership_target(rhs)
+            if target is not None:
+                self._write_dyn_json_membership(lhs, rhs, target, top=top)
+                return True
         dyn_variable = self._is_dyn_json_variable(rhs)
         member = self._unwrap_to_member_dot(rhs)
         if member is None and not dyn_variable:
@@ -2337,6 +2342,118 @@ class Converter(Interpreter[Token, None]):
             )
         )
         return True
+
+    def _dyn_json_membership_target(
+        self, rhs: Branch
+    ) -> tuple[TreeT | Token, list[str], bool, bool] | None:
+        """For ``v in rhs`` where ``rhs`` is a JSON value that is a map or of
+        type ``dyn``: its chain (root, parts), whether the root is the JSON
+        value itself (a JSON variable or loop element) rather than a table,
+        and whether it is a map, whose keys alone are tested. None for a
+        list whose type is known, and for anything not held in JSON (SPEC.md,
+        "JSON lists", "Membership in a ``dyn`` value").
+
+        A ``dyn`` value is a ``dyn`` variable, a key of a ``dyn`` value or of
+        a JSON column, a JSON column of a row-typed variable that is not
+        repeated, and an element read at a list index whose type is not
+        declared. A map is a JSON variable of any other value type (a
+        ``map<string, V>``), or a key of one whose values are maps."""
+        node = self._unwrap_precedence(rhs)
+        if not isinstance(node, Tree):
+            return None
+        if node.data == "ident":
+            name = str(node.children[0])
+            if self._is_comprehension_var(name) or name not in self._json_variables:
+                return None
+            value_type = self._json_value_types.get(name)
+            if value_type is None:
+                return None
+            return node, [], True, value_type != "dyn"
+        if node.data == "member_index":
+            if not self._is_json_index_chain(node) or self._json_list_element_type(node) is not None:
+                return None
+        elif node.data != "member_dot":
+            return None
+        root_node, parts = self._collect_json_chain(node)
+        root = self._get_root_ident(root_node)
+        if root is None or not parts:
+            return None
+        if self._is_json_variable_root(root):
+            if self._is_comprehension_var(root):
+                return root_node, parts, True, False
+            value_type = self._json_value_type(root, parts)
+            if value_type == "dyn":
+                return root_node, parts, True, False
+            if value_type is not None and value_type.startswith("map<"):
+                return root_node, parts, True, True
+            return None
+        if self._is_comprehension_var(root) or not self._is_field_json(root, parts[0]):
+            return None
+        if len(parts) == 1 and (
+            self._is_field_array(root, parts[0]) or self._is_repeated_json_column(node)
+        ):
+            return None
+        self._validate_field_in_schema(root, parts[0])
+        return root_node, parts, False, False
+
+    def _write_dyn_json_membership(
+        self,
+        lhs: Branch,
+        rhs: Branch,
+        target: tuple[TreeT | Token, list[str], bool, bool],
+        *,
+        top: bool,
+    ) -> None:
+        """``lhs in rhs`` over a ``dyn`` JSON value or a map held in JSON
+        (``_dyn_json_membership_target``): a ``CASE`` on its JSON type, an
+        array testing its elements and an object its keys, NULL for any other
+        value, at the top and everywhere else; a map its keys alone
+        (``Dialect.write_dyn_json_membership``)."""
+        root_node, parts, root_is_column, map_only = target
+        write_base, keys = self._json_path_base(root_node, parts, root_is_column=root_is_column)
+        is_jsonb = self._json_chain_is_jsonb(root_node, parts)
+        json_func = "jsonb_array_elements_text" if is_jsonb else "json_array_elements_text"
+
+        def write_base_checked() -> None:
+            self._depth += 1
+            try:
+                self._check_limits()
+                write_base()
+            finally:
+                self._depth -= 1
+
+        def write_elem() -> None:
+            self._write_comparison_operand(lhs, rhs, bare_json=False)
+
+        def write_list_form(write_array: Callable[[], None]) -> None:
+            self._dialect.write_json_array_membership(self._w, json_func, write_elem, write_array)
+
+        self._dialect.write_dyn_json_membership(
+            self._w,
+            write_elem,
+            write_base_checked,
+            keys,
+            is_jsonb,
+            write_list_form,
+            coalesce=not top and self._dialect.json_array_membership_needs_coalesce(),
+            map_only=map_only,
+        )
+
+    def _is_bare_call_membership(self, tree: Branch) -> bool:
+        """Whether ``tree`` (parentheses ignored) is ``v in m`` over a map
+        held in JSON that the dialect writes as one call, needing no
+        parentheses under ``NOT`` (Spark's ``map_contains_key``)."""
+        node = self._unwrap(tree)
+        if not (isinstance(node, Tree) and node.data == "relation" and len(node.children) == 2):
+            return False
+        op = node.children[0]
+        if not (isinstance(op, Tree) and op.data == "relation_in"):
+            return False
+        lhs = op.children[0]
+        if self._is_json_value(lhs):
+            return False
+        target = self._dyn_json_membership_target(node.children[1])
+        return target is not None and target[3] and self._dialect.map_key_membership_is_call()
 
     def _unwrap_to_member_dot(self, tree: Branch) -> TreeT | None:
         """Strip single-child grammar wrappers and return a member_dot node, if any."""
@@ -3891,6 +4008,10 @@ class Converter(Interpreter[Token, None]):
         self._mark_whole(tree.children[0])
         if id(tree) in self._top_nodes:
             self._mark_top(tree.children[0])
+        if id(tree) in self._not_operands and self._is_bare_call_membership(tree.children[0]):
+            # NOT map_contains_key(...) on Spark: one call needs none.
+            self._visit_child(tree.children[0])
+            return
         self._w.write("(")
         self._visit_child(tree.children[0])
         self._w.write(")")

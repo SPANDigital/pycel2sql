@@ -414,6 +414,30 @@ class PostgresDialect(Dialect):
             write_base()
         w.write(f"->{index}) = 'null'")
 
+    def write_json_type(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], is_jsonb: bool
+    ) -> None:
+        w.write("jsonb_typeof(" if is_jsonb else "json_typeof(")
+        if keys:
+            self._write_json_guarded(w, write_base, keys, is_jsonb)
+        else:
+            write_base()
+        w.write(")")
+
+    def write_json_key_test(
+        self, w: StringIO, write_elem: WriteFunc, write_object: WriteFunc
+    ) -> None:
+        # x->'k', the key as a value: -> takes any text, where a path would
+        # read a dot or a bracket as another step. A parameter is cast to
+        # text, as -> also takes an integer.
+        write_object()
+        w.write("->")
+        start = w.tell()
+        write_elem()
+        if w.getvalue()[start:].startswith("$"):
+            w.write("::text")
+        w.write(" IS NOT NULL")
+
     def write_json_array_membership(
         self, w: StringIO, json_func: str, write_elem: WriteFunc, write_array: WriteFunc
     ) -> None:

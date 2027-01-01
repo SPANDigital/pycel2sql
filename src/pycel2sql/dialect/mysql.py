@@ -496,6 +496,29 @@ class MySQLDialect(Dialect):
         )
         w.write(") = 'NULL'")
 
+    def json_type_names(self) -> tuple[str, str]:
+        return ("ARRAY", "OBJECT")
+
+    def write_json_type(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], is_jsonb: bool
+    ) -> None:
+        w.write("JSON_TYPE(")
+        if keys:
+            self.write_json_path_as_json(w, write_base, keys)
+        else:
+            write_base()
+        w.write(")")
+
+    def write_json_key_test(
+        self, w: StringIO, write_elem: WriteFunc, write_object: WriteFunc
+    ) -> None:
+        # JSON_KEYS gives the keys as they are, where a path built from the
+        # key would read a dot or a quote in it (8.0 and 8.4).
+        write_elem()
+        w.write(" MEMBER OF(JSON_KEYS(")
+        write_object()
+        w.write("))")
+
     def json_array_membership_is_null_safe(self) -> bool:
         # JSON_OVERLAPS and MEMBER OF are NULL for a NULL list or value.
         return True

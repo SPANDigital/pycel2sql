@@ -338,6 +338,28 @@ class DuckDBDialect(Dialect):
             write_base()
         w.write(f"->{index}) = 'NULL'")
 
+    def json_type_names(self) -> tuple[str, str]:
+        return ("ARRAY", "OBJECT")
+
+    def write_json_type(
+        self, w: StringIO, write_base: WriteFunc, keys: list[str], is_jsonb: bool
+    ) -> None:
+        w.write("json_type(")
+        if keys:
+            self.write_json_path_as_json(w, write_base, keys)
+        else:
+            write_base()
+        w.write(")")
+
+    def write_json_key_test(
+        self, w: StringIO, write_elem: WriteFunc, write_object: WriteFunc
+    ) -> None:
+        w.write("list_contains(json_keys(")
+        write_object()
+        w.write("), ")
+        write_elem()
+        w.write(")")
+
     def write_json_array_membership(
         self, w: StringIO, json_func: str, write_elem: WriteFunc, write_array: WriteFunc
     ) -> None:

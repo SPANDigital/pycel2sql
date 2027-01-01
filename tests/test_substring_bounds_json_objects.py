@@ -152,7 +152,9 @@ class TestTextElementsUnchanged:
 class TestNestedMembershipJsonColumn:
     def test_json_column_uses_json_functions(self):
         assert _convert('"m" in t.attrs.specs.finishes', PG) == (
-            "'m' = ANY(ARRAY(SELECT json_array_elements_text(t.attrs->'specs'->'finishes')))"
+            "CASE json_typeof(t.attrs->'specs'->'finishes') WHEN 'array' THEN"
+            " 'm' = ANY(ARRAY(SELECT json_array_elements_text(t.attrs->'specs'->'finishes')))"
+            " WHEN 'object' THEN t.attrs->'specs'->'finishes'->'m' IS NOT NULL END"
         )
 
     def test_json_variable_stays_jsonb(self):
