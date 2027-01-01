@@ -43,8 +43,9 @@ _NUMBER_ELEMENT_TYPES = frozenset({"int", "double"})
 _NUMBER_ARRAY_TYPES = {"int": "BIGINT[]", "double": "DOUBLE PRECISION[]"}
 
 
-# A key written as one term: a string literal, a parameter or a column.
-_SIMPLE_KEY_RE = re.compile(r"'(?:[^']|'')*'|\$[0-9]+|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
+# A key written as a literal: a string literal or a parameter. Any other
+# right operand of -> is parenthesized.
+_SIMPLE_KEY_RE = re.compile(r"'(?:[^']|'')*'|\$[0-9]+")
 
 class PostgresDialect(Dialect):
     """PostgreSQL dialect for CEL-to-SQL conversion."""
@@ -456,8 +457,9 @@ class PostgresDialect(Dialect):
         # x->'k', the key as a value: -> takes any text, where a path would
         # read a dot or a bracket as another step. A parameter is cast to
         # text, as -> also takes an integer.
-        # A compound key is parenthesized: -> binds more tightly than ||, so
-        # x->'a' || 'b' would read the key a.
+        # A key that is not a literal is parenthesized: -> binds more
+        # tightly than ||, so x->'a' || 'b' would read the key a, and
+        # x->tree->>'a' would read tree as the key.
         write_object()
         w.write("->")
         start = w.tell()

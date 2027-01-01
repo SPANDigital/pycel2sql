@@ -380,3 +380,20 @@ def test_cross_library_items_already_held() -> None:
     )
     with pytest.raises(UnsupportedDialectFeatureError):
         convert(cel, dialect=SparkDialect(), json_variables=DYN, schemas=AGE)
+
+
+def test_postgres_key_read_from_json_is_parenthesized() -> None:
+    # N: any right operand of -> that is not a literal is parenthesized.
+    out = convert("tree.a in page", json_variables={"tree": "dyn", "page": "dyn"})
+    assert "page->(tree->>'a') IS NOT NULL" in out
+    out = convert("key in tree.page", json_variables=DYN, schemas=KEY_COLUMNS)
+    assert "tree->'page'->(key) IS NOT NULL" in out
+
+
+@pytest.mark.parametrize("dialect", [PostgresDialect(), BigQueryDialect()], ids=lambda d: type(d).__name__)
+def test_missing_sought_value_stays_null_in_the_array_branch(dialect: Dialect) -> None:
+    # O: the array branch's COALESCE sits inside the test that the value is
+    # there, so !(tree.k in tree.o) with tree.k missing is NULL.
+    out = convert("!(tree.k in tree.o)", dialect=dialect, json_variables=DYN)
+    guard = out.index("IS NOT NULL THEN CASE")
+    assert guard < out.index("COALESCE(")
