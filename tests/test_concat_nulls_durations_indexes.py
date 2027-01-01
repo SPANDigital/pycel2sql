@@ -162,8 +162,8 @@ def test_timestamp_accessor_unchanged() -> None:
 @pytest.mark.parametrize(
     ("dialect", "want"),
     [
-        (PostgresDialect(), "doc->'labels'->>0 = 'x'"),
-        (MySQLDialect(), "doc->>'$.labels[0]' = 'x'"),
+        (PostgresDialect(), "CASE WHEN jsonb_typeof(doc->'labels') = 'array' THEN doc->'labels'->>0 END = 'x'"),
+        (MySQLDialect(), "CASE WHEN JSON_TYPE(doc->'$.labels') = 'ARRAY' THEN doc->>'$.labels[0]' END = 'x'"),
         (SQLiteDialect(), "json_extract(doc, '$.labels[0]') = 'x'"),
         (DuckDBDialect(), "(doc->'labels'->>0) = 'x'"),
         (BigQueryDialect(), "JSON_VALUE(doc, '$.labels[0]') = 'x'"),

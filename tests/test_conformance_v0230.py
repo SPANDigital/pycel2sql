@@ -292,14 +292,14 @@ def _json(cel: str, dialect: object) -> str:
     ("dialect", "cel", "want"),
     [
         # An untyped JSON element is taken as the value it is compared with.
-        (PostgresDialect(), "ranks[0] == 5", "(ranks->>0)::numeric = 5"),
-        (MySQLDialect(), "ranks[0] > 2", "(ranks->>'$[0]') + 0 > 2"),
+        (PostgresDialect(), "ranks[0] == 5", "(CASE WHEN jsonb_typeof(ranks) = 'array' THEN ranks->>0 END)::numeric = 5"),
+        (MySQLDialect(), "ranks[0] > 2", "(CASE WHEN JSON_TYPE(ranks) = 'ARRAY' THEN ranks->>'$[0]' END) + 0 > 2"),
         (SQLiteDialect(), "ranks[0] > 2", "(json_extract(ranks, '$[0]')) + 0 > 2"),
         (DuckDBDialect(), "ranks[0] == 5", "(ranks->>0)::DOUBLE = 5"),
         (BigQueryDialect(), "ranks[0] == 5", "CAST(JSON_VALUE(ranks, '$[0]') AS FLOAT64) = 5"),
         (SparkDialect(), "ranks[0] == 5", "(get_json_object(ranks, '$[0]')) + 0 = 5"),
-        (PostgresDialect(), 'labels[0] == "x"', "labels->>0 = 'x'"),
-        (MySQLDialect(), 'labels[0] == "x"', "labels->>'$[0]' = 'x'"),
+        (PostgresDialect(), 'labels[0] == "x"', "CASE WHEN jsonb_typeof(labels) = 'array' THEN labels->>0 END = 'x'"),
+        (MySQLDialect(), 'labels[0] == "x"', "CASE WHEN JSON_TYPE(labels) = 'ARRAY' THEN labels->>'$[0]' END = 'x'"),
         (BigQueryDialect(), 'labels[0] == "x"', "JSON_VALUE(labels, '$[0]') = 'x'"),
         # A declared element type: a chain in parentheses serves the cast.
         (DuckDBDialect(), "nums_doc.nums[0] == 1", "(nums_doc->'nums'->>0)::DOUBLE = 1"),

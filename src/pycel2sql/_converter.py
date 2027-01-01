@@ -1836,7 +1836,7 @@ class Converter(Interpreter[Token, None]):
             if isinstance(node, Tree) and node.data == "member_index"
             else None
         )
-        if index is not None and _is_int_token(index):
+        if index is not None and _is_int_token(index) and not self._is_json_index_chain(node):
             assert isinstance(node, Tree)
             obj = node.children[0]
             idx = int(str(index))
@@ -3612,6 +3612,26 @@ class Converter(Interpreter[Token, None]):
 
         # Array index access
         if index_literal and _is_int_token(index_literal):
+            if self._is_json_index_chain(tree):
+                # An index into a list held in JSON is a step of the path,
+                # the last one here, read as text (SPEC.md, "JSON lists";
+                # "JSON key chains", "An index reads only a list").
+                root_node, parts = self._collect_json_chain(tree)
+                root_is_column = self._is_json_variable_root(self._get_root_ident(root_node))
+
+                def write_chain_element() -> None:
+                    self._emit_json_path(root_node, parts, root_is_column=root_is_column)
+
+                element_type = self._json_list_element_type(tree)
+                if element_type == "uint":
+                    self._dialect.write_json_uint(self._w, write_chain_element)
+                elif element_type == "int" and self._json_int_cast:
+                    self._dialect.write_json_int(self._w, write_chain_element, element_type)
+                elif element_type in ("int", "double"):
+                    self._dialect.write_json_number(self._w, write_chain_element)
+                else:
+                    write_chain_element()
+                return
             idx = _checked_list_index(index_literal)
             if self._json_list_column(obj) is not None:
                 # A list that is the JSON column itself, a dyn variable or a
@@ -7210,8 +7230,38 @@ class Converter(Interpreter[Token, None]):
         return (
             index is not None
             and _is_int_token(index)
-            and self._json_access_steps(node.children[0]) > 0
+            and (
+                self._json_access_steps(node.children[0]) > 0
+                or self._is_json_index_chain(node.children[0])
+            )
         )
+
+    def _is_json_index_chain(self, tree: Branch) -> bool:
+        """Whether ``tree`` (parentheses ignored) is ``l[i]``, ``i`` an int
+        literal, of a list held in JSON whose index is read as a step of the
+        JSON path, as the last step or before another index: ``l`` a JSON
+        list column (``_json_list_column``), a JSON access, or another such
+        index (``tree.grid[0][1]``). Iterative."""
+        node = self._unwrap_precedence(tree)
+        while (
+            isinstance(node, Tree)
+            and node.data == "member_index"
+            and id(node) in self._json_list_steps
+        ):
+            obj = node.children[0]
+            if self._json_list_column(obj) is not None or self._json_access_steps(obj) > 0:
+                return True
+            node = self._unwrap_precedence(obj)
+        return False
+
+    def _json_chain_is_jsonb(self, root_node: TreeT | Token, parts: list[str]) -> bool:
+        """Whether the JSON value a (root, parts) chain reads from is jsonb
+        on PostgreSQL: a JSON variable or element, or the JSON column
+        ``parts[0]`` of a table."""
+        root = self._get_root_ident(root_node)
+        if self._is_json_variable_root(root) or root is None or not parts:
+            return self._json_root_is_jsonb(root)
+        return self._is_field_jsonb(root, parts[0])
 
     def _json_element_number_type(self, tree: Branch) -> str | None:
         """The type of a JSON list element written as a number (``int``,
@@ -7381,11 +7431,14 @@ class Converter(Interpreter[Token, None]):
         if not (isinstance(node, Tree) and node.data == "member_index"):
             return False
         index = _get_literal_token(node.children[1])
-        return (
-            index is not None
-            and _is_int_token(index)
-            and self._json_list_column(node.children[0]) == "dyn"
-        )
+        if index is None or not _is_int_token(index):
+            return False
+        column = self._json_list_column(node.children[0])
+        if column is not None:
+            return column == "dyn"
+        # An element of a list below a JSON key is dyn unless the declared
+        # type of a JSON variable's values says what its elements are.
+        return self._is_json_index_chain(node) and self._json_list_element_type(node) is None
 
     def _keeps_dyn_json_elements(self, tree: Branch) -> bool:
         """Whether ``tree`` is ``filter()``, or ``map(x, x)``, of a JSON list
@@ -7520,9 +7573,10 @@ class Converter(Interpreter[Token, None]):
                 parts.append(str(node.children[1]))
             elif node.data == "member_index":
                 key = _get_literal_token(node.children[1])
-                if key is not None and parts and id(node) in self._json_list_steps:
-                    # A list index with keys after it is a step of the one
-                    # path, kept as JSON ("A chain after a list index").
+                if key is not None and id(node) in self._json_list_steps:
+                    # A list index into a JSON value is a step of the one
+                    # path, with keys after it ("A chain after a list index")
+                    # or as the last step ("An index reads only a list").
                     parts.append(json_list_step(_checked_list_index(key)))
                     node = node.children[0]
                     inner = _paren_chain_operand(node)
@@ -7582,10 +7636,13 @@ class Converter(Interpreter[Token, None]):
             write_base()
             return
 
-        if as_json:
-            self._dialect.write_json_path_as_json(self._w, write_base, key_parts)
-        else:
-            self._dialect.write_json_path(self._w, write_base, key_parts)
+        self._dialect.write_json_value(
+            self._w,
+            write_base,
+            key_parts,
+            as_json=as_json,
+            is_jsonb=self._json_chain_is_jsonb(root_node, parts),
+        )
 
     def _visit_json_root(self, root_node: TreeT | Token) -> None:
         """Write the root of a JSON chain from ``_collect_json_chain``."""

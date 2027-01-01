@@ -207,12 +207,15 @@ def test_mysql_joins_an_untyped_repeated_json_column() -> None:
     [
         (
             PostgresDialect(),
-            "CASE WHEN jsonb_typeof(slots->0) = 'null' THEN TRUE ELSE slots->>0 != 'x' END",
+            "CASE WHEN jsonb_typeof(CASE WHEN jsonb_typeof(slots) = 'array' THEN slots->0 END)"
+            " = 'null' THEN TRUE ELSE CASE WHEN jsonb_typeof(slots) = 'array' THEN slots->>0 END"
+            " != 'x' END",
         ),
         (
             MySQLDialect(),
-            "CASE WHEN JSON_TYPE(slots->'$[0]') = 'NULL' THEN TRUE"
-            " ELSE slots->>'$[0]' != 'x' END",
+            "CASE WHEN JSON_TYPE(CASE WHEN JSON_TYPE(slots) = 'ARRAY' THEN slots->'$[0]' END)"
+            " = 'NULL' THEN TRUE ELSE CASE WHEN JSON_TYPE(slots) = 'ARRAY'"
+            " THEN slots->>'$[0]' END != 'x' END",
         ),
         (
             SQLiteDialect(),

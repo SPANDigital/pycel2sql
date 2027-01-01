@@ -61,11 +61,6 @@
 # touches it.
 
 
-- id: comprehensions/exists_not_equals_json_list_index
-  dialects:
-  - mysql
-  - postgresql
-  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
 - id: json/json_dyn_column_key_membership
   dialects:
   - bigquery
@@ -174,36 +169,6 @@
   - postgresql
   - sqlite
   reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
-- id: json/json_dyn_variable_list_index_equals_number
-  dialects:
-  - mysql
-  - postgresql
-  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
-- id: json/json_dyn_variable_list_index_equals_string
-  dialects:
-  - mysql
-  - postgresql
-  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
-- id: json/json_dyn_variable_list_index_greater
-  dialects:
-  - mysql
-  - postgresql
-  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
-- id: json/json_dyn_variable_list_index_null_element_equals_negated
-  dialects:
-  - mysql
-  - postgresql
-  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
-- id: json/json_dyn_variable_list_index_null_element_not_equals
-  dialects:
-  - mysql
-  - postgresql
-  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
-- id: json/json_dyn_variable_list_index_null_element_out_of_range
-  dialects:
-  - mysql
-  - postgresql
-  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
 - id: json/json_dyn_variable_membership
   dialects:
   - bigquery
@@ -240,16 +205,6 @@
   - postgresql
   - sqlite
   reason: 'Real defect. v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
-- id: json/json_list_index
-  dialects:
-  - mysql
-  - postgresql
-  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
-- id: json/json_list_index_concat_column
-  dialects:
-  - mysql
-  - postgresql
-  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
 - id: json/json_map_key_membership
   dialects:
   - bigquery
@@ -274,36 +229,6 @@
   - postgresql
   - sqlite
   reason: 'Real defect. v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
-- id: json/json_null_value_computed_index_not_equals
-  dialects:
-  - mysql
-  - postgresql
-  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
-- id: json/json_null_value_missing_key_equals_negated
-  dialects:
-  - mysql
-  - postgresql
-  reason: 'Text only (rows match). v0.34.0: a trailing list index (or one before another index) reads only a list (PostgreSQL jsonb and MySQL array guard)'
-- id: json/json_null_value_missing_key_not_equals
-  dialects:
-  - mysql
-  - postgresql
-  reason: 'Text only (rows match). v0.34.0: a trailing list index (or one before another index) reads only a list (PostgreSQL jsonb and MySQL array guard)'
-- id: json/json_typed_int_list_index
-  dialects:
-  - mysql
-  - postgresql
-  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
-- id: json/json_typed_int_list_index_divided
-  dialects:
-  - mysql
-  - postgresql
-  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
-- id: json/json_untyped_list_index_equals_string
-  dialects:
-  - mysql
-  - postgresql
-  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
 - id: key_chains/after_index_in
   dialects:
   - bigquery
@@ -315,11 +240,6 @@
   - mysql
   - postgresql
   - sqlite
-  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
-- id: key_chains/after_index_list_index
-  dialects:
-  - mysql
-  - postgresql
   reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
 - id: key_chains/in_dyn_list_or_map
   dialects:
@@ -633,36 +553,6 @@
 - id: key_chains/index_in
   dialects:
   - mysql
-  - sqlite
-  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
-- id: key_chains/index_index_equals_two_lists
-  dialects:
-  - bigquery
-  - spark
-  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
-- id: key_chains/index_index_equals_two_lists
-  dialects:
-  - duckdb
-  - mysql
-  - postgresql
-  reason: 'Real defect. v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
-- id: key_chains/index_index_equals_two_lists
-  dialects:
-  - sqlite
-  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
-- id: key_chains/index_index_not_equals_two_lists
-  dialects:
-  - bigquery
-  - spark
-  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
-- id: key_chains/index_index_not_equals_two_lists
-  dialects:
-  - duckdb
-  - mysql
-  - postgresql
-  reason: 'Real defect. v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
-- id: key_chains/index_index_not_equals_two_lists
-  dialects:
   - sqlite
   reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
 - id: key_chains/index_largest_int64_literal_negated
@@ -744,16 +634,6 @@
   dialects:
   - sqlite
   reason: 'Text only (rows match). v0.34.0: a bad literal index (negative, >= 2^31, fractional) is a NULL read; [1u] and [1.0] read element 1'
-- id: key_chains/list_index_index_index
-  dialects:
-  - mysql
-  - postgresql
-  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
-- id: key_chains/list_index_schema_index_field
-  dialects:
-  - mysql
-  - postgresql
-  reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
 - id: key_chains/loop_tree_in_field_field
   dialects:
   - bigquery
@@ -790,32 +670,3 @@
   - postgresql
   - sqlite
   reason: 'Text only (rows match). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
-- id: key_chains/trailing_index_equals
-  dialects:
-  - mysql
-  - postgresql
-  reason: 'Real defect. v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
-- id: key_chains/trailing_index_equals_negated
-  dialects:
-  - bigquery
-  - spark
-  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
-- id: key_chains/trailing_index_equals_negated
-  dialects:
-  - duckdb
-  - mysql
-  - postgresql
-  - sqlite
-  reason: 'Real defect. v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
-- id: key_chains/trailing_index_not_equals
-  dialects:
-  - bigquery
-  - spark
-  reason: 'Not executed here (BigQuery/Spark/OpenSearch text check). v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'
-- id: key_chains/trailing_index_not_equals
-  dialects:
-  - duckdb
-  - mysql
-  - postgresql
-  - sqlite
-  reason: 'Real defect. v0.34.0: in over a dyn/JSON-held map value is a CASE on its JSON type (array elements, object keys)'

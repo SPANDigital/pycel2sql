@@ -302,13 +302,14 @@ class MySQLDialect(Dialect):
 
     @staticmethod
     def _indexed_lists(keys: list[str]) -> list[list[str]]:
-        """The paths of the lists that a path indexes with more steps after
-        the index: MySQL reads ``[0]`` of a value that is not an array as the
-        value itself, where CEL fails (conformance SPEC.md, "A chain after a
-        list index"). A list index that is the last step has none."""
+        """The paths of the lists that a path indexes: MySQL reads ``[0]``
+        of a value that is not an array as the value itself, where CEL fails
+        (conformance SPEC.md, "A chain after a list index", and from v0.34.0
+        "An index reads only a list": a list index that is the last step
+        too)."""
         return [
             keys[:i]
-            for i, key in enumerate(keys[:-1])
+            for i, key in enumerate(keys)
             if json_list_step_index(key) is not None
         ]
 

@@ -709,6 +709,25 @@ class Dialect(ABC):
             base = step
         self.write_json_field_access(w, base, keys[-1], False)
 
+    def write_json_value(
+        self,
+        w: StringIO,
+        write_base: WriteFunc,
+        keys: list[str],
+        *,
+        as_json: bool,
+        is_jsonb: bool,
+    ) -> None:
+        """Read the path ``keys`` (at least one, list steps included) inside
+        the JSON value ``write_base``, as JSON where ``as_json`` and as text
+        otherwise; ``is_jsonb`` is False for a PostgreSQL ``json`` value.
+        The converter reads every JSON chain through this. Default:
+        ``write_json_path_as_json`` or ``write_json_path``."""
+        if as_json:
+            self.write_json_path_as_json(w, write_base, keys)
+        else:
+            self.write_json_path(w, write_base, keys)
+
     def json_comparison_operand_needs_parentheses(self) -> bool:
         """Whether a one-step JSON access is parenthesized as a comparison operand.
 

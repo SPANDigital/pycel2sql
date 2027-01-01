@@ -54,7 +54,11 @@ def test_chain_after_index_fails_fast_past_depth(prefix: str) -> None:
 
 def test_second_index_after_keys() -> None:
     cel = 'tree.rows[0].a.labels[0] == "q"'
-    assert convert(cel, dialect=PG, json_variables=DYN) == "tree->'rows'->0->'a'->'labels'->>0 = 'q'"
+    # The last index is guarded: jsonb reads a scalar as a list of one (v0.34.0).
+    assert convert(cel, dialect=PG, json_variables=DYN) == (
+        "CASE WHEN jsonb_typeof(tree->'rows'->0->'a'->'labels') = 'array'"
+        " THEN tree->'rows'->0->'a'->'labels'->>0 END = 'q'"
+    )
     assert convert(cel, dialect=BigQueryDialect(), json_variables=DYN) == (
         "JSON_VALUE(tree, '$.rows[0].a.labels[0]') = 'q'"
     )
@@ -117,10 +121,15 @@ def test_index_at_int32_edge() -> None:
             convert(cel, dialect=PG, json_variables=DYN)
 
 
-def test_mysql_second_index_guards_first_list_only() -> None:
+def test_mysql_guards_every_indexed_list() -> None:
+    # From v0.34.0 a trailing index's list is tested too.
     assert convert(
         'tree.rows[0].a.labels[0] == "q"', dialect=MySQLDialect(), json_variables=DYN
-    ) == "CASE WHEN JSON_TYPE(tree->'$.rows') = 'ARRAY' THEN tree->>'$.rows[0].a.labels[0]' END = 'q'"
+    ) == (
+        "CASE WHEN JSON_TYPE(tree->'$.rows') = 'ARRAY' AND"
+        " JSON_TYPE(tree->'$.rows[0].a.labels') = 'ARRAY'"
+        " THEN tree->>'$.rows[0].a.labels[0]' END = 'q'"
+    )
     # Two indexes with steps after each: both lists are tested.
     assert convert(
         'tree.rows[0].cells[1].b == "q"', dialect=MySQLDialect(), json_variables=DYN
