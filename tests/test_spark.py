@@ -229,12 +229,10 @@ class TestSparkValidation:
         with pytest.raises(InvalidFieldNameError):
             convert("select == 1", dialect=d)
 
-    def test_overlong_field_rejected_at_validator(self):
-        # Direct dialect-validator test (the generic field-name validator
-        # caps at 63 chars and would reject 130 first; testing the
-        # Spark-specific check directly).
-        with pytest.raises(InvalidFieldNameError):
-            _validate_spark_field_name("a" * 130)
+    def test_long_field_accepted_at_validator(self):
+        # Spark sets no limit on a column name (conformance SPEC.md,
+        # "Limits", "Column names").
+        _validate_spark_field_name("a" * 1000)
 
     def test_empty_field_rejected_at_validator(self):
         with pytest.raises(InvalidFieldNameError):

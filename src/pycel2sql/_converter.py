@@ -43,7 +43,6 @@ from pycel2sql._utils import (
     escape_like_pattern,
     format_double,
     quote_java_regex,
-    validate_json_key,
     validate_no_null_bytes,
 )
 from pycel2sql.dialect._base import Dialect, WriteFunc
@@ -3423,7 +3422,7 @@ class Converter(Interpreter[Token, None]):
         index_literal = _get_literal_token(index_expr)
         if index_literal and _is_string_token(index_literal):
             raw_key = _strip_quotes(str(index_literal))
-            validate_json_key(raw_key)
+            self._dialect.validate_json_key(raw_key)
             # If the indexed object's root is declared as a flat JSONB
             # variable, emit JSON-path extraction instead of plain dot access.
             root = self._get_root_ident(obj)
@@ -7211,8 +7210,7 @@ class Converter(Interpreter[Token, None]):
 
         return write_base, parts[1:]
 
-    @staticmethod
-    def _collect_json_chain(tree: TreeT) -> tuple[TreeT | Token, list[str]]:
+    def _collect_json_chain(self, tree: TreeT) -> tuple[TreeT | Token, list[str]]:
         """Split ``root.a["b"].c`` into its root and the keys ``[a, b, c]``.
 
         Both a field (``member_dot``) and an index by a string literal
@@ -7229,7 +7227,7 @@ class Converter(Interpreter[Token, None]):
                 if key is None or not _is_string_token(key):
                     break
                 raw_key = _strip_quotes(str(key))
-                validate_json_key(raw_key)
+                self._dialect.validate_json_key(raw_key)
                 parts.append(raw_key)
             else:
                 break

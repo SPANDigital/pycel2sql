@@ -32,6 +32,9 @@ from pycel2sql.dialect._base import Dialect, WriteFunc
 # words" (generated into pycel2sql._reserved_words).
 _OPENSEARCH_RESERVED = _reserved_words.OPENSEARCH
 
+# The longest name of a field of a mapping (index.mapping.field_name_length.limit).
+_MAX_FIELD_NAME_LENGTH = 50_000
+
 # CEL type name -> OpenSearch SQL type name for CAST.
 _TYPE_MAP: dict[str, str] = {
     "bool": "BOOLEAN",
@@ -675,8 +678,10 @@ class OpenSearchDialect(Dialect):
     # --- Validation ---
 
     def max_identifier_length(self) -> int:
-        # OpenSearch documents no identifier length limit.
-        return 0
+        # index.mapping.field_name_length.limit, whose default is 50,000 on
+        # 3.5.0, counted for each segment of a path (conformance SPEC.md,
+        # "Limits", "Column names").
+        return _MAX_FIELD_NAME_LENGTH
 
     def reserved_words(self) -> frozenset[str]:
         return _OPENSEARCH_RESERVED
@@ -691,10 +696,26 @@ class OpenSearchDialect(Dialect):
             name,
             reserved=_OPENSEARCH_RESERVED,
             keyword_label="OpenSearch SQL",
+            max_length=_MAX_FIELD_NAME_LENGTH,
         )
 
     def validate_column_name(self, name: str) -> None:
         self.validate_field_name(name)
+
+    def validate_json_key(self, name: str) -> None:
+        # A key is written bare, as a segment of a dotted path, which the
+        # grammar reads as an identifier: the field-name rules apply to it
+        # (conformance SPEC.md, "Reserved words", "JSON keys").
+        self.validate_field_name(name)
+
+    def validate_iteration_variable_name(self, name: str) -> None:
+        # Characters and reserved words; no length limit for a name that is
+        # not a field of the mapping.
+        validate_sql_field_name(
+            name,
+            reserved=_OPENSEARCH_RESERVED,
+            keyword_label="OpenSearch SQL",
+        )
 
     # --- Capabilities ---
 

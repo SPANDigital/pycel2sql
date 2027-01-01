@@ -50,7 +50,7 @@ def test_loop_variable_reserved_elsewhere_converts(dialect: object) -> None:
 
 @pytest.mark.parametrize("dialect", [MySQLDialect(), SparkDialect()])
 def test_loop_variable_past_column_limit_keeps_alias_limit(dialect: object) -> None:
-    # MySQL's column limit is 64 and Spark's 128; neither applies to a loop
+    # MySQL's column limit is 64 (Spark has none); it does not apply to a loop
     # variable, whose length meets the alias limit (256 on MySQL, none on Spark).
     name = "x" * 200
     assert name in convert(f'string_list.exists({name}, {name} == "b")', dialect=dialect)  # type: ignore[arg-type]
