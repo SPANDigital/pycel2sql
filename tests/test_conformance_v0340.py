@@ -201,3 +201,11 @@ def test_size_of_an_element() -> None:
         "jsonb_array_length(CASE WHEN jsonb_typeof(tree->'grid') = 'array' THEN"
         " tree->'grid'->0 END) = 2"
     )
+
+
+def test_json_index_wins_over_a_table_of_the_same_name() -> None:
+    # A JSON variable named as a table whose column n is an int: tree.n is
+    # still read from JSON.
+    schemas = {"tree": Schema([FieldSchema("n", "bigint")])}
+    out = convert('tree.rows[tree.n] == "x"', schemas=schemas, json_variables=DYN)
+    assert "jsonb_typeof(tree->'n') = 'number'" in out

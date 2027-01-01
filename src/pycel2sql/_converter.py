@@ -7864,11 +7864,10 @@ class Converter(Interpreter[Token, None]):
         """The kind of a computed index into a JSON value, for
         ``_fold_json_key_indexes``: ``"int"`` for an index whose CEL type is
         int, ``"json"`` for one read from JSON whose type is ``dyn`` or a
-        number, None for anything else (a string is a key of a map)."""
-        if self._is_int_expression(index):
-            return "int"
+        number, None for anything else (a string is a key of a map). A JSON
+        value is read as one, whatever a table of the same name declares."""
         if not index_is_json:
-            return None
+            return "int" if self._is_int_expression(index) else None
         node = self._unwrap_precedence(index)
         if not isinstance(node, Tree) or node.data not in ("member_dot", "member_index"):
             return None
