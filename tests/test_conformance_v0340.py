@@ -12,6 +12,7 @@ from pycel2sql import convert, convert_parameterized
 from pycel2sql._errors import (
     InvalidArgumentsError,
     InvalidFieldNameError,
+    MaxDepthExceededError,
     UnsupportedDialectFeatureError,
 )
 from pycel2sql.dialect._base import (
@@ -209,3 +210,100 @@ def test_json_index_wins_over_a_table_of_the_same_name() -> None:
     schemas = {"tree": Schema([FieldSchema("n", "bigint")])}
     out = convert('tree.rows[tree.n] == "x"', schemas=schemas, json_variables=DYN)
     assert "jsonb_typeof(tree->'n') = 'number'" in out
+
+
+# Review follow-ups (the Copilot findings on the Rust port's v0.34 PR).
+
+
+@pytest.mark.parametrize(
+    ("dialect", "want"),
+    [
+        (
+            PostgresDialect(),
+            "EXISTS (SELECT 1 FROM jsonb_array_elements(tree->'rows') AS r WHERE CASE"
+            " jsonb_typeof(r) WHEN 'array' THEN 'q' = ANY(ARRAY(SELECT"
+            " jsonb_array_elements_text(r))) WHEN 'object' THEN r->'q' IS NOT NULL END)",
+        ),
+        (
+            DuckDBDialect(),
+            "EXISTS (SELECT 1 FROM UNNEST(CAST(tree->'rows' AS JSON[])) AS _t(r) WHERE CASE"
+            " json_type(r) WHEN 'ARRAY' THEN EXISTS (SELECT 1 FROM json_each(r) WHERE"
+            " json_extract_string(value, '$') = 'q') WHEN 'OBJECT' THEN"
+            " list_contains(json_keys(r), 'q') END)",
+        ),
+    ],
+)
+def test_membership_in_the_loop_element_is_dyn(dialect: Dialect, want: str) -> None:
+    # 1. The element itself is a dyn JSON value, read as JSON.
+    assert convert('tree.rows.exists(r, "q" in r)', dialect=dialect, json_variables=DYN) == want
+
+
+@pytest.mark.parametrize("cel", ['tree.rows.exists(r, "q" in r)', 'tree.rows.exists(r, !("q" in r))'])
+def test_spark_refuses_membership_in_the_loop_element(cel: str) -> None:
+    # 2. A string element holding JSON text reads as an object on Spark.
+    with pytest.raises(UnsupportedDialectFeatureError):
+        convert(cel, dialect=SparkDialect(), json_variables=DYN)
+
+
+def test_sqlite_membership_in_the_loop_element_tests_its_type() -> None:
+    # 3. r.type, never json_type(r.value), which parses a string's text.
+    assert convert(
+        'tree.rows.exists(r, has(r.a) || "a" in r)', dialect=SQLiteDialect(), json_variables=DYN
+    ) == (
+        "EXISTS (SELECT 1 FROM json_each(json_extract(tree, '$.rows')) AS r WHERE CASE WHEN"
+        " r.type = 'object' THEN json_type(r.value, '$.a') IS NOT NULL END OR CASE r.type"
+        " WHEN 'array' THEN EXISTS (SELECT 1 FROM json_each(r.value) WHERE value = 'a')"
+        " WHEN 'object' THEN EXISTS (SELECT 1 FROM json_each(r.value) WHERE key = 'a') END)"
+    )
+
+
+KEY_COLUMNS = {"t": Schema([FieldSchema("key", "text"), FieldSchema("value", "text")])}
+
+
+@pytest.mark.parametrize(
+    ("dialect", "cel", "want"),
+    [
+        (
+            SQLiteDialect(),
+            "key in tree.page",
+            "CASE json_type(tree, '$.page') WHEN 'array' THEN key IN (SELECT value FROM"
+            " json_each(json_extract(tree, '$.page')) WHERE value IS NOT NULL) WHEN 'object'"
+            " THEN key IN (SELECT key FROM json_each(json_extract(tree, '$.page')) WHERE key"
+            " IS NOT NULL) END",
+        ),
+        (
+            DuckDBDialect(),
+            "value in tree.page",
+            "CASE json_type(tree->'page') WHEN 'ARRAY' THEN value IN (SELECT"
+            " json_extract_string(value, '$') FROM json_each(tree->'page') WHERE"
+            " json_extract_string(value, '$') IS NOT NULL) WHEN 'OBJECT' THEN"
+            " list_contains(json_keys(tree->'page'), value) END",
+        ),
+    ],
+)
+def test_outer_column_named_like_json_each_is_not_shadowed(
+    dialect: Dialect, cel: str, want: str
+) -> None:
+    # 4. A bare column key or value is written outside the json_each subquery.
+    assert convert(cel, dialect=dialect, json_variables=DYN, schemas=KEY_COLUMNS) == want
+
+
+def test_column_alias_named_like_json_each_is_not_shadowed() -> None:
+    out = convert(
+        "k in tree.page", dialect=SQLiteDialect(), json_variables=DYN, column_aliases={"k": "key"}
+    )
+    assert "WHERE key = key" not in out and "key IN (SELECT key FROM json_each(" in out
+
+
+def test_depth_through_a_computed_index() -> None:
+    # 5. The chain inside the index counts toward max_depth.
+    cel = "tree.rows[tree.n" + ".a" * 110 + '].b == "x"'
+    with pytest.raises(MaxDepthExceededError):
+        convert(cel, json_variables=DYN)
+
+
+@pytest.mark.parametrize("index", ["1u", "1.0", "tree.n", "-1", "1.5"])
+def test_depth_in_has_after_an_index(index: str) -> None:
+    # 6. has() through any kind of index is held to max_depth.
+    with pytest.raises(MaxDepthExceededError):
+        convert(f"has(tree.a.b[{index}].c)", json_variables=DYN, max_depth=3)

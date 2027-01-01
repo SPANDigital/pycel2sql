@@ -59,6 +59,27 @@ class JsonListStep(str):
         return step
 
 
+class ValueWriter:
+    """A writer of the value a membership test looks for, which says whether
+    its SQL may name a column without a table (``key``, ``value``): inside a
+    subquery over ``json_each`` such a name is the subquery's own column,
+    so a dialect writes the value outside the subquery then (conformance
+    SPEC.md, "Membership in a ``dyn`` value")."""
+
+    def __init__(self, write: WriteFunc, *, names_columns: bool) -> None:
+        self._write = write
+        self.names_columns = names_columns
+
+    def __call__(self) -> None:
+        self._write()
+
+
+def value_names_columns(write_elem: WriteFunc) -> bool:
+    """Whether ``write_elem`` may name a bare column (``ValueWriter``). A
+    plain function: False."""
+    return isinstance(write_elem, ValueWriter) and write_elem.names_columns
+
+
 def json_list_step(index: int) -> JsonListStep:
     """A literal list index as a step of a JSON key path, ``[0]``."""
     if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index <= 2**31 - 1:
@@ -1000,6 +1021,14 @@ class Dialect(ABC):
         SPEC.md, "``has()`` on BigQuery and Spark"). Default: True."""
         return True
 
+    def element_type_expr(self, iter_var: str) -> str | None:
+        """The JSON type of the iteration variable ``iter_var`` of a
+        comprehension over a JSON list, named as ``json_type_names`` says,
+        where the element is not JSON the dialect can read again: SQLite
+        ``r.type``, as ``json_type(r.value)`` parses a string element's bare
+        text. Default: None."""
+        return None
+
     def element_object_test(self, iter_var: str) -> str | None:
         """A condition true where the iteration variable ``iter_var`` of a
         comprehension over a JSON list is an object, written before any
@@ -1217,6 +1246,8 @@ class Dialect(ABC):
         *,
         coalesce: bool,
         map_only: bool,
+        element_type: str | None = None,
+        element_test: str | None = None,
     ) -> None:
         """``v in x`` for the value ``x`` at ``keys`` (none: ``write_base``
         itself) of CEL type ``dyn``: ``CASE <JSON type of x> WHEN 'array'
@@ -1226,7 +1257,24 @@ class Dialect(ABC):
         JSON list given a writer of the list; with ``coalesce`` it is
         ``COALESCE(<form>, FALSE)``. With ``map_only`` ``x`` is a map held
         in JSON, and only the object branch is written: ``CASE WHEN <x is an
-        object> THEN <key test> END``."""
+        object> THEN <key test> END``. On a loop element (``write_base``),
+        ``element_type`` (``element_type_expr``) takes the place of the JSON
+        type of the element itself, and ``element_test``
+        (``element_object_test``) guards a read of a path from it."""
+        if element_test is not None and keys:
+            w.write(f"CASE WHEN {element_test} THEN ")
+            self.write_dyn_json_membership(
+                w,
+                write_elem,
+                write_base,
+                keys,
+                is_jsonb,
+                write_list_form,
+                coalesce=coalesce,
+                map_only=map_only,
+            )
+            w.write(" END")
+            return
 
         def write_value() -> None:
             if keys:
@@ -1236,14 +1284,20 @@ class Dialect(ABC):
 
         if map_only:
             w.write("CASE WHEN ")
-            self.write_json_object_test(w, write_base, keys, is_jsonb)
+            if element_type is not None and not keys:
+                w.write(f"{element_type} = '{self.json_type_names()[1]}'")
+            else:
+                self.write_json_object_test(w, write_base, keys, is_jsonb)
             w.write(" THEN ")
             self.write_json_key_test(w, write_elem, write_value)
             w.write(" END")
             return
         array_name, object_name = self.json_type_names()
         w.write("CASE ")
-        self.write_json_type(w, write_base, keys, is_jsonb)
+        if element_type is not None and not keys:
+            w.write(element_type)
+        else:
+            self.write_json_type(w, write_base, keys, is_jsonb)
         w.write(f" WHEN '{array_name}' THEN ")
         if coalesce:
             w.write("COALESCE(")

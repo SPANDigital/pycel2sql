@@ -13,6 +13,7 @@ from pycel2sql.dialect._base import (
     check_json_path_key,
     json_list_step_index,
     json_step_writer,
+    value_names_columns,
 )
 
 # The dialect's reserved words: conformance SPEC.md, appendix "Reserved
@@ -388,6 +389,14 @@ class DuckDBDialect(Dialect):
         # json_each's value is JSON: compared with a string, the string is cast
         # to JSON and fails to parse ("Malformed JSON"). Compare the element
         # as text instead.
+        if value_names_columns(write_elem):
+            # A value naming a bare column (value, key) is written outside
+            # the subquery, where json_each's columns would take the name.
+            write_elem()
+            w.write(" IN (SELECT json_extract_string(value, '$') FROM json_each(")
+            write_array()
+            w.write(") WHERE json_extract_string(value, '$') IS NOT NULL)")
+            return
         w.write("EXISTS (SELECT 1 FROM json_each(")
         write_array()
         w.write(") WHERE json_extract_string(value, '$') = ")
@@ -400,6 +409,14 @@ class DuckDBDialect(Dialect):
         # json_each's value is JSON: compared with a string, the string is cast
         # to JSON and fails to parse ("Malformed JSON"). Compare the element
         # as text instead.
+        if value_names_columns(write_elem):
+            # A value naming a bare column (value, key) is written outside
+            # the subquery, where json_each's columns would take the name.
+            write_elem()
+            w.write(" IN (SELECT json_extract_string(value, '$') FROM json_each(")
+            write_array()
+            w.write(") WHERE json_extract_string(value, '$') IS NOT NULL)")
+            return
         w.write("EXISTS (SELECT 1 FROM json_each(")
         write_array()
         w.write(") WHERE json_extract_string(value, '$') = ")

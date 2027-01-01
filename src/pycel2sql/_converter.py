@@ -48,6 +48,7 @@ from pycel2sql._utils import (
 from pycel2sql.dialect._base import (
     Dialect,
     JsonListStep,
+    ValueWriter,
     WriteFunc,
     json_computed_step,
     json_empty_step,
@@ -2315,10 +2316,12 @@ class Converter(Interpreter[Token, None]):
             if not table_name:
                 return False
 
-        def write_elem() -> None:
+        def write_elem_sql() -> None:
             # The dialect's predicate compares the element with a value of
             # the array, so it is never the first thing in the comparison.
             self._write_comparison_operand(lhs, rhs, bare_json=False)
+
+        write_elem = ValueWriter(write_elem_sql, names_columns=self._may_name_bare_column(lhs))
 
         def write_array() -> None:
             self._visit_child(rhs)
@@ -2471,7 +2474,12 @@ class Converter(Interpreter[Token, None]):
             return None
         if node.data == "ident":
             name = str(node.children[0])
-            if self._is_comprehension_var(name) or name not in self._json_variables:
+            if self._is_comprehension_var(name):
+                # An element of a JSON list, held as JSON: dyn.
+                if name in self._json_element_vars:
+                    return node, [], True, False
+                return None
+            if name not in self._json_variables:
                 return None
             value_type = self._json_value_types.get(name)
             if value_type is None:
@@ -2518,6 +2526,29 @@ class Converter(Interpreter[Token, None]):
         value, at the top and everywhere else; a map its keys alone
         (``Dialect.write_dyn_json_membership``)."""
         root_node, parts, root_is_column, map_only = target
+        root = self._get_root_ident(root_node)
+        element_type: str | None = None
+        element_test: str | None = None
+        if (
+            not parts
+            and root is not None
+            and root in self._json_element_vars
+            and self._is_comprehension_var(root)
+        ):
+            # Membership in a loop element itself: Spark cannot tell a string
+            # holding JSON text from an object or a list; SQLite tests the
+            # element by its json_each type, as json_type(r.value) parses a
+            # string's text. A path below the element keeps the forms the
+            # suite pins (key_chains/loop_tree_in_field_field).
+            if not self._dialect.supports_has_on_json_loop_element():
+                raise UnsupportedDialectFeatureError(
+                    "membership in an element of a JSON list in a comprehension is not"
+                    " supported by this dialect",
+                    f"{type(self._dialect).__name__} cannot tell a string element holding"
+                    " JSON text from an object or a list",
+                )
+            element_type = self._dialect.element_type_expr(root)
+            element_test = self._dialect.element_object_test(root)
         write_base, keys = self._json_path_base(root_node, parts, root_is_column=root_is_column)
         is_jsonb = self._json_chain_is_jsonb(root_node, parts)
         json_func = "jsonb_array_elements_text" if is_jsonb else "json_array_elements_text"
@@ -2530,8 +2561,10 @@ class Converter(Interpreter[Token, None]):
             finally:
                 self._depth -= 1
 
-        def write_elem() -> None:
+        def write_elem_sql() -> None:
             self._write_comparison_operand(lhs, rhs, bare_json=False)
+
+        write_elem = ValueWriter(write_elem_sql, names_columns=self._may_name_bare_column(lhs))
 
         def write_list_form(write_array: Callable[[], None]) -> None:
             self._dialect.write_json_array_membership(self._w, json_func, write_elem, write_array)
@@ -2545,7 +2578,40 @@ class Converter(Interpreter[Token, None]):
             write_list_form,
             coalesce=not top and self._dialect.json_array_membership_needs_coalesce(),
             map_only=map_only,
+            element_type=element_type,
+            element_test=element_test,
         )
+
+    # json_each's columns (SQLite; DuckDB's json_each has the same).
+    _JSON_EACH_COLUMNS = frozenset(
+        {"key", "value", "type", "atom", "id", "parent", "fullkey", "path", "json", "root"}
+    )
+
+    def _may_name_bare_column(self, tree: Branch) -> bool:
+        """Whether the SQL of ``tree`` may name, without a table, a column
+        that json_each has too (``key in page``, a column ``key``): inside a
+        subquery over json_each the name would be json_each's own column.
+        A name read as ``x.f`` is qualified. One pass over ``tree``."""
+        if not isinstance(tree, Tree):
+            return False
+        qualified: set[int] = set()
+        for node in tree.iter_subtrees():
+            if node.data in ("member_dot", "member_dot_arg", "member_index") and node.children:
+                inner: Branch = node.children[0]
+                while isinstance(inner, Tree) and inner.data != "ident" and len(inner.children) == 1:
+                    inner = inner.children[0]
+                if isinstance(inner, Tree) and inner.data == "ident":
+                    qualified.add(id(inner))
+        for node in tree.iter_subtrees():
+            if node.data != "ident" or id(node) in qualified or not node.children:
+                continue
+            name = str(node.children[0])
+            if name in self._comprehension_vars or name in self._json_variables:
+                continue
+            sql_name = self._column_aliases.get(name, name)
+            if sql_name.lower() in self._JSON_EACH_COLUMNS:
+                return True
+        return False
 
     def _is_bare_call_membership(self, tree: Branch) -> bool:
         """Whether ``tree`` (parentheses ignored) is ``v in m`` over a map
@@ -7081,6 +7147,20 @@ class Converter(Interpreter[Token, None]):
             if not isinstance(tree, Tree):
                 continue
             for node in tree.iter_subtrees():
+                if node.data == "relation" and len(node.children) == 2:
+                    # v in iter_var: membership in the element itself, a dyn
+                    # value, read as JSON.
+                    op = node.children[0]
+                    target = self._unwrap_precedence(node.children[1])
+                    if (
+                        isinstance(op, Tree)
+                        and op.data == "relation_in"
+                        and isinstance(target, Tree)
+                        and target.data == "ident"
+                        and str(target.children[0]) == iter_var
+                    ):
+                        return True
+                    continue
                 if node.data == "member_index":
                     key = _get_literal_token(node.children[1])
                     if key is None or not _is_string_token(key):

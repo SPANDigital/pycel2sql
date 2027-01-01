@@ -600,6 +600,8 @@ class SparkDialect(Dialect):
         *,
         coalesce: bool,
         map_only: bool,
+        element_type: str | None = None,
+        element_test: str | None = None,
     ) -> None:
         # The value is read with from_json from the root of the path, once
         # as a list and once as a map, each NULL for any other value (3.5.3

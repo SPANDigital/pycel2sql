@@ -10,7 +10,13 @@ from io import StringIO
 from pycel2sql import _reserved_words
 from pycel2sql._errors import UnsupportedDialectFeatureError
 from pycel2sql._utils import validate_sql_field_name
-from pycel2sql.dialect._base import Dialect, WriteFunc, json_path, check_json_path_key
+from pycel2sql.dialect._base import (
+    Dialect,
+    WriteFunc,
+    check_json_path_key,
+    json_path,
+    value_names_columns,
+)
 
 # A literal datetime() modifier as write_duration writes it: '+1 hours'.
 _SIGNED_MODIFIER_RE = re.compile(r"'[+-][^']*'")
@@ -464,24 +470,50 @@ class SQLiteDialect(Dialect):
     def write_json_key_test(
         self, w: StringIO, write_elem: WriteFunc, write_object: WriteFunc
     ) -> None:
+        if value_names_columns(write_elem):
+            self._write_value_outside(w, write_elem, write_object, "key")
+            return
         w.write("EXISTS (SELECT 1 FROM json_each(")
         write_object()
         w.write(") WHERE key = ")
         write_elem()
         w.write(")")
 
+    def element_type_expr(self, iter_var: str) -> str | None:
+        return f"{iter_var}.type"
+
     def write_json_array_membership(
         self, w: StringIO, json_func: str, write_elem: WriteFunc, write_array: WriteFunc
     ) -> None:
+        if value_names_columns(write_elem):
+            self._write_value_outside(w, write_elem, write_array, "value")
+            return
         w.write("EXISTS (SELECT 1 FROM json_each(")
         write_array()
         w.write(") WHERE value = ")
         write_elem()
         w.write(")")
 
+    @staticmethod
+    def _write_value_outside(
+        w: StringIO, write_elem: WriteFunc, write_array: WriteFunc, column: str
+    ) -> None:
+        """``v IN (SELECT value FROM json_each(x) WHERE value IS NOT NULL)``:
+        a value that names a bare column (``key``, ``value``) is written
+        outside the subquery, where json_each's own columns would take the
+        name. Without the NULLs, IN is FALSE where nothing matches, as EXISTS
+        is."""
+        write_elem()
+        w.write(f" IN (SELECT {column} FROM json_each(")
+        write_array()
+        w.write(f") WHERE {column} IS NOT NULL)")
+
     def write_nested_json_array_membership(
         self, w: StringIO, write_elem: WriteFunc, write_array: WriteFunc
     ) -> None:
+        if value_names_columns(write_elem):
+            self._write_value_outside(w, write_elem, write_array, "value")
+            return
         w.write("EXISTS (SELECT 1 FROM json_each(")
         write_array()
         w.write(") WHERE value = ")
